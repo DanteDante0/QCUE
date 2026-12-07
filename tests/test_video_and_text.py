@@ -73,7 +73,8 @@ class VideoAndTextTests(unittest.TestCase):
         self.assertEqual(len(mgr.snapshot_layers()), 0)
 
         p_str = build_video_gst_pipeline("/tmp/movie.mp4")
-        self.assertIn("decodebin ! video/x-raw ! queue", p_str)
+        self.assertIn("decodebin name=dec ! video/x-raw ! queue", p_str)
+        self.assertIn("emit-signals=false", p_str)
 
 
 if __name__ == "__main__":

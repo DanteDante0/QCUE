@@ -57,6 +57,7 @@ class AudioAndWaveformTests(unittest.TestCase):
         cue = AudioCue(name="Bypass Test", file_path="tone.wav")
         minimal = build_gst_pipeline_string(cue, "/tmp/tone.wav")
         self.assertIn("audio/x-raw,format=F32LE", minimal)
+        self.assertIn("pitch name=cue_pitch", minimal)  # always present for real-time speed changes
         self.assertNotIn("audiomixer", minimal)
         self.assertNotIn("equalizer-nbands", minimal)
         self.assertNotIn("freeverb", minimal)
@@ -208,9 +209,11 @@ class AudioAndWaveformTests(unittest.TestCase):
         insp.loop_inf_chk.setChecked(True)
         self.assertEqual(cue.loop_count, -1)
 
-        # Verify each audio effect has its own dedicated tab
+        # Verify dedicated audio effect tabs (HPF/LPF integrated directly inside EQ tab)
         tab_names = [insp.dsp_tabs.tabText(i) for i in range(insp.dsp_tabs.count())]
-        self.assertEqual(tab_names, ["EQ", "Filters", "Pitch", "Comp", "Delay", "Reverb"])
+        self.assertEqual(tab_names, ["EQ", "Pitch", "Comp", "Delay", "Reverb"])
+        self.assertTrue(insp.dsp_tabs.widget(0).isAncestorOf(insp.hpf_chk))
+        self.assertTrue(insp.dsp_tabs.widget(0).isAncestorOf(insp.lpf_chk))
 
     def test_scrub_before_play_preserves_offset_without_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

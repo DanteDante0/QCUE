@@ -272,7 +272,7 @@ class ShowCueMainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("ShowCue — Live Show Control")
-        self.resize(1400, 880)
+        self.resize(1180, 780)
 
         self._show_path: Path | None = Path(show_path) if show_path else None
         self._safe_mode = safe_mode
@@ -331,12 +331,16 @@ class ShowCueMainWindow(QMainWindow):
         outer.setContentsMargins(6, 6, 6, 6)
         outer.setSpacing(6)
 
-        # --- Top Toolbar ---
+        # --- Top Toolbar (Compact 2-row layout so window never stretches ultra-wide) ---
         toolbar = QFrame()
         toolbar.setObjectName("TopToolbar")
-        tb = QHBoxLayout(toolbar)
-        tb.setContentsMargins(8, 6, 8, 6)
-        tb.setSpacing(6)
+        tb_outer = QVBoxLayout(toolbar)
+        tb_outer.setContentsMargins(8, 5, 8, 5)
+        tb_outer.setSpacing(4)
+        tb_row1 = QHBoxLayout()
+        tb_row1.setSpacing(6)
+        tb_row2 = QHBoxLayout()
+        tb_row2.setSpacing(6)
 
         self.go_btn = QPushButton("GO  [Space]")
         self.go_btn.setObjectName("GoButton")
@@ -353,6 +357,9 @@ class ShowCueMainWindow(QMainWindow):
         self.stage_btn = QPushButton("Stage Output [Ctrl+O]")
         self.stage_btn.setCheckable(True)
         self.stage_display_combo = QComboBox()
+        self.stage_display_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.stage_display_combo.setMinimumContentsLength(14)
+        self.stage_display_combo.setMaximumWidth(220)
         self.stage_display_combo.setToolTip("Select physical output monitor / projector")
         self.stage_mode_combo = QComboBox()
         self.stage_mode_combo.addItems(["Fullscreen", "Windowed"])
@@ -401,19 +408,27 @@ class ShowCueMainWindow(QMainWindow):
             self.stop_btn,
             self.preview_btn,
             self.audition_btn,
-            self.blackout_btn,
-            self.stage_btn,
-            self.stage_display_combo,
-            self.stage_mode_combo,
-            self.lock_btn,
+        ):
+            tb_row1.addWidget(w)
+        tb_row1.addStretch(1)
+        tb_row1.addWidget(self.spacebar_led)
+        tb_row1.addWidget(self.artnet_led)
+
+        for w in (
             self.add_cue_btn,
             self.auto_num_chk,
             self.preflight_btn,
+            self.blackout_btn,
+            self.lock_btn,
+            self.stage_btn,
+            self.stage_display_combo,
+            self.stage_mode_combo,
         ):
-            tb.addWidget(w)
-        tb.addStretch(1)
-        tb.addWidget(self.spacebar_led)
-        tb.addWidget(self.artnet_led)
+            tb_row2.addWidget(w)
+        tb_row2.addStretch(1)
+
+        tb_outer.addLayout(tb_row1)
+        tb_outer.addLayout(tb_row2)
         outer.addWidget(toolbar)
 
         # --- Center: Cue Table + Collapsible Active/Running Cues Sidebar ---
@@ -706,8 +721,14 @@ class ShowCueMainWindow(QMainWindow):
         fired_id = self.engine.go()
         if fired_id and not self.engine.audition_mode:
             fired = self.engine.show.get_cue(fired_id)
-            if isinstance(fired, (VideoCue, ImageCue, TextCue)) and not self.stage_btn.isChecked():
-                self.stage_btn.setChecked(True)
+            if isinstance(fired, (VideoCue, ImageCue, TextCue)):
+                dm = getattr(fired, "display_mode", "auto")
+                if dm == "windowed":
+                    self.stage_mode_combo.setCurrentText("Windowed")
+                elif dm == "fullscreen":
+                    self.stage_mode_combo.setCurrentText("Fullscreen")
+                if not self.stage_btn.isChecked():
+                    self.stage_btn.setChecked(True)
         if self.engine.standby_cue_id:
             row = self.engine.show.cue_index(self.engine.standby_cue_id)
             if row >= 0:

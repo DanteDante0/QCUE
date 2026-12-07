@@ -153,21 +153,34 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
         self.assertIn("paintGL", StageOutputWindow.__dict__)
 
         win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        win.engine.show.settings.go_debounce_ms = 0
+        # Compact 2-row toolbar keeps minimum window width reasonable (not extra wide)
+        self.assertLessEqual(win.minimumSizeHint().width(), 1200)
         # On 1-screen headless/laptop setup, surface display_index clamps to 0 and Windowed mode is offered
         self.assertEqual(win.surface_editor.current_display_index(), 0)
         self.assertEqual(win.stage_mode_combo.count(), 2)
 
-        # Firing a visual cue (TextCue) auto-opens StageOutputWindow on the selected main display
-        tc = TextCue(number="10", name="Stage Title", text_content="HELLO")
+        # Firing a visual cue with display_mode='fullscreen' overrides to Fullscreen cleanly
+        tc = TextCue(number="10", name="Stage Title", text_content="HELLO", display_mode="fullscreen")
         win.engine.show.cues.insert(0, tc)
         win.cue_model.refresh_all()
         win.engine.set_standby(tc.id)
         win.cue_table.selectRow(0)
         win._trigger_go()
         self.assertTrue(win.stage_btn.isChecked())
+        self.assertEqual(win.stage_mode_combo.currentText(), "Fullscreen")
         self.assertIsNotNone(win.stage_window)
         self.assertTrue(win.stage_window.isVisible())
         self.assertEqual(win.stage_window.display_index, 0)
+
+        # Per-cue display_mode='windowed' switches back to Windowed when fired
+        tc2 = TextCue(number="11", name="Windowed Title", text_content="WIN", display_mode="windowed")
+        win.engine.show.cues.insert(0, tc2)
+        win.cue_model.refresh_all()
+        win.engine.set_standby(tc2.id)
+        win.cue_table.selectRow(0)
+        win._trigger_go()
+        self.assertEqual(win.stage_mode_combo.currentText(), "Windowed")
         win.close()
 
 

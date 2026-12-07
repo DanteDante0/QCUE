@@ -444,9 +444,60 @@ def build_video_gst_pipeline(media_path: str | Path, deinterlace: bool = False) 
     escaped = str(media_path).replace('"', '\\"')
     deint = " ! deinterlace" if deinterlace else ""
     return (
-        f'filesrc location="{escaped}" ! decodebin ! video/x-raw ! queue max-size-buffers=4 ! videoconvert{deint} '
-        "! video/x-raw,format=RGBA ! appsink name=vsink emit-signals=true max-buffers=2 drop=true sync=true"
+        f'filesrc location="{escaped}" ! decodebin name=dec ! video/x-raw ! queue max-size-buffers=4 ! videoconvert{deint} '
+        "! video/x-raw,format=RGBA ! appsink name=vsink emit-signals=false max-buffers=2 drop=true sync=true"
     )
+
+
+def _create_video_gst_pipeline(media_path: Path, deinterlace: bool = False) -> tuple[Any, Any]:
+    """Construct a Gst.Pipeline that safely links ONLY video/ pads and drops audio/ pads."""
+    pipeline = Gst.Pipeline.new(None)
+    src = Gst.ElementFactory.make("filesrc", None)
+    src.set_property("location", str(media_path))
+    dec = Gst.ElementFactory.make("decodebin", "dec")
+    queue = Gst.ElementFactory.make("queue", None)
+    queue.set_property("max-size-buffers", 4)
+    vconv = Gst.ElementFactory.make("videoconvert", None)
+    capsfilter = Gst.ElementFactory.make("capsfilter", None)
+    capsfilter.set_property("caps", Gst.Caps.from_string("video/x-raw,format=RGBA"))
+    vsink = Gst.ElementFactory.make("appsink", "vsink")
+    vsink.set_property("emit-signals", False)
+    vsink.set_property("max-buffers", 2)
+    vsink.set_property("drop", True)
+    vsink.set_property("sync", True)
+
+    elements = [src, dec, queue, vconv]
+    deint_el = None
+    if deinterlace:
+        deint_el = Gst.ElementFactory.make("deinterlace", None)
+        if deint_el is not None:
+            elements.append(deint_el)
+    elements.extend([capsfilter, vsink])
+
+    for el in elements:
+        pipeline.add(el)
+
+    src.link(dec)
+    if deint_el is not None:
+        queue.link(deint_el)
+        deint_el.link(vconv)
+    else:
+        queue.link(vconv)
+    vconv.link(capsfilter)
+    capsfilter.link(vsink)
+
+    def _on_pad_added(_decodebin, pad) -> None:
+        caps = pad.get_current_caps() or pad.query_caps(None)
+        if not caps or caps.get_size() == 0:
+            return
+        name = caps.get_structure(0).get_name()
+        if name.startswith("video/"):
+            sink_pad = queue.get_static_pad("sink")
+            if sink_pad and not sink_pad.is_linked():
+                pad.link(sink_pad)
+
+    dec.connect("pad-added", _on_pad_added)
+    return pipeline, vsink
 
 
 def extract_video_thumbnail(media_path: Path) -> QImage | None:
@@ -624,23 +675,21 @@ class VideoStageManager:
     def start_video_cue(self, cue: VideoCue, audition: bool = False) -> bool:
         resolved = resolve_media_path(cue.file_path, self._project_root)
         thumb = extract_video_thumbnail(resolved) if (resolved and resolved.exists()) else None
+        self.stop_cue(cue.id)
+
+        pipeline = None
+        vsink = None
+        if GST_AVAILABLE and resolved and resolved.exists():
+            try:
+                pipeline, vsink = _create_video_gst_pipeline(resolved, deinterlace=cue.deinterlace)
+                pipeline.set_state(Gst.State.PLAYING)
+            except Exception:
+                pipeline = None
+                vsink = None
+
         with self._lock:
             self._panic_active = False
             self._master_opacity = 1.0
-            pipeline = None
-            vsink = None
-            if GST_AVAILABLE and resolved and resolved.exists():
-                try:
-                    p_str = build_video_gst_pipeline(resolved, deinterlace=cue.deinterlace)
-                    pipeline = Gst.parse_launch(p_str)
-                    vsink = pipeline.get_by_name("vsink")
-                    if vsink is not None:
-                        vsink.connect("new-sample", self._on_new_video_sample, cue.id)
-                    pipeline.set_state(Gst.State.PLAYING)
-                except Exception:
-                    pipeline = None
-                    vsink = None
-
             self._layers[cue.id] = _ActiveVisualLayer(
                 cue_id=cue.id,
                 kind="video",
@@ -657,53 +706,55 @@ class VideoStageManager:
             )
         return True
 
-    def _pull_sample_into_layer(self, sample: Any, cue_id: str) -> None:
+    def _pull_sample_to_qimage(self, sample: Any) -> QImage | None:
         if sample is None:
-            return
+            return None
         buf = sample.get_buffer()
         caps = sample.get_caps()
+        if not caps or caps.get_size() == 0:
+            return None
         s = caps.get_structure(0)
         w = s.get_value("width")
         h = s.get_value("height")
         ok, map_info = buf.map(Gst.MapFlags.READ)
         if ok:
             try:
-                img = QImage(map_info.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
-                with self._lock:
-                    layer = self._layers.get(cue_id)
-                    if layer:
-                        layer.image = img
+                return QImage(map_info.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
             finally:
                 buf.unmap(map_info)
-
-    def _on_new_video_sample(self, sink, cue_id: str):
-        sample = sink.emit("pull-sample")
-        self._pull_sample_into_layer(sample, cue_id)
-        return Gst.FlowReturn.OK
+        return None
 
     def pause_cue(self, cue_id: str) -> None:
+        pipeline = None
         with self._lock:
             layer = self._layers.get(cue_id)
             if layer and not layer.paused:
                 layer.paused = True
                 layer.paused_elapsed_ns = max(0, time.monotonic_ns() - layer.started_ns)
-                if layer.pipeline is not None and GST_AVAILABLE:
-                    layer.pipeline.set_state(Gst.State.PAUSED)
+                pipeline = layer.pipeline
+        if pipeline is not None and GST_AVAILABLE:
+            pipeline.set_state(Gst.State.PAUSED)
 
     def resume_cue(self, cue_id: str) -> None:
+        pipeline = None
         with self._lock:
             layer = self._layers.get(cue_id)
             if layer and layer.paused:
                 layer.started_ns = time.monotonic_ns() - layer.paused_elapsed_ns
                 layer.paused = False
-                if layer.pipeline is not None and GST_AVAILABLE:
-                    layer.pipeline.set_state(Gst.State.PLAYING)
+                pipeline = layer.pipeline
+        if pipeline is not None and GST_AVAILABLE:
+            pipeline.set_state(Gst.State.PLAYING)
 
     def stop_cue(self, cue_id: str) -> None:
         with self._lock:
             layer = self._layers.pop(cue_id, None)
-            if layer and layer.pipeline is not None and GST_AVAILABLE:
+        # Teardown GStreamer outside self._lock to prevent streaming-thread deadlock/crash
+        if layer and layer.pipeline is not None and GST_AVAILABLE:
+            try:
                 layer.pipeline.set_state(Gst.State.NULL)
+            except Exception:
+                pass
 
     def start_fade(
         self,
@@ -745,23 +796,25 @@ class VideoStageManager:
 
     def tick(self, now_ns: int | None = None) -> None:
         now = time.monotonic_ns() if now_ns is None else now_ns
+        video_poll_targets: list[tuple[str, Any, Any]] = []
+        eos_cues: list[str] = []
+
         with self._lock:
             if self._panic_active:
                 elapsed = (now - self._panic_start_ns) / 1_000_000.0
                 if elapsed >= self._panic_duration_ms:
-                    self.hard_blackout()
-                    return
-                self._master_opacity = max(0.0, 1.0 - smoothstep(elapsed / max(1, self._panic_duration_ms)))
+                    hard = True
+                else:
+                    hard = False
+                    self._master_opacity = max(0.0, 1.0 - smoothstep(elapsed / max(1, self._panic_duration_ms)))
+            else:
+                hard = False
 
             for cid, layer in list(self._layers.items()):
                 if layer.paused:
                     continue
-
-                # Fallback sample pull in case new-sample signal is queued
-                if layer.kind == "video" and layer.vsink is not None and GST_AVAILABLE:
-                    sample = layer.vsink.emit("try-pull-sample", 0)
-                    if sample is not None:
-                        self._pull_sample_into_layer(sample, cid)
+                if layer.kind == "video" and layer.pipeline is not None and GST_AVAILABLE:
+                    video_poll_targets.append((cid, layer.pipeline, layer.vsink))
 
                 pos_ms = (now - layer.started_ns) / 1_000_000.0
                 if layer.active_fade is not None:
@@ -772,12 +825,36 @@ class VideoStageManager:
                     if p >= 1.0:
                         layer.active_fade = None
                         if f.stop_when_done:
-                            self.stop_cue(cid)
+                            eos_cues.append(cid)
                             continue
                 elif layer.kind in ("text", "image") and isinstance(layer.cue_ref, (TextCue, ImageCue)):
                     layer.current_opacity = interpolate_opacity(
                         layer.cue_ref.opacity_points, pos_ms, layer.base_opacity
                     )
+
+        if hard:
+            self.hard_blackout()
+            return
+
+        # Poll GStreamer frames and EOS/ERROR outside self._lock
+        for cid, pipeline, vsink in video_poll_targets:
+            if vsink is not None:
+                sample = vsink.emit("try-pull-sample", 0)
+                if sample is not None:
+                    img = self._pull_sample_to_qimage(sample)
+                    if img is not None:
+                        with self._lock:
+                            layer = self._layers.get(cid)
+                            if layer:
+                                layer.image = img
+            bus = pipeline.get_bus()
+            if bus is not None:
+                msg = bus.pop_filtered(Gst.MessageType.EOS | Gst.MessageType.ERROR)
+                if msg is not None:
+                    eos_cues.append(cid)
+
+        for cid in eos_cues:
+            self.stop_cue(cid)
 
     def snapshot_layers(self, include_audition: bool = False) -> list[_ActiveVisualLayer]:
         with self._lock:

@@ -529,9 +529,10 @@ class AudioInspectorWidget(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(8)
 
-        # Left (60%): Compact controls + large WaveformWidget
+        # Left (60%): Two compact control rows + large WaveformWidget
         left = QVBoxLayout()
-        top_bar = QHBoxLayout()
+        top_bar1 = QHBoxLayout()
+        top_bar2 = QHBoxLayout()
         self.browse_btn = QPushButton("Load Audio...")
         self.bus_combo = QComboBox()
         self.rate_spin = QDoubleSpinBox()
@@ -552,31 +553,25 @@ class AudioInspectorWidget(QWidget):
         self.edit_vol_chk.setToolTip("Unchecked: click/drag waveform to scrub. Checked: add/drag volume dots.")
         self.add_slice_btn = QPushButton("+ Slice")
 
-        for w in (
-            self.browse_btn,
-            QLabel("Bus:"),
-            self.bus_combo,
-            QLabel("Speed:"),
-            self.rate_spin,
-            self.preserve_pitch_chk,
-            self.loop_chk,
-            self.loop_inf_chk,
-            self.loop_count_spin,
-            self.edit_vol_chk,
-            self.add_slice_btn,
-        ):
-            top_bar.addWidget(w)
-        top_bar.addStretch(1)
-        left.addLayout(top_bar)
+        for w in (self.browse_btn, QLabel("Bus:"), self.bus_combo, QLabel("Speed:"), self.rate_spin, self.preserve_pitch_chk):
+            top_bar1.addWidget(w)
+        top_bar1.addStretch(1)
+
+        for w in (self.loop_chk, self.loop_inf_chk, self.loop_count_spin, self.edit_vol_chk, self.add_slice_btn):
+            top_bar2.addWidget(w)
+        top_bar2.addStretch(1)
+
+        left.addLayout(top_bar1)
+        left.addLayout(top_bar2)
 
         self.waveform = WaveformWidget()
         left.addWidget(self.waveform, 1)
         root.addLayout(left, 3)
 
-        # Right (40%): Dedicated tab per audio effect (EQ | Filters | Pitch | Comp | Delay | Reverb)
+        # Right (40%): Dedicated tab per audio effect (EQ w/ HPF+LPF | Pitch | Comp | Delay | Reverb)
         self.dsp_tabs = QTabWidget()
 
-        # Tab 1: Interactive Parametric EQ + Band Width
+        # Tab 1: Interactive Parametric EQ + Band Width + integrated HPF / LPF
         eq_tab = QWidget()
         eq_l = QVBoxLayout(eq_tab)
         eq_l.setContentsMargins(4, 4, 4, 4)
@@ -592,25 +587,22 @@ class AudioInspectorWidget(QWidget):
         band_row.addWidget(QLabel("Width:"))
         band_row.addWidget(self.eq_width_slider, 1)
         eq_l.addLayout(band_row)
-        self.dsp_tabs.addTab(eq_tab, "EQ")
 
-        # Tab 2: High-Pass & Low-Pass Filters
-        filt_tab = QWidget()
-        filt_form = QFormLayout(filt_tab)
-        self.hpf_chk = QCheckBox("Enable High-Pass Filter")
+        filt_row = QHBoxLayout()
+        self.hpf_chk = QCheckBox("HPF")
         self.hpf_freq_spin = QSpinBox()
         self.hpf_freq_spin.setRange(20, 2000)
         self.hpf_freq_spin.setSuffix(" Hz")
-        self.lpf_chk = QCheckBox("Enable Low-Pass Filter")
+        self.lpf_chk = QCheckBox("LPF")
         self.lpf_freq_spin = QSpinBox()
         self.lpf_freq_spin.setRange(1000, 20000)
         self.lpf_freq_spin.setSingleStep(500)
         self.lpf_freq_spin.setSuffix(" Hz")
-        filt_form.addRow(self.hpf_chk)
-        filt_form.addRow("HPF Cutoff:", self.hpf_freq_spin)
-        filt_form.addRow(self.lpf_chk)
-        filt_form.addRow("LPF Cutoff:", self.lpf_freq_spin)
-        self.dsp_tabs.addTab(filt_tab, "Filters")
+        for w in (self.hpf_chk, self.hpf_freq_spin, self.lpf_chk, self.lpf_freq_spin):
+            filt_row.addWidget(w)
+        filt_row.addStretch(1)
+        eq_l.addLayout(filt_row)
+        self.dsp_tabs.addTab(eq_tab, "EQ")
 
         # Tab 3: Pitch Shift
         pitch_tab = QWidget()

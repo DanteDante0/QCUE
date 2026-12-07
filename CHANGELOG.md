@@ -2,6 +2,14 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.5.3] - 2026-12-06
+### Fixed & Improved
+- **Video EOS Crash & Audio Pad Error (`media/video_gl.py`):** Replaced `new-sample` + `set_state(NULL)` lock inversion with lock-free `try-pull-sample` polling (`emit-signals=false`), explicit Python `decodebin` `pad-added` filtering (linking `video/` pads only and ignoring `audio/` pads), and `Gst.Bus` EOS/ERROR cleanup outside the mutex so short videos finish cleanly without crashing.
+- **Real-Time Audio Speed Control (`media/audio_engine.py`):** Kept `pitch name=cue_pitch` in the GStreamer pipeline unconditionally (even when starting at `1.0x`) so changing playback `Speed` or `Pitch` updates running tracks live without stopping or reloading.
+- **HPF & LPF Inside EQ Tab (`ui/waveform_widget.py`):** Integrated HPF and LPF toggles/cutoffs directly into the `EQ` tab beneath the live `ParametricEQWidget` curve (5 clean tabs: `EQ`, `Pitch`, `Comp`, `Delay`, `Reverb`).
+- **Compact Window Width (`ui/main_window.py`, `ui/surface_editor.py`, `ui/waveform_widget.py`):** Split the Top Toolbar and Audio controls into 2 compact rows and constrained display combo sizing so the window fits comfortably without stretching extra wide.
+- **Per-Cue Output Mode (`core/show_model.py`, `ui/surface_editor.py`, `ui/main_window.py`):** Added `display_mode` (`Follow Toolbar`, `Windowed (Main Display)`, `Fullscreen`) to `VideoCue`, `ImageCue`, and `TextCue` so cues can pre-select windowed or fullscreen output before firing.
+
 ## [1.5.2] - 2026-12-06
 ### Fixed
 - **Main-Display Stage Output Rendering (`media/video_gl.py`, `ui/main_window.py`, `ui/surface_editor.py`):** Replaced `paintEvent()` with `paintGL()` on `StageOutputWindow(QOpenGLWidget)` so Qt6 OpenGL actually renders video/image/text layers into the active framebuffer instead of showing a blank window.

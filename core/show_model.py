@@ -155,6 +155,7 @@ class VideoCue(MediaCue):
     surface_id: str = "s-main-scrim"
     opacity: float = 1.0
     blend_mode: str = "normal"
+    display_mode: str = "auto"  # "auto" | "windowed" | "fullscreen"
     envelope_target: str = "audio_and_opacity"
     deinterlace: bool = False
 
@@ -169,6 +170,7 @@ class ImageCue(BaseCue):
     surface_id: str = "s-main-scrim"
     opacity: float = 1.0
     blend_mode: str = "normal"
+    display_mode: str = "auto"
     opacity_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "opacity": 1.0, "curve": "linear"}]
     )
@@ -195,6 +197,7 @@ class TextCue(BaseCue):
     padding_px: int = 24
     opacity: float = 1.0
     blend_mode: str = "normal"
+    display_mode: str = "auto"
     opacity_points: list[dict[str, Any]] = field(
         default_factory=lambda: [
             {"time_ms": 0, "opacity": 0.0, "curve": "linear"},

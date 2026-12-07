@@ -85,16 +85,14 @@ def build_gst_pipeline_string(
     ]
     fx = cue.fx or {}
 
-    # Pitch / Playback rate (GStreamer SoundTouch 'pitch' element:
-    # 'tempo' changes speed without pitch; 'rate' changes speed+pitch together; 'pitch' shifts pitch only)
+    # Always include cue_pitch so live playback speed/pitch adjustments work in real time
     pitch_semi = float(fx.get("pitch_semitones", 0.0))
     rate = max(0.1, float(cue.playback_rate or 1.0))
-    if abs(pitch_semi) > 1e-3 or abs(rate - 1.0) > 1e-3:
-        pitch_ratio = math.pow(2.0, pitch_semi / 12.0)
-        if cue.preserve_pitch:
-            parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo={rate:.4f} rate=1.0000")
-        else:
-            parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo=1.0000 rate={rate:.4f}")
+    pitch_ratio = math.pow(2.0, pitch_semi / 12.0)
+    if cue.preserve_pitch:
+        parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo={rate:.4f} rate=1.0000")
+    else:
+        parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo=1.0000 rate={rate:.4f}")
 
     # High-pass & Low-pass Chebyshev filters
     hpf = fx.get("hpf") or {}

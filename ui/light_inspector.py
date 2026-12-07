@@ -358,7 +358,7 @@ class StagePad2D(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(140, 120)
+        self.setMinimumSize(110, 100)
         self._pan = 32768
         self._tilt = 16384
 
@@ -428,8 +428,11 @@ class LightInspectorWidget(QWidget):
         patch_box = QGroupBox("Fixture Patch & Custom Profiles")
         patch_layout = QVBoxLayout(patch_box)
 
-        patch_row = QHBoxLayout()
+        patch_row1 = QHBoxLayout()
+        patch_row2 = QHBoxLayout()
         self.profile_combo = QComboBox()
+        self.profile_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.profile_combo.setMinimumContentsLength(14)
         self.new_profile_btn = QPushButton("Custom...")
         self.edit_profile_btn = QPushButton("Edit")
         self.uni_spin = QSpinBox()
@@ -444,16 +447,18 @@ class LightInspectorWidget(QWidget):
         self.add_patch_btn = QPushButton("Add")
         self.remove_patch_btn = QPushButton("Remove")
 
-        patch_row.addWidget(self.profile_combo, 2)
-        patch_row.addWidget(self.new_profile_btn)
-        patch_row.addWidget(self.edit_profile_btn)
-        patch_row.addWidget(self.uni_spin)
-        patch_row.addWidget(self.addr_spin)
-        patch_row.addWidget(self.next_free_btn)
-        patch_row.addWidget(self.label_edit, 2)
-        patch_row.addWidget(self.add_patch_btn)
-        patch_row.addWidget(self.remove_patch_btn)
-        patch_layout.addLayout(patch_row)
+        patch_row1.addWidget(self.profile_combo, 1)
+        patch_row1.addWidget(self.new_profile_btn)
+        patch_row1.addWidget(self.edit_profile_btn)
+        patch_row1.addWidget(self.add_patch_btn)
+        patch_row1.addWidget(self.remove_patch_btn)
+
+        patch_row2.addWidget(self.uni_spin)
+        patch_row2.addWidget(self.addr_spin)
+        patch_row2.addWidget(self.next_free_btn)
+        patch_row2.addWidget(self.label_edit, 1)
+        patch_layout.addLayout(patch_row1)
+        patch_layout.addLayout(patch_row2)
 
         self.patch_table = QTableWidget(0, 6)
         self.patch_table.setHorizontalHeaderLabels(["Ch", "Label", "Profile", "Univ", "DMX", "Groups"])
@@ -461,6 +466,7 @@ class LightInspectorWidget(QWidget):
         self.patch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.patch_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.patch_table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self.patch_table.setMinimumWidth(220)
         patch_layout.addWidget(self.patch_table, 1)
 
         gm_row = QHBoxLayout()
@@ -482,10 +488,11 @@ class LightInspectorWidget(QWidget):
 
         grp_left = QVBoxLayout()
         self.groups_list = QListWidget()
+        self.groups_list.setMinimumWidth(110)
         grp_btns = QHBoxLayout()
-        self.new_group_btn = QPushButton("+ Group")
+        self.new_group_btn = QPushButton("+Grp")
         self.rename_group_btn = QPushButton("Rename")
-        self.del_group_btn = QPushButton("Delete")
+        self.del_group_btn = QPushButton("Del")
         for b in (self.new_group_btn, self.rename_group_btn, self.del_group_btn):
             grp_btns.addWidget(b)
         grp_left.addWidget(self.groups_list, 1)
@@ -494,10 +501,11 @@ class LightInspectorWidget(QWidget):
         grp_right = QVBoxLayout()
         self.group_members_label = QLabel("Assigned Fixtures:")
         self.group_members_list = QListWidget()
+        self.group_members_list.setMinimumWidth(120)
         mem_btns = QHBoxLayout()
-        self.assign_sel_btn = QPushButton("+ Assign Selected")
-        self.unassign_btn = QPushButton("- Remove")
-        self.select_group_btn = QPushButton("Select Group in Patch")
+        self.assign_sel_btn = QPushButton("+Assign")
+        self.unassign_btn = QPushButton("-Remove")
+        self.select_group_btn = QPushButton("Select")
         for b in (self.assign_sel_btn, self.unassign_btn, self.select_group_btn):
             mem_btns.addWidget(b)
         grp_right.addWidget(self.group_members_label)
@@ -511,11 +519,13 @@ class LightInspectorWidget(QWidget):
         root.addLayout(left_col, 4)
 
         # Middle column: Dimmer + HSV Wheel + RGBWAUV + Dynamic Extra/Effect Channels (Strobe, Sound Mode, etc.)
-        mid_box = QGroupBox("Dimmer, Color & Effect Channels")
+        mid_box = QGroupBox("Dimmer, Color & Effects")
         mid_layout = QHBoxLayout(mid_box)
 
         wheel_col = QVBoxLayout()
         self.hsv_wheel = HSVColorWheel()
+        self.hsv_wheel.setMinimumSize(105, 105)
+        self.hsv_wheel.setMaximumSize(130, 130)
         wheel_col.addWidget(self.hsv_wheel, alignment=Qt.AlignCenter)
 
         fade_form = QFormLayout()
@@ -533,10 +543,12 @@ class LightInspectorWidget(QWidget):
         sliders_col = QVBoxLayout()
         core_form = QFormLayout()
         self._dimmer_slider = self._make_dmx_slider()
+        self._dimmer_slider.setMinimumWidth(70)
         self._rgbwauv_sliders: list[QSlider] = []
         core_form.addRow("Dimmer", self._dimmer_slider)
         for label in ("Red", "Green", "Blue", "White", "Amber", "UV"):
             s = self._make_dmx_slider()
+            s.setMinimumWidth(70)
             self._rgbwauv_sliders.append(s)
             core_form.addRow(label, s)
         sliders_col.addLayout(core_form)

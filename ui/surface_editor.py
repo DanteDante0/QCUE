@@ -92,7 +92,7 @@ class MeshCanvas(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(260, 145)
+        self.setMinimumSize(200, 120)
         self._surface: ProjectionSurface | None = None
         self._drag_rc: tuple[int, int] | None = None
 
@@ -201,9 +201,14 @@ class SurfaceEditorWidget(QWidget):
         mesh_layout = QVBoxLayout(mesh_tab)
         mesh_layout.setContentsMargins(4, 4, 4, 4)
 
-        surf_top = QHBoxLayout()
+        surf_top1 = QHBoxLayout()
+        surf_top2 = QHBoxLayout()
         self.surface_combo = QComboBox()
+        self.surface_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.surface_combo.setMinimumContentsLength(10)
         self.display_combo = QComboBox()
+        self.display_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.display_combo.setMinimumContentsLength(10)
         self.refresh_disp_btn = QPushButton("↻")
         self.refresh_disp_btn.setMaximumWidth(28)
         self.refresh_disp_btn.setToolTip("Refresh connected displays")
@@ -212,18 +217,14 @@ class SurfaceEditorWidget(QWidget):
         self.reset_mesh_btn = QPushButton("Reset 2x2")
         self.test_grid_chk = QCheckBox("Test Pattern")
 
-        for w in (
-            self.surface_combo,
-            QLabel("Out:"),
-            self.display_combo,
-            self.refresh_disp_btn,
-            self.add_row_btn,
-            self.add_col_btn,
-            self.reset_mesh_btn,
-            self.test_grid_chk,
-        ):
-            surf_top.addWidget(w)
-        mesh_layout.addLayout(surf_top)
+        for w in (self.surface_combo, QLabel("Out:"), self.display_combo, self.refresh_disp_btn):
+            surf_top1.addWidget(w)
+        surf_top1.addStretch(1)
+        for w in (self.add_row_btn, self.add_col_btn, self.reset_mesh_btn, self.test_grid_chk):
+            surf_top2.addWidget(w)
+        surf_top2.addStretch(1)
+        mesh_layout.addLayout(surf_top1)
+        mesh_layout.addLayout(surf_top2)
 
         self.mesh_canvas = MeshCanvas()
         mesh_layout.addWidget(self.mesh_canvas, 1)
@@ -269,6 +270,7 @@ class SurfaceEditorWidget(QWidget):
         prev_box = QGroupBox("Stage Output Preview")
         prev_layout = QVBoxLayout(prev_box)
         self.preview_widget = StagePreviewWidget(stage_manager)
+        self.preview_widget.setMinimumSize(180, 110)
         prev_layout.addWidget(self.preview_widget, 1)
         root.addWidget(prev_box, 2)
 
@@ -283,6 +285,10 @@ class SurfaceEditorWidget(QWidget):
         self.opacity_spin.setValue(1.0)
         self.blend_combo = QComboBox()
         self.blend_combo.addItems(list(BLEND_MODES))
+        self.display_mode_combo = QComboBox()
+        self.display_mode_combo.addItem("Follow Toolbar", "auto")
+        self.display_mode_combo.addItem("Windowed (Main Display)", "windowed")
+        self.display_mode_combo.addItem("Fullscreen", "fullscreen")
         self.text_edit = QPlainTextEdit()
         self.text_edit.setMaximumHeight(68)
         self.font_size_spin = QSpinBox()
@@ -296,6 +302,7 @@ class SurfaceEditorWidget(QWidget):
         cue_layout.addRow(self.reencode_btn)
         cue_layout.addRow("Opacity:", self.opacity_spin)
         cue_layout.addRow("Blend Mode:", self.blend_combo)
+        cue_layout.addRow("Output Mode:", self.display_mode_combo)
         cue_layout.addRow("Text Content:", self.text_edit)
         cue_layout.addRow("Font Pt / Color:", self._hbox(self.font_size_spin, self.text_color_edit))
         cue_layout.addRow("Alignment:", self.align_combo)
@@ -333,6 +340,7 @@ class SurfaceEditorWidget(QWidget):
         self.reencode_btn.clicked.connect(self._request_reencode)
         self.opacity_spin.valueChanged.connect(self._on_cue_props_changed)
         self.blend_combo.currentTextChanged.connect(self._on_cue_props_changed)
+        self.display_mode_combo.currentIndexChanged.connect(self._on_cue_props_changed)
         self.text_edit.textChanged.connect(self._on_cue_props_changed)
         self.font_size_spin.valueChanged.connect(self._on_cue_props_changed)
         self.text_color_edit.editingFinished.connect(self._on_cue_props_changed)
@@ -408,6 +416,8 @@ class SurfaceEditorWidget(QWidget):
                 self.surface_combo.setCurrentIndex(s_idx)
             self.opacity_spin.setValue(cue.opacity)
             self.blend_combo.setCurrentText(cue.blend_mode)
+            dm_idx = self.display_mode_combo.findData(getattr(cue, "display_mode", "auto"))
+            self.display_mode_combo.setCurrentIndex(max(0, dm_idx))
             if is_text:
                 self.text_edit.setPlainText(cue.text_content)
                 self.font_size_spin.setValue(cue.font_size_pt)
@@ -567,6 +577,7 @@ class SurfaceEditorWidget(QWidget):
             self._cue.surface_id = sid
         self._cue.opacity = self.opacity_spin.value()
         self._cue.blend_mode = self.blend_combo.currentText()
+        self._cue.display_mode = str(self.display_mode_combo.currentData() or "auto")
         if isinstance(self._cue, TextCue):
             self._cue.text_content = self.text_edit.toPlainText()
             self._cue.font_size_pt = self.font_size_spin.value()
