@@ -321,7 +321,7 @@ class CueRowDelegate(QStyledItemDelegate):
             painter.restore()
 
         if col == COL_ARMED:
-            # Left color tag stripe + grouped child bracket + running/standby marker
+            # Left color tag stripe + grouped child bracket + right-aligned standby marker (never overlaps checkbox)
             bar_color = "#50C878" if rt.state == CueState.RUNNING else (cue.color or "#3A3A3C")
             bar_rect = QRect(option.rect.left(), option.rect.top() + 1, 5, option.rect.height() - 2)
             painter.fillRect(bar_rect, QColor(bar_color))
@@ -331,7 +331,7 @@ class CueRowDelegate(QStyledItemDelegate):
             if cue.id == self._engine.standby_cue_id:
                 painter.save()
                 painter.setPen(QPen(QColor("#4DA3FF"), 2))
-                x = option.rect.left() + 11
+                x = option.rect.right() - 10
                 cy = option.rect.center().y()
                 painter.drawLine(x, cy - 4, x + 5, cy)
                 painter.drawLine(x + 5, cy, x, cy + 4)
@@ -378,6 +378,7 @@ class CueTableView(QTableView):
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.setItemDelegate(CueRowDelegate(engine, self))
+        self.setColumnWidth(COL_ARMED, 58)
 
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)

@@ -667,8 +667,8 @@ class ShowCueMainWindow(QMainWindow):
         self.preflight_btn.clicked.connect(self._open_preflight_dialog)
         self.sb_pause_btn.clicked.connect(self._pause_sidebar_selected)
         self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
-        self.audio_inspector.cue_modified.connect(lambda: self.cue_model.refresh_all())
-        self.surface_editor.show_modified.connect(lambda: self.cue_model.refresh_all())
+        self.audio_inspector.cue_modified.connect(self._on_audio_cue_modified)
+        self.surface_editor.show_modified.connect(self._on_visual_cue_modified)
         self.group_inspector.group_modified.connect(self._on_group_modified)
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
@@ -1488,15 +1488,37 @@ class ShowCueMainWindow(QMainWindow):
         if item:
             self.engine.stop_cue(item.data(Qt.UserRole))
 
+    def _on_audio_cue_modified(self) -> None:
+        c = self.audio_inspector.current_cue
+        if c is not None:
+            self.cue_model.refresh_cue(c.id)
+        else:
+            self.cue_model.refresh_all()
+
+    def _on_visual_cue_modified(self) -> None:
+        c = self._selected_cue()
+        if c is not None:
+            self.cue_model.refresh_cue(c.id)
+        else:
+            self.cue_model.refresh_all()
+
     def _on_tick(self) -> None:
         self.osc_midi.drain_into_engine(self.engine)
         self.engine.tick()
         self.cue_model.refresh_status_column()
         self._refresh_active_sidebar()
 
-        sel = self._selected_cue()
-        if isinstance(sel, AudioCue) and self.engine.get_state(sel.id) == CueState.RUNNING:
-            self.audio_inspector.waveform.set_playhead_ms(self.audio.query_position_ms(sel.id))
+        play_cue = self.audio_inspector.current_cue or self._selected_cue()
+        if (
+            isinstance(play_cue, (AudioCue, VideoCue))
+            and self.engine.get_state(play_cue.id) == CueState.RUNNING
+            and not self.audio_inspector.waveform._scrubbing
+        ):
+            if isinstance(play_cue, AudioCue):
+                self.audio_inspector.waveform.set_playhead_ms(self.audio.query_position_ms(play_cue.id))
+            else:
+                rt = self.engine.get_runtime(play_cue.id)
+                self.audio_inspector.waveform.set_playhead_ms(float(rt.elapsed_ms(self.engine._clock_ns())))
         self.surface_editor.preview_widget.update()
         if self.stage_window is not None and self.stage_window.isVisible():
             self.stage_window.update()

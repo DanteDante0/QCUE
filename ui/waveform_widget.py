@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from core.show_model import AudioCue, Show, VideoCue, make_relative_media_path, resolve_media_path
 from media.audio_engine import AudioEngine, discover_audio_output_devices, interpolate_pan, interpolate_volume_db
 from media.waveform import WaveformData, extract_peaks_async
+from ui.slider_utils import enable_right_click_reset
 
 
 BAND_COLORS = ["#50C878", "#4DA3FF", "#E5A00D", "#D97BFF", "#FF6B6B"]
@@ -285,6 +286,9 @@ class WaveformWidget(QWidget):
         self._drag_pan_idx: int | None = None
         self._drag_trim: str | None = None  # "start" | "end"
         self._scrubbing: bool = False
+        self._panning_wave: bool = False
+        self._pan_start_x: float = 0.0
+        self._pan_start_view_ms: float = 0.0
 
     def set_edit_volume_mode(self, enabled: bool) -> None:
         self._edit_volume_mode = bool(enabled)
@@ -604,6 +608,13 @@ class WaveformWidget(QWidget):
             return
         pos = event.position()
 
+        if event.button() == Qt.MiddleButton and self._zoom > 1.0:
+            self._panning_wave = True
+            self._pan_start_x = pos.x()
+            self._pan_start_view_ms = self._view_start_ms
+            self.setCursor(Qt.ClosedHandCursor)
+            return
+
         if self._edit_volume_mode:
             idx = self._hit_dot_index(pos, pan=False)
             if idx is not None:
@@ -676,6 +687,18 @@ class WaveformWidget(QWidget):
         if self._cue is None:
             return
         pos = event.position()
+        if self._panning_wave:
+            v_start, v_end = self._view_window()
+            v_span = max(1.0, v_end - v_start)
+            dur = float(max(1, self._duration_ms()))
+            dx = pos.x() - self._pan_start_x
+            delta_ms = -(dx / max(1, self.width())) * v_span
+            max_start = max(0.0, dur - v_span)
+            self._view_start_ms = max(0.0, min(max_start, self._pan_start_view_ms + delta_ms))
+            scroll_frac = (self._view_start_ms / max_start) if max_start > 1e-6 else 0.0
+            self.zoom_changed.emit(self._zoom, scroll_frac)
+            self.update()
+            return
         if (
             self._drag_trim is None
             and self._drag_dot_idx is None
@@ -739,6 +762,9 @@ class WaveformWidget(QWidget):
         self._drag_pan_idx = None
         self._drag_trim = None
         self._scrubbing = False
+        if self._panning_wave:
+            self._panning_wave = False
+            self.setCursor(Qt.ArrowCursor)
 
 
 class AudioInspectorWidget(QWidget):
@@ -855,6 +881,7 @@ class AudioInspectorWidget(QWidget):
         self.eq_width_slider = QSlider(Qt.Horizontal)
         self.eq_width_slider.setRange(15, 4000)
         self.eq_width_slider.setValue(60)
+        enable_right_click_reset(self.eq_width_slider, 200)
         band_row.addWidget(self.eq_readout, 1)
         band_row.addWidget(QLabel("Width:"))
         band_row.addWidget(self.eq_width_slider, 1)
@@ -1046,11 +1073,15 @@ class AudioInspectorWidget(QWidget):
             self.zoom_scroll.setValue(int(round(scroll_frac * 1000)))
         self.zoom_scroll.blockSignals(False)
 
+    @property
+    def current_cue(self) -> AudioCue | VideoCue | None:
+        return self._cue
+
     def _make_slider(self, lo: int, hi: int, val: int) -> QSlider:
         s = QSlider(Qt.Horizontal)
         s.setRange(lo, hi)
         s.setValue(val)
-        return s
+        return enable_right_click_reset(s, val)
 
     def _pair(self, slider: QSlider, lbl: QLabel) -> QWidget:
         w = QWidget()

@@ -15,6 +15,7 @@ from core.show_model import (
     CueState,
     DevampCue,
     FadeCue,
+    FadeCurve,
     FollowMode,
     GroupCue,
     GroupMode,

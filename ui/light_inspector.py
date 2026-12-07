@@ -47,6 +47,7 @@ from core.artnet import (
     hsv_to_rgbwauv,
 )
 from core.show_model import FixtureGroup, LightCue, PatchedFixture, Show
+from ui.slider_utils import enable_right_click_reset
 
 
 FIXTURE_TEMPLATES: dict[str, tuple[bool, list[tuple[str, str, int]]]] = {
@@ -480,6 +481,7 @@ class LightInspectorWidget(QWidget):
         self.gm_slider = QSlider(Qt.Horizontal)
         self.gm_slider.setRange(0, 100)
         self.gm_slider.setValue(100)
+        enable_right_click_reset(self.gm_slider, 100)
         gm_row.addWidget(self.locate_btn)
         gm_row.addWidget(self.gm_label)
         gm_row.addWidget(self.gm_slider, 1)
@@ -618,10 +620,10 @@ class LightInspectorWidget(QWidget):
 
         self._refresh_profile_combo()
 
-    def _make_dmx_slider(self) -> QSlider:
+    def _make_dmx_slider(self, default_value: int = 0) -> QSlider:
         s = QSlider(Qt.Horizontal)
         s.setRange(0, 255)
-        return s
+        return enable_right_click_reset(s, default_value)
 
     def _refresh_profile_combo(self, select_id: str | None = None) -> None:
         prev = select_id or self.profile_combo.currentData()
@@ -924,7 +926,7 @@ class LightInspectorWidget(QWidget):
             row_w = QWidget()
             row_l = QHBoxLayout(row_w)
             row_l.setContentsMargins(0, 0, 0, 0)
-            sl = self._make_dmx_slider()
+            sl = self._make_dmx_slider(dval)
             sl.setValue(dval)
             val_lbl = QLabel(f"{dval:3d}")
             val_lbl.setMinimumWidth(28)

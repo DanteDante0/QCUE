@@ -2,6 +2,15 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.9.1] - 2026-12-07
+### Fixed & Improved
+- **Fade-Out `FadeCurve` Crash (`core/engine.py`):** Imported `FadeCurve` into `core/engine.py` so timed `fade_out_ms` auto-fade in `CueEngine.tick()` runs cleanly without `NameError`.
+- **Playhead Freeze During Live Edits (`ui/main_window.py`, `ui/waveform_widget.py`):** Replaced full table resets (`refresh_all()`) on audio/visual edits with per-row `refresh_cue()` so `cue_table.currentIndex()` stays intact, and drove waveform playhead updates from `audio_inspector.current_cue` during `_on_tick()`.
+- **Armed Checkbox Overlap (`ui/cue_table.py`):** Moved the standby `▶` indicator to the right edge of `COL_ARMED` (with `58px` column width) so it never overlaps the Armed checkbox.
+- **Middle-Mouse Wavegraph Pan (`ui/waveform_widget.py`):** Added middle-mouse click-hold-drag panning on zoomed waveforms (`1.0x–16.0x`), synced with `zoom_scroll`.
+- **Right-Click Slider Reset (`ui/slider_utils.py`, `ui/waveform_widget.py`, `ui/surface_editor.py`, `ui/light_inspector.py`):** Right-clicking any slider across Audio DSP, Video/Vignette/Transform/Crop, and Lighting resets it to its default value.
+- **Suppress `vaapiblend` Startup Warning (`start.sh`):** Updated `GST_DEBUG=1` in `start.sh` so GStreamer startup plugin-scan `WARN` logs stay silent.
+
 ## [1.9.0] - 2026-12-07
 ### Added & Fixed
 - **Visual Drag-Drop Guide, Drop Into Group, Multi-Delete & Full Undo (`ui/cue_table.py`, `ui/main_window.py`):** Added a live blue insertion line during row drag-reordering, a `"↳ Drop inside Group"` highlight target when dragging onto a `GroupCue`, multi-row `Delete` / `Backspace`, and `QUndoCommand` support (`Ctrl+Z` / `Ctrl+Y`) across grouping, ungrouping, moving into groups, deleting, and cycling follow modes.

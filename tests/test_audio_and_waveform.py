@@ -477,6 +477,25 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertEqual(len(vc.volume_points), 1)
         self.assertEqual(vc.volume_points[0]["db_value"], 0.0)
 
+        # Middle-mouse drag pans zoomed waveform & right-click resets sliders to defaults
+        insp.waveform.set_zoom(4.0, anchor_ms=5000.0)
+        start_before = insp.waveform._view_start_ms
+        p0 = QPointF(200.0, 100.0)
+        p1 = QPointF(100.0, 100.0)
+        insp.waveform.mousePressEvent(QMouseEvent(QMouseEvent.MouseButtonPress, p0, p0, Qt.MiddleButton, Qt.MiddleButton, Qt.NoModifier))
+        insp.waveform.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, p1, p1, Qt.NoButton, Qt.MiddleButton, Qt.NoModifier))
+        insp.waveform.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, p1, p1, Qt.MiddleButton, Qt.NoButton, Qt.NoModifier))
+        self.assertGreater(insp.waveform._view_start_ms, start_before)
+
+        ac = AudioCue(name="PitchResetAudio", file_path="/tmp/test.wav")
+        insp.bind_cue(ac)
+        insp.pitch_slider.setValue(55)
+        self.assertEqual(insp.pitch_slider.value(), 55)
+        sp = QPointF(5.0, 5.0)
+        from PySide6.QtWidgets import QApplication as _QApp
+        _QApp.sendEvent(insp.pitch_slider, QMouseEvent(QMouseEvent.MouseButtonPress, sp, sp, Qt.RightButton, Qt.RightButton, Qt.NoModifier))
+        self.assertEqual(insp.pitch_slider.value(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

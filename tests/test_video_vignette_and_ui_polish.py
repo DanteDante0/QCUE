@@ -338,6 +338,19 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
             win.engine.stop_cue(ic.id)
             self.assertFalse(win.stage_btn.isChecked())
 
+            # Test CueEngine.tick() auto fade_out_ms (FadeCurve import & execution)
+            t_clk = 1_000_000_000
+            ic_fo = ImageCue(number="82", name="AutoFadeOut", file_path=str(png), duration_ms=100, fade_out_ms=40)
+            win.engine.show.cues.insert(0, ic_fo)
+            win.cue_model.refresh_all()
+            win.engine._clock_ns = lambda: t_clk
+            win.engine.trigger_out_of_band(ic_fo.id)
+            t_clk += 70 * 1_000_000
+            win.engine.tick(t_clk)
+            self.assertTrue(win.engine.get_runtime(ic_fo.id).fade_out_started)
+            self.assertIsNotNone(win.video._layers[ic_fo.id].active_fade)
+            win.engine.stop_cue(ic_fo.id)
+
             # Export show bundle includes .cueshow + media file
             bundle_zip = Path(tmp) / "portable.zip"
             copied = win.export_show_bundle(bundle_zip)

@@ -44,6 +44,7 @@ from media.video_gl import (
     VideoStageManager,
     subdivide_grid_axis,
 )
+from ui.slider_utils import enable_right_click_reset
 
 
 class MediaDropButton(QPushButton):
@@ -483,7 +484,7 @@ class SurfaceEditorWidget(QWidget):
         s = QSlider(Qt.Horizontal)
         s.setRange(lo, hi)
         s.setValue(val)
-        return s
+        return enable_right_click_reset(s, val)
 
     def _hbox(self, *widgets) -> QWidget:
         w = QWidget()
