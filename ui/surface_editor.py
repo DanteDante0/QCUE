@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, Signal
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -139,22 +141,29 @@ class MeshCanvas(QWidget):
                 p = grid[r][c]
                 px = rect.left() + p["x"] * rect.width()
                 py = rect.top() + p["y"] * rect.height()
-                painter.setBrush(QBrush(QColor("#50C878")))
+                is_dragged = self._drag_rc == (r, c)
+                painter.setBrush(QBrush(QColor("#FFD166" if is_dragged else "#50C878")))
                 painter.setPen(QPen(QColor("#000000"), 1.5))
-                painter.drawEllipse(QPointF(px, py), 6, 6)
+                painter.drawEllipse(QPointF(px, py), 7 if is_dragged else 6, 7 if is_dragged else 6)
 
     def mousePressEvent(self, event) -> None:
         if self._surface is None:
             return
         rect = self.rect().adjusted(10, 10, -10, -10)
         pos = event.position()
+        best_rc: tuple[int, int] | None = None
+        best_dist = 14.0
         for r, row in enumerate(self._surface.control_points):
             for c, pt in enumerate(row):
                 px = rect.left() + pt["x"] * rect.width()
                 py = rect.top() + pt["y"] * rect.height()
-                if abs(pos.x() - px) <= 10 and abs(pos.y() - py) <= 10:
-                    self._drag_rc = (r, c)
-                    return
+                d = math.hypot(pos.x() - px, pos.y() - py)
+                if d <= best_dist:
+                    best_dist = d
+                    best_rc = (r, c)
+        if best_rc is not None:
+            self._drag_rc = best_rc
+            self.update()
 
     def mouseMoveEvent(self, event) -> None:
         if self._surface is None or self._drag_rc is None:
@@ -171,6 +180,7 @@ class MeshCanvas(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         self._drag_rc = None
+        self.update()
 
 
 class SurfaceEditorWidget(QWidget):
@@ -189,6 +199,7 @@ class SurfaceEditorWidget(QWidget):
         self._project_root: Path | None = None
         self._cue: VideoCue | ImageCue | TextCue | None = None
         self._updating = False
+        self._locked_ratio = 1.0
 
         root = QHBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -241,10 +252,14 @@ class SurfaceEditorWidget(QWidget):
         mesh_layout.addLayout(blend_row)
         left_tabs.addTab(mesh_tab, "Surface Mesh & Output")
 
-        # Vignette sub-tab
+        # Vignette sub-tab: one clear labeled row per control inside a compact scroll area
+        vig_scroll = QScrollArea()
+        vig_scroll.setWidgetResizable(True)
         vig_tab = QWidget()
         vig_layout = QFormLayout(vig_tab)
-        self.vig_enable_chk = QCheckBox("Enable Vignette Mask")
+        vig_layout.setContentsMargins(6, 6, 6, 6)
+        vig_layout.setSpacing(4)
+        self.vig_enable_chk = QCheckBox("Enable Vignette")
         self.vig_style_combo = QComboBox()
         self.vig_style_combo.addItems(list(VIGNETTE_STYLES))
         self.vig_size_sl = self._make_pct_slider(10, 150, 82)
@@ -257,12 +272,24 @@ class SurfaceEditorWidget(QWidget):
         self.vig_top_sl = self._make_pct_slider(0, 60, 15)
         self.vig_bot_sl = self._make_pct_slider(0, 60, 15)
 
+        self._vig_labels: dict[QSlider, QLabel] = {}
         vig_layout.addRow(self.vig_enable_chk, self.vig_style_combo)
-        vig_layout.addRow("Size / Length / Height:", self._hbox(self.vig_size_sl, self.vig_width_sl, self.vig_height_sl))
-        vig_layout.addRow("Depth / Softness:", self._hbox(self.vig_depth_sl, self.vig_soft_sl))
-        vig_layout.addRow("Sides (L / R):", self._hbox(self.vig_left_sl, self.vig_right_sl))
-        vig_layout.addRow("Sides (T / B):", self._hbox(self.vig_top_sl, self.vig_bot_sl))
-        left_tabs.addTab(vig_tab, "Vignette")
+        for label_text, slider in (
+            ("Size:", self.vig_size_sl),
+            ("Width:", self.vig_width_sl),
+            ("Height:", self.vig_height_sl),
+            ("Depth:", self.vig_depth_sl),
+            ("Softness:", self.vig_soft_sl),
+            ("Left Edge:", self.vig_left_sl),
+            ("Right Edge:", self.vig_right_sl),
+            ("Top Edge:", self.vig_top_sl),
+            ("Bottom Edge:", self.vig_bot_sl),
+        ):
+            row_w, val_lbl = self._slider_with_label(slider, "%")
+            self._vig_labels[slider] = val_lbl
+            vig_layout.addRow(label_text, row_w)
+        vig_scroll.setWidget(vig_tab)
+        left_tabs.addTab(vig_scroll, "Vignette")
 
         root.addWidget(left_tabs, 3)
 
@@ -274,23 +301,41 @@ class SurfaceEditorWidget(QWidget):
         prev_layout.addWidget(self.preview_widget, 1)
         root.addWidget(prev_box, 2)
 
-        # Right: VideoCue / ImageCue / TextCue Properties
-        cue_box = QGroupBox("Video / Image / Text Cue Properties")
-        cue_layout = QFormLayout(cue_box)
+        # Right: Tabbed Video / Image / Text Cue Properties (Cue & Opacity | Transform & Crop)
+        cue_tabs = QTabWidget()
+
+        # Sub-tab A: Cue & Opacity / Crossfade / Text
+        cue_scroll = QScrollArea()
+        cue_scroll.setWidgetResizable(True)
+        cue_panel = QWidget()
+        cue_layout = QFormLayout(cue_panel)
+        cue_layout.setContentsMargins(6, 6, 6, 6)
+        cue_layout.setSpacing(5)
         self.browse_video_btn = MediaDropButton("Select / Drop Video or Image...")
-        self.reencode_btn = QPushButton("Re-encode Video (H.264 / Resolution)...")
-        self.opacity_spin = QDoubleSpinBox()
-        self.opacity_spin.setRange(0.0, 1.0)
-        self.opacity_spin.setSingleStep(0.05)
-        self.opacity_spin.setValue(1.0)
+        self.reencode_btn = QPushButton("Re-encode Video (H.264 / Res)...")
+
+        self.opacity_slider = self._make_pct_slider(0, 100, 100)
+        opacity_row, self.opacity_lbl = self._slider_with_label(self.opacity_slider, "%")
+
+        self.fade_in_sl = self._make_pct_slider(0, 600, 0)  # tenths of a second -> 0..60.0s
+        self.fade_in_spin = QDoubleSpinBox()
+        self.fade_in_spin.setRange(0.0, 60.0)
+        self.fade_in_spin.setSingleStep(0.25)
+        self.fade_in_spin.setSuffix(" s")
+        self.fade_in_spin.setToolTip("Crossfade-in time (up to 60s), also fading out prior layer on same surface")
+
         self.blend_combo = QComboBox()
         self.blend_combo.addItems(list(BLEND_MODES))
+        self.z_order_spin = QSpinBox()
+        self.z_order_spin.setRange(-100, 100)
+        self.z_order_spin.setValue(0)
+        self.z_order_spin.setToolTip("Layer stacking order (higher numbers draw on top of lower layers)")
         self.display_mode_combo = QComboBox()
         self.display_mode_combo.addItem("Follow Toolbar", "auto")
         self.display_mode_combo.addItem("Windowed (Main Display)", "windowed")
         self.display_mode_combo.addItem("Fullscreen", "fullscreen")
         self.text_edit = QPlainTextEdit()
-        self.text_edit.setMaximumHeight(68)
+        self.text_edit.setMaximumHeight(58)
         self.font_size_spin = QSpinBox()
         self.font_size_spin.setRange(12, 240)
         self.font_size_spin.setValue(64)
@@ -300,13 +345,69 @@ class SurfaceEditorWidget(QWidget):
 
         cue_layout.addRow(self.browse_video_btn)
         cue_layout.addRow(self.reencode_btn)
-        cue_layout.addRow("Opacity:", self.opacity_spin)
+        cue_layout.addRow("Opacity:", opacity_row)
+        cue_layout.addRow("Crossfade:", self._hbox(self.fade_in_sl, self.fade_in_spin))
         cue_layout.addRow("Blend Mode:", self.blend_combo)
+        cue_layout.addRow("Layer Order:", self.z_order_spin)
         cue_layout.addRow("Output Mode:", self.display_mode_combo)
-        cue_layout.addRow("Text Content:", self.text_edit)
-        cue_layout.addRow("Font Pt / Color:", self._hbox(self.font_size_spin, self.text_color_edit))
+        cue_layout.addRow("Text:", self.text_edit)
+        cue_layout.addRow("Font / Color:", self._hbox(self.font_size_spin, self.text_color_edit))
         cue_layout.addRow("Alignment:", self.align_combo)
-        root.addWidget(cue_box, 2)
+        cue_scroll.setWidget(cue_panel)
+        cue_tabs.addTab(cue_scroll, "Cue & Opacity")
+
+        # Sub-tab B: Transform (Translate X/Y, Scale W/H + Lock Ratio, Rotate, Flip) & 4-Way Crop
+        xform_scroll = QScrollArea()
+        xform_scroll.setWidgetResizable(True)
+        xform_panel = QWidget()
+        xform_layout = QFormLayout(xform_panel)
+        xform_layout.setContentsMargins(6, 6, 6, 6)
+        xform_layout.setSpacing(4)
+
+        self.lock_ratio_chk = QCheckBox("Lock Aspect Ratio")
+        self.lock_ratio_chk.setChecked(True)
+        self.reset_xform_btn = QPushButton("Reset Transform & Crop")
+
+        self.trans_x_sl = self._make_pct_slider(-100, 100, 0)
+        trans_x_row, self.trans_x_lbl = self._slider_with_label(self.trans_x_sl, "%")
+        self.trans_y_sl = self._make_pct_slider(-100, 100, 0)
+        trans_y_row, self.trans_y_lbl = self._slider_with_label(self.trans_y_sl, "%")
+
+        self.scale_x_sl = self._make_pct_slider(10, 300, 100)
+        scale_x_row, self.scale_x_lbl = self._slider_with_label(self.scale_x_sl, "%")
+        self.scale_y_sl = self._make_pct_slider(10, 300, 100)
+        scale_y_row, self.scale_y_lbl = self._slider_with_label(self.scale_y_sl, "%")
+
+        self.rotate_sl = self._make_pct_slider(-180, 180, 0)
+        rotate_row, self.rotate_lbl = self._slider_with_label(self.rotate_sl, "°")
+
+        self.flip_h_chk = QCheckBox("Flip H")
+        self.flip_v_chk = QCheckBox("Flip V")
+
+        self.crop_top_sl = self._make_pct_slider(0, 48, 0)
+        crop_t_row, self.crop_top_lbl = self._slider_with_label(self.crop_top_sl, "%")
+        self.crop_bot_sl = self._make_pct_slider(0, 48, 0)
+        crop_b_row, self.crop_bot_lbl = self._slider_with_label(self.crop_bot_sl, "%")
+        self.crop_left_sl = self._make_pct_slider(0, 48, 0)
+        crop_l_row, self.crop_left_lbl = self._slider_with_label(self.crop_left_sl, "%")
+        self.crop_right_sl = self._make_pct_slider(0, 48, 0)
+        crop_r_row, self.crop_right_lbl = self._slider_with_label(self.crop_right_sl, "%")
+
+        xform_layout.addRow(self.lock_ratio_chk, self.reset_xform_btn)
+        xform_layout.addRow("Move X:", trans_x_row)
+        xform_layout.addRow("Move Y:", trans_y_row)
+        xform_layout.addRow("Scale W:", scale_x_row)
+        xform_layout.addRow("Scale H:", scale_y_row)
+        xform_layout.addRow("Rotate:", rotate_row)
+        xform_layout.addRow("Flip:", self._hbox(self.flip_h_chk, self.flip_v_chk))
+        xform_layout.addRow("Crop Top:", crop_t_row)
+        xform_layout.addRow("Crop Bottom:", crop_b_row)
+        xform_layout.addRow("Crop Left:", crop_l_row)
+        xform_layout.addRow("Crop Right:", crop_r_row)
+        xform_scroll.setWidget(xform_panel)
+        cue_tabs.addTab(xform_scroll, "Transform & Crop")
+
+        root.addWidget(cue_tabs, 3)
 
         # Signals
         self.surface_combo.currentIndexChanged.connect(self._on_surface_selected)
@@ -322,31 +423,52 @@ class SurfaceEditorWidget(QWidget):
 
         self.vig_enable_chk.toggled.connect(self._on_vignette_changed)
         self.vig_style_combo.currentTextChanged.connect(self._on_vignette_changed)
-        for sl in (
-            self.vig_size_sl,
-            self.vig_width_sl,
-            self.vig_height_sl,
-            self.vig_depth_sl,
-            self.vig_soft_sl,
-            self.vig_left_sl,
-            self.vig_right_sl,
-            self.vig_top_sl,
-            self.vig_bot_sl,
-        ):
+        for sl in self._vig_labels:
             sl.valueChanged.connect(self._on_vignette_changed)
 
         self.browse_video_btn.clicked.connect(self._browse_video)
         self.browse_video_btn.file_dropped.connect(self._on_media_dropped_on_button)
         self.reencode_btn.clicked.connect(self._request_reencode)
-        self.opacity_spin.valueChanged.connect(self._on_cue_props_changed)
+        self.opacity_slider.valueChanged.connect(self._on_cue_props_changed)
+        self.fade_in_sl.valueChanged.connect(self._on_fade_slider_changed)
+        self.fade_in_spin.valueChanged.connect(self._on_fade_spin_changed)
         self.blend_combo.currentTextChanged.connect(self._on_cue_props_changed)
+        self.z_order_spin.valueChanged.connect(self._on_cue_props_changed)
         self.display_mode_combo.currentIndexChanged.connect(self._on_cue_props_changed)
         self.text_edit.textChanged.connect(self._on_cue_props_changed)
         self.font_size_spin.valueChanged.connect(self._on_cue_props_changed)
         self.text_color_edit.editingFinished.connect(self._on_cue_props_changed)
         self.align_combo.currentTextChanged.connect(self._on_cue_props_changed)
 
+        self.lock_ratio_chk.toggled.connect(self._on_lock_ratio_toggled)
+        self.reset_xform_btn.clicked.connect(self._reset_transforms)
+        self.scale_x_sl.valueChanged.connect(self._on_scale_x_changed)
+        self.scale_y_sl.valueChanged.connect(self._on_scale_y_changed)
+        for sl in (
+            self.trans_x_sl,
+            self.trans_y_sl,
+            self.rotate_sl,
+            self.crop_top_sl,
+            self.crop_bot_sl,
+            self.crop_left_sl,
+            self.crop_right_sl,
+        ):
+            sl.valueChanged.connect(self._on_cue_props_changed)
+        self.flip_h_chk.toggled.connect(self._on_cue_props_changed)
+        self.flip_v_chk.toggled.connect(self._on_cue_props_changed)
+
         self.refresh_displays()
+
+    def _slider_with_label(self, slider: QSlider, suffix: str = "%") -> tuple[QWidget, QLabel]:
+        lbl = QLabel(f"{slider.value()}{suffix}")
+        lbl.setMinimumWidth(40)
+        lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        w = QWidget()
+        l = QHBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.addWidget(slider, 1)
+        l.addWidget(lbl)
+        return w, lbl
 
     def _make_pct_slider(self, lo: int, hi: int, val: int) -> QSlider:
         s = QSlider(Qt.Horizontal)
@@ -414,10 +536,48 @@ class SurfaceEditorWidget(QWidget):
             s_idx = self.surface_combo.findData(cue.surface_id)
             if s_idx >= 0:
                 self.surface_combo.setCurrentIndex(s_idx)
-            self.opacity_spin.setValue(cue.opacity)
+
+            op_pct = int(round(max(0.0, min(1.0, float(cue.opacity))) * 100))
+            self.opacity_slider.setValue(op_pct)
+            self.opacity_lbl.setText(f"{op_pct}%")
+
+            fade_s = max(0.0, min(60.0, float(getattr(cue, "fade_in_ms", 0)) / 1000.0))
+            self.fade_in_spin.setValue(fade_s)
+            self.fade_in_sl.setValue(int(round(fade_s * 10.0)))
+
             self.blend_combo.setCurrentText(cue.blend_mode)
+            self.z_order_spin.setValue(int(getattr(cue, "z_order", 0)))
             dm_idx = self.display_mode_combo.findData(getattr(cue, "display_mode", "auto"))
             self.display_mode_combo.setCurrentIndex(max(0, dm_idx))
+
+            sx = int(round(float(getattr(cue, "scale_x", 1.0)) * 100))
+            sy = int(round(float(getattr(cue, "scale_y", 1.0)) * 100))
+            self._locked_ratio = sy / max(10, sx)
+            self.lock_ratio_chk.setChecked(bool(getattr(cue, "lock_aspect_ratio", True)))
+            self.scale_x_sl.setValue(max(10, min(300, sx)))
+            self.scale_y_sl.setValue(max(10, min(300, sy)))
+            self.scale_x_lbl.setText(f"{self.scale_x_sl.value()}%")
+            self.scale_y_lbl.setText(f"{self.scale_y_sl.value()}%")
+
+            tx = int(round(float(getattr(cue, "translate_x", 0.0)) * 100))
+            ty = int(round(float(getattr(cue, "translate_y", 0.0)) * 100))
+            self.trans_x_sl.setValue(max(-100, min(100, tx)))
+            self.trans_y_sl.setValue(max(-100, min(100, ty)))
+            self.trans_x_lbl.setText(f"{self.trans_x_sl.value()}%")
+            self.trans_y_lbl.setText(f"{self.trans_y_sl.value()}%")
+
+            rot = int(round(float(getattr(cue, "rotation_deg", 0.0))))
+            self.rotate_sl.setValue(max(-180, min(180, rot)))
+            self.rotate_lbl.setText(f"{self.rotate_sl.value()}°")
+            self.flip_h_chk.setChecked(bool(getattr(cue, "flip_h", False)))
+            self.flip_v_chk.setChecked(bool(getattr(cue, "flip_v", False)))
+
+            self.crop_top_sl.setValue(int(round(float(getattr(cue, "crop_top", 0.0)) * 100)))
+            self.crop_bot_sl.setValue(int(round(float(getattr(cue, "crop_bottom", 0.0)) * 100)))
+            self.crop_left_sl.setValue(int(round(float(getattr(cue, "crop_left", 0.0)) * 100)))
+            self.crop_right_sl.setValue(int(round(float(getattr(cue, "crop_right", 0.0)) * 100)))
+            self._sync_transform_labels()
+
             if is_text:
                 self.text_edit.setPlainText(cue.text_content)
                 self.font_size_spin.setValue(cue.font_size_pt)
@@ -462,6 +622,8 @@ class SurfaceEditorWidget(QWidget):
             self.vig_right_sl.setValue(int(round(float(sides.get("right", 0.15)) * 100)))
             self.vig_top_sl.setValue(int(round(float(sides.get("top", 0.15)) * 100)))
             self.vig_bot_sl.setValue(int(round(float(sides.get("bottom", 0.15)) * 100)))
+            for sl, lbl in self._vig_labels.items():
+                lbl.setText(f"{sl.value()}%")
         finally:
             self._updating = False
 
@@ -507,6 +669,8 @@ class SurfaceEditorWidget(QWidget):
                 "bottom": self.vig_bot_sl.value() / 100.0,
             },
         }
+        for sl, lbl in self._vig_labels.items():
+            lbl.setText(f"{sl.value()}%")
         self.show_modified.emit()
 
     def _subdivide(self, dr: int, dc: int) -> None:
@@ -569,18 +733,110 @@ class SurfaceEditorWidget(QWidget):
         if isinstance(self._cue, VideoCue):
             self.reencode_requested.emit(self._cue)
 
+    def _sync_transform_labels(self) -> None:
+        self.opacity_lbl.setText(f"{self.opacity_slider.value()}%")
+        self.trans_x_lbl.setText(f"{self.trans_x_sl.value()}%")
+        self.trans_y_lbl.setText(f"{self.trans_y_sl.value()}%")
+        self.scale_x_lbl.setText(f"{self.scale_x_sl.value()}%")
+        self.scale_y_lbl.setText(f"{self.scale_y_sl.value()}%")
+        self.rotate_lbl.setText(f"{self.rotate_sl.value()}°")
+        self.crop_top_lbl.setText(f"{self.crop_top_sl.value()}%")
+        self.crop_bot_lbl.setText(f"{self.crop_bot_sl.value()}%")
+        self.crop_left_lbl.setText(f"{self.crop_left_sl.value()}%")
+        self.crop_right_lbl.setText(f"{self.crop_right_sl.value()}%")
+
+    def _on_fade_slider_changed(self, tenths: int) -> None:
+        if self._updating:
+            return
+        self.fade_in_spin.blockSignals(True)
+        self.fade_in_spin.setValue(tenths / 10.0)
+        self.fade_in_spin.blockSignals(False)
+        self._on_cue_props_changed()
+
+    def _on_fade_spin_changed(self, seconds: float) -> None:
+        if self._updating:
+            return
+        self.fade_in_sl.blockSignals(True)
+        self.fade_in_sl.setValue(int(round(seconds * 10.0)))
+        self.fade_in_sl.blockSignals(False)
+        self._on_cue_props_changed()
+
+    def _on_lock_ratio_toggled(self, checked: bool) -> None:
+        if checked:
+            self._locked_ratio = max(0.05, self.scale_y_sl.value() / max(10, self.scale_x_sl.value()))
+        self._on_cue_props_changed()
+
+    def _on_scale_x_changed(self, val: int) -> None:
+        if self._updating:
+            return
+        if self.lock_ratio_chk.isChecked():
+            new_y = max(10, min(300, int(round(val * self._locked_ratio))))
+            self.scale_y_sl.blockSignals(True)
+            self.scale_y_sl.setValue(new_y)
+            self.scale_y_sl.blockSignals(False)
+        self._on_cue_props_changed()
+
+    def _on_scale_y_changed(self, val: int) -> None:
+        if self._updating:
+            return
+        if self.lock_ratio_chk.isChecked():
+            new_x = max(10, min(300, int(round(val / max(0.05, self._locked_ratio)))))
+            self.scale_x_sl.blockSignals(True)
+            self.scale_x_sl.setValue(new_x)
+            self.scale_x_sl.blockSignals(False)
+        self._on_cue_props_changed()
+
+    def _reset_transforms(self) -> None:
+        self._updating = True
+        try:
+            self._locked_ratio = 1.0
+            self.trans_x_sl.setValue(0)
+            self.trans_y_sl.setValue(0)
+            self.scale_x_sl.setValue(100)
+            self.scale_y_sl.setValue(100)
+            self.rotate_sl.setValue(0)
+            self.flip_h_chk.setChecked(False)
+            self.flip_v_chk.setChecked(False)
+            self.crop_top_sl.setValue(0)
+            self.crop_bot_sl.setValue(0)
+            self.crop_left_sl.setValue(0)
+            self.crop_right_sl.setValue(0)
+            self._sync_transform_labels()
+        finally:
+            self._updating = False
+        self._on_cue_props_changed()
+
     def _on_cue_props_changed(self) -> None:
         if self._updating or self._cue is None:
             return
+        self._sync_transform_labels()
         sid = self.surface_combo.currentData()
         if sid:
             self._cue.surface_id = sid
-        self._cue.opacity = self.opacity_spin.value()
+        self._cue.opacity = self.opacity_slider.value() / 100.0
+        self._cue.fade_in_ms = int(round(self.fade_in_spin.value() * 1000))
         self._cue.blend_mode = self.blend_combo.currentText()
+        self._cue.z_order = self.z_order_spin.value()
         self._cue.display_mode = str(self.display_mode_combo.currentData() or "auto")
+        self._cue.lock_aspect_ratio = self.lock_ratio_chk.isChecked()
+        self._cue.translate_x = self.trans_x_sl.value() / 100.0
+        self._cue.translate_y = self.trans_y_sl.value() / 100.0
+        self._cue.scale_x = self.scale_x_sl.value() / 100.0
+        self._cue.scale_y = self.scale_y_sl.value() / 100.0
+        self._cue.rotation_deg = float(self.rotate_sl.value())
+        self._cue.flip_h = self.flip_h_chk.isChecked()
+        self._cue.flip_v = self.flip_v_chk.isChecked()
+        self._cue.crop_top = self.crop_top_sl.value() / 100.0
+        self._cue.crop_bottom = self.crop_bot_sl.value() / 100.0
+        self._cue.crop_left = self.crop_left_sl.value() / 100.0
+        self._cue.crop_right = self.crop_right_sl.value() / 100.0
+
         if isinstance(self._cue, TextCue):
             self._cue.text_content = self.text_edit.toPlainText()
             self._cue.font_size_pt = self.font_size_spin.value()
             self._cue.text_color = self.text_color_edit.text().strip() or "#FFFFFFFF"
             self._cue.alignment = self.align_combo.currentText()
+
+        self._manager.update_live_cue(self._cue)
+        self.preview_widget.update()
         self.show_modified.emit()

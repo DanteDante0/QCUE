@@ -2,6 +2,13 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.8.0] - 2026-12-06
+### Added & Fixed
+- **Tear-Free N x M Projection Mesh Warping (`media/video_gl.py`, `ui/surface_editor.py`):** Replaced fragile `QTransform.quadToQuad` sub-cell drawing on subdivided meshes (`>2x2` rows/cols or concave quads) with a 4-triangle centroid fan exact affine solver plus 0.6px seam-sealing clipping paths so adding rows/columns and dragging any point around never tears or drops cells. Added Euclidean nearest-vertex picking and active handle highlight on `MeshCanvas`.
+- **Easy Video & Image Crossfade (`core/show_model.py`, `media/video_gl.py`, `ui/surface_editor.py`):** Added `fade_in_ms` (`0.0–60.0s` slider + spinbox) on `VideoCue`, `ImageCue`, and `TextCue` so triggering a cue smoothly S-curve fades in while fading out prior layers on the same projection surface.
+- **Opacity Slider, Layer Z-Order, 4-Way Crop, & Translation/Scale/Rotate/Flip (`core/show_model.py`, `media/video_gl.py`, `ui/surface_editor.py`):** Added an `Opacity` slider (`0–100%`), `Layer Order` (`z_order` stacking across concurrent images/videos), `Move X / Move Y` translation, proportional `Lock Aspect Ratio` or independent `Scale W / Scale H`, `Rotate` (`-180°..+180°`), `Flip H / Flip V`, and 4-sided `Crop Top / Bottom / Left / Right` (`0–48%`) with live stage preview/output updates.
+- **Intuitive Vignette Controls (`ui/surface_editor.py`):** Separated Vignette settings so each parameter (`Size`, `Width`, `Height`, `Depth`, `Softness`, `Left/Right/Top/Bottom Edge`) has its own dedicated labeled slider row with percentage readout inside a scrollable panel.
+
 ## [1.7.0] - 2026-12-06
 ### Added & Fixed
 - **Volume Dot `# dB` & Panning Dot `%` Readouts (`ui/waveform_widget.py`):** Added painted value pills and hover/drag tooltips on waveform keyframes showing exact `#.# dB` (`+0.0 dB`, `-6.5 dB`) for green volume dots and `%` left/center/right (`50% L`, `0% C`, `100% R`) for yellow panning dots.

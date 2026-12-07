@@ -183,6 +183,122 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
         self.assertEqual(win.stage_mode_combo.currentText(), "Windowed")
         win.close()
 
+    def test_subdivided_nxm_mesh_warping_has_no_tears(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QImage, QPainter
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import ImageCue
+        from media.video_gl import subdivide_grid_axis
+
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "solid.png"
+            src_img = QImage(128, 72, QImage.Format_RGBA8888)
+            src_img.fill(QColor("#50C878"))
+            src_img.save(str(png))
+
+            surf = ProjectionSurface()
+            surf.control_points = subdivide_grid_axis(surf.control_points, 3, 3)
+            # Push interior point strongly toward upper-right to create non-planar / concave cells
+            surf.control_points[1][1]["x"] = 0.72
+            surf.control_points[1][1]["y"] = 0.28
+            surf.control_points[0][1]["y"] = 0.14
+
+            cue = ImageCue(number="1", name="WarpImg", file_path=str(png), surface_id=surf.id)
+            show = Show(surfaces=[surf], cues=[cue])
+            mgr = VideoStageManager(show)
+            mgr.configure(show, project_root=tmp)
+            self.assertTrue(mgr.start_image_cue(cue))
+
+            canvas = QImage(320, 180, QImage.Format_RGBA8888)
+            p = QPainter(canvas)
+            paint_surfaces_onto_qpainter(p, QRectF(canvas.rect()), show, mgr, include_audition=True)
+            p.end()
+
+            # Check multiple interior pixels around shifted centroid (no torn black quads)
+            for px, py in ((160, 90), (220, 52), (100, 120), (240, 130)):
+                col = canvas.pixelColor(px, py)
+                self.assertGreater(col.green(), 150, f"Tear/hole detected at ({px},{py}): {col.name()}")
+
+    def test_video_image_crossfade_layer_order_transforms_crop_and_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import ImageCue
+        from media.video_gl import transform_layer_image
+        from ui.surface_editor import SurfaceEditorWidget
+
+        _app = QApplication.instance() or QApplication([])
+        img = QImage(100, 100, QImage.Format_RGBA8888)
+        img.fill(QColor("#FF4040"))
+
+        # Crop left 30% & translate right 20%
+        cropped = transform_layer_image(img, crop_left=0.30, translate_x=0.20)
+        self.assertEqual(cropped.pixelColor(10, 50).alpha(), 0)
+        self.assertGreater(cropped.pixelColor(70, 50).red(), 200)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = Path(tmp) / "bg.png"
+            p2 = Path(tmp) / "fg.png"
+            img.save(str(p1))
+            img.save(str(p2))
+
+            c1 = ImageCue(number="1", name="BG", file_path=str(p1), z_order=0, opacity=1.0)
+            c2 = ImageCue(number="2", name="FG", file_path=str(p2), z_order=5, fade_in_ms=500, opacity=0.8)
+            c_low = ImageCue(number="3", name="Under", file_path=str(p1), z_order=-2)
+            show = Show(cues=[c1, c2, c_low])
+            mgr = VideoStageManager(show)
+            mgr.configure(show, project_root=tmp)
+
+            mgr.start_image_cue(c1)
+            mgr.start_image_cue(c_low)
+            mgr.start_image_cue(c2)  # fades c1 out while c2 fades in; z_order sorts -2, 0, 5
+            layers = mgr.snapshot_layers()
+            self.assertEqual([l.cue_id for l in layers], [c_low.id, c1.id, c2.id])
+            self.assertIsNotNone(mgr._layers[c1.id].active_fade)
+            self.assertTrue(mgr._layers[c1.id].active_fade.stop_when_done)
+            self.assertAlmostEqual(mgr._layers[c2.id].current_opacity, 0.0, places=3)
+
+            # Fast-forward past 500ms crossfade
+            mgr._layers[c1.id].active_fade.start_ns -= 600_000_000
+            mgr._layers[c2.id].active_fade.start_ns -= 600_000_000
+            mgr.tick()
+            self.assertNotIn(c1.id, mgr._layers)
+            self.assertAlmostEqual(mgr._layers[c2.id].current_opacity, 0.8, places=2)
+
+            # UI SurfaceEditor controls test
+            ed = SurfaceEditorWidget(mgr)
+            ed.bind_show(show, project_root=Path(tmp))
+            ed.bind_cue(c2)
+            self.assertEqual(len(ed._vig_labels), 9)  # 9 distinct individually-labeled vignette sliders
+
+            ed.opacity_slider.setValue(65)
+            self.assertAlmostEqual(c2.opacity, 0.65, places=2)
+            ed.fade_in_spin.setValue(12.5)
+            self.assertEqual(c2.fade_in_ms, 12500)
+            ed.z_order_spin.setValue(7)
+            self.assertEqual(c2.z_order, 7)
+            ed.lock_ratio_chk.setChecked(True)
+            ed.scale_x_sl.setValue(150)
+            self.assertEqual(ed.scale_y_sl.value(), 150)
+            ed.lock_ratio_chk.setChecked(False)
+            ed.scale_y_sl.setValue(80)
+            self.assertAlmostEqual(c2.scale_x, 1.5, places=2)
+            self.assertAlmostEqual(c2.scale_y, 0.8, places=2)
+            ed.trans_x_sl.setValue(25)
+            ed.trans_y_sl.setValue(-15)
+            self.assertAlmostEqual(c2.translate_x, 0.25, places=2)
+            self.assertAlmostEqual(c2.translate_y, -0.15, places=2)
+            ed.rotate_sl.setValue(45)
+            ed.flip_h_chk.setChecked(True)
+            ed.crop_top_sl.setValue(12)
+            ed.crop_right_sl.setValue(18)
+            self.assertEqual(c2.rotation_deg, 45.0)
+            self.assertTrue(c2.flip_h)
+            self.assertAlmostEqual(c2.crop_top, 0.12, places=2)
+            self.assertAlmostEqual(c2.crop_right, 0.18, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

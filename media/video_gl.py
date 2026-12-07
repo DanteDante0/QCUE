@@ -564,6 +564,7 @@ class _ActiveVisualLayer:
     pipeline: Any = None
     vsink: Any = None
     active_fade: _VideoFade | None = None
+    z_order: int = 0
 
 
 class VideoStageManager:
@@ -621,9 +622,54 @@ class VideoStageManager:
         self._test_card_cache[surface.id] = (sig, card)
         return card
 
+    def _begin_crossfade_on_surface(
+        self,
+        cue: VideoCue | ImageCue | TextCue,
+        target_opacity: float,
+        now_ns: int,
+    ) -> tuple[float, _VideoFade | None]:
+        """Configure crossfade-in for cue and fade-out for any existing layers on the same surface."""
+        fade_ms = max(0, int(getattr(cue, "fade_in_ms", 0) or 0))
+        if fade_ms <= 0:
+            return target_opacity, None
+        for other_id, other in self._layers.items():
+            if other_id != cue.id and other.surface_id == cue.surface_id:
+                other.active_fade = _VideoFade(
+                    start_ns=now_ns,
+                    duration_ms=fade_ms,
+                    curve=FadeCurve.S_CURVE.value,
+                    start_opacity=other.current_opacity,
+                    target_opacity=0.0,
+                    stop_when_done=True,
+                )
+        fade_in = _VideoFade(
+            start_ns=now_ns,
+            duration_ms=fade_ms,
+            curve=FadeCurve.S_CURVE.value,
+            start_opacity=0.0,
+            target_opacity=max(0.0, min(1.0, float(target_opacity))),
+            stop_when_done=False,
+        )
+        return 0.0, fade_in
+
+    def update_live_cue(self, cue: VideoCue | ImageCue | TextCue) -> None:
+        """Apply live Opacity, Blend Mode, Surface, or Transform edits onto a running stage layer."""
+        with self._lock:
+            layer = self._layers.get(cue.id)
+            if layer is None:
+                return
+            layer.surface_id = cue.surface_id
+            layer.blend_mode = cue.blend_mode
+            layer.z_order = int(getattr(cue, "z_order", 0))
+            layer.base_opacity = float(cue.opacity)
+            if layer.active_fade is None:
+                layer.current_opacity = float(cue.opacity)
+            layer.cue_ref = cue
+
     def start_text_cue(self, cue: TextCue, audition: bool = False) -> None:
         show_name = self._show.show_name if self._show else "ShowCue"
         sig = _text_cue_signature(cue, show_name)
+        now = time.monotonic_ns()
         with self._lock:
             self._panic_active = False
             self._master_opacity = 1.0
@@ -633,18 +679,21 @@ class VideoStageManager:
             else:
                 img = rasterize_text_cue(cue, show_name=show_name)
             op = interpolate_opacity(cue.opacity_points, 0.0, cue.opacity)
+            init_op, fade_in = self._begin_crossfade_on_surface(cue, op, now)
             self._layers[cue.id] = _ActiveVisualLayer(
                 cue_id=cue.id,
                 kind="text",
                 surface_id=cue.surface_id,
                 blend_mode=cue.blend_mode,
                 base_opacity=cue.opacity,
-                current_opacity=op,
-                started_ns=time.monotonic_ns(),
+                current_opacity=init_op,
+                started_ns=now,
                 audition=audition,
                 image=img,
                 text_sig=sig,
                 cue_ref=cue,
+                active_fade=fade_in,
+                z_order=int(getattr(cue, "z_order", 0)),
             )
 
     def start_image_cue(self, cue: ImageCue, audition: bool = False) -> bool:
@@ -655,20 +704,24 @@ class VideoStageManager:
             if not loaded.isNull():
                 img = loaded.convertToFormat(QImage.Format_RGBA8888)
         op = interpolate_opacity(cue.opacity_points, 0.0, cue.opacity)
+        now = time.monotonic_ns()
         with self._lock:
             self._panic_active = False
             self._master_opacity = 1.0
+            init_op, fade_in = self._begin_crossfade_on_surface(cue, op, now)
             self._layers[cue.id] = _ActiveVisualLayer(
                 cue_id=cue.id,
                 kind="image",
                 surface_id=cue.surface_id,
                 blend_mode=cue.blend_mode,
                 base_opacity=cue.opacity,
-                current_opacity=op,
-                started_ns=time.monotonic_ns(),
+                current_opacity=init_op,
+                started_ns=now,
                 audition=audition,
                 image=img,
                 cue_ref=cue,
+                active_fade=fade_in,
+                z_order=int(getattr(cue, "z_order", 0)),
             )
         return img is not None
 
@@ -687,22 +740,26 @@ class VideoStageManager:
                 pipeline = None
                 vsink = None
 
+        now = time.monotonic_ns()
         with self._lock:
             self._panic_active = False
             self._master_opacity = 1.0
+            init_op, fade_in = self._begin_crossfade_on_surface(cue, cue.opacity, now)
             self._layers[cue.id] = _ActiveVisualLayer(
                 cue_id=cue.id,
                 kind="video",
                 surface_id=cue.surface_id,
                 blend_mode=cue.blend_mode,
                 base_opacity=cue.opacity,
-                current_opacity=cue.opacity,
-                started_ns=time.monotonic_ns(),
+                current_opacity=init_op,
+                started_ns=now,
                 audition=audition,
                 image=thumb,
                 cue_ref=cue,
                 pipeline=pipeline,
                 vsink=vsink,
+                active_fade=fade_in,
+                z_order=int(getattr(cue, "z_order", 0)),
             )
         return True
 
@@ -860,14 +917,154 @@ class VideoStageManager:
         with self._lock:
             if self._stage_blackout and not include_audition:
                 return []
-            return [
+            layers = [
                 layer
                 for layer in self._layers.values()
                 if include_audition or not layer.audition
             ]
+            layers.sort(key=lambda layer: layer.z_order)
+            return layers
 
     def effective_opacity(self, layer: _ActiveVisualLayer) -> float:
         return max(0.0, min(1.0, layer.current_opacity * self._master_opacity))
+
+
+def transform_layer_image(
+    img: QImage,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    rotation_deg: float = 0.0,
+    flip_h: bool = False,
+    flip_v: bool = False,
+    crop_top: float = 0.0,
+    crop_bottom: float = 0.0,
+    crop_left: float = 0.0,
+    crop_right: float = 0.0,
+    translate_x: float = 0.0,
+    translate_y: float = 0.0,
+) -> QImage:
+    """Apply crop (T/B/L/R), translation (X/Y), and scale, rotate, and flip cleanly."""
+    sx = max(0.05, min(5.0, float(scale_x))) * (-1.0 if flip_h else 1.0)
+    sy = max(0.05, min(5.0, float(scale_y))) * (-1.0 if flip_v else 1.0)
+    rot = float(rotation_deg)
+    tx_n = max(-1.5, min(1.5, float(translate_x)))
+    ty_n = max(-1.5, min(1.5, float(translate_y)))
+    cl = max(0.0, min(0.48, float(crop_left)))
+    cr = max(0.0, min(0.48, float(crop_right)))
+    ct = max(0.0, min(0.48, float(crop_top)))
+    cb = max(0.0, min(0.48, float(crop_bottom)))
+    has_crop = (cl > 1e-4 or cr > 1e-4 or ct > 1e-4 or cb > 1e-4)
+    has_trans = (abs(tx_n) > 1e-4 or abs(ty_n) > 1e-4)
+    if abs(sx - 1.0) < 1e-4 and abs(sy - 1.0) < 1e-4 and abs(rot) < 0.01 and not has_crop and not has_trans:
+        return img
+    w, h = img.width(), img.height()
+    out = QImage(w, h, QImage.Format_RGBA8888)
+    out.fill(QColor(0, 0, 0, 0))
+    crop_w = max(0.0, (1.0 - cl - cr) * w)
+    crop_h = max(0.0, (1.0 - ct - cb) * h)
+    if crop_w < 1.0 or crop_h < 1.0:
+        return out
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.translate(w / 2.0 + tx_n * w, h / 2.0 + ty_n * h)
+    p.rotate(rot)
+    p.scale(sx, sy)
+    p.translate(-w / 2.0, -h / 2.0)
+    src_rect = QRectF(cl * w, ct * h, crop_w, crop_h)
+    p.drawImage(src_rect, img, src_rect)
+    p.end()
+    return out
+
+
+def _is_convex_quad(pts: list[tuple[float, float]]) -> bool:
+    if len(pts) != 4:
+        return False
+    signs: list[int] = []
+    for i in range(4):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % 4]
+        x2, y2 = pts[(i + 2) % 4]
+        cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+        if abs(cross) < 1e-6:
+            return False
+        signs.append(1 if cross > 0 else -1)
+    return len(set(signs)) == 1
+
+
+def _solve_affine_triangle(
+    src: tuple[QPointF, QPointF, QPointF],
+    dst: tuple[QPointF, QPointF, QPointF],
+) -> QTransform | None:
+    """Solve exact 2D affine QTransform mapping 3 source pixels -> 3 destination screen points."""
+    u0, v0 = src[0].x(), src[0].y()
+    u1, v1 = src[1].x(), src[1].y()
+    u2, v2 = src[2].x(), src[2].y()
+    du1, dv1 = u1 - u0, v1 - v0
+    du2, dv2 = u2 - u0, v2 - v0
+    det = du1 * dv2 - du2 * dv1
+    if abs(det) < 1e-5:
+        return None
+    inv_det = 1.0 / det
+
+    x0, y0 = dst[0].x(), dst[0].y()
+    x1, y1 = dst[1].x(), dst[1].y()
+    x2, y2 = dst[2].x(), dst[2].y()
+    dx1, dy1 = x1 - x0, y1 - y0
+    dx2, dy2 = x2 - x0, y2 - y0
+
+    m11 = (dx1 * dv2 - dx2 * dv1) * inv_det
+    m21 = (du1 * dx2 - du2 * dx1) * inv_det
+    m31 = x0 - m11 * u0 - m21 * v0
+
+    m12 = (dy1 * dv2 - dy2 * dv1) * inv_det
+    m22 = (du1 * dy2 - du2 * dy1) * inv_det
+    m32 = y0 - m12 * u0 - m22 * v0
+
+    return QTransform(m11, m12, m21, m22, m31, m32)
+
+
+def _draw_warped_triangle(
+    painter: QPainter,
+    img: QImage,
+    src_pts: tuple[QPointF, QPointF, QPointF],
+    dst_pts: tuple[QPointF, QPointF, QPointF],
+) -> None:
+    xform = _solve_affine_triangle(src_pts, dst_pts)
+    if xform is None:
+        return
+    # Expand clip boundary 0.6px from triangle centroid so adjacent sub-triangles seal without cracks
+    cx = (dst_pts[0].x() + dst_pts[1].x() + dst_pts[2].x()) / 3.0
+    cy = (dst_pts[0].y() + dst_pts[1].y() + dst_pts[2].y()) / 3.0
+    clip_pts: list[QPointF] = []
+    for dp in dst_pts:
+        vx = dp.x() - cx
+        vy = dp.y() - cy
+        mag = (vx * vx + vy * vy) ** 0.5
+        if mag > 1e-4:
+            clip_pts.append(QPointF(dp.x() + (vx / mag) * 0.6, dp.y() + (vy / mag) * 0.6))
+        else:
+            clip_pts.append(dp)
+    clip_path = QPainterPath()
+    clip_path.addPolygon(QPolygonF(clip_pts))
+
+    us = [p.x() for p in src_pts]
+    vs = [p.y() for p in src_pts]
+    iw, ih = float(img.width()), float(img.height())
+    u_min = max(0.0, min(us) - 2.0)
+    v_min = max(0.0, min(vs) - 2.0)
+    u_max = min(iw, max(us) + 2.0)
+    v_max = min(ih, max(vs) + 2.0)
+    if u_max <= u_min or v_max <= v_min:
+        return
+    src_rect = QRectF(u_min, v_min, u_max - u_min, v_max - v_min)
+
+    painter.save()
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.setClipPath(clip_path)
+    painter.setTransform(xform, True)
+    painter.drawImage(src_rect, img, src_rect)
+    painter.restore()
 
 
 def _draw_image_warped_to_surface(
@@ -876,55 +1073,71 @@ def _draw_image_warped_to_surface(
     surf: ProjectionSurface,
     img: QImage,
 ) -> None:
-    """Draw img mapped cleanly onto surf's warped 2x2 or N x M control point grid."""
+    """Draw img mapped cleanly onto 2x2 keystone or tear-free N x M 4-triangle mesh."""
     grid = surf.control_points
     rows = len(grid)
     cols = len(grid[0]) if rows else 0
-    if rows < 2 or cols < 2:
+    if rows < 2 or cols < 2 or img.isNull():
         return
 
     iw, ih = float(img.width()), float(img.height())
+    if rows == 2 and cols == 2:
+        p00, p01 = grid[0][0], grid[0][1]
+        p10, p11 = grid[1][0], grid[1][1]
+        dst_xy = [
+            (rect.left() + p00["x"] * rect.width(), rect.top() + p00["y"] * rect.height()),
+            (rect.left() + p01["x"] * rect.width(), rect.top() + p01["y"] * rect.height()),
+            (rect.left() + p11["x"] * rect.width(), rect.top() + p11["y"] * rect.height()),
+            (rect.left() + p10["x"] * rect.width(), rect.top() + p10["y"] * rect.height()),
+        ]
+        if _is_convex_quad(dst_xy):
+            src_poly = QPolygonF(
+                [QPointF(0.0, 0.0), QPointF(iw, 0.0), QPointF(iw, ih), QPointF(0.0, ih)]
+            )
+            dst_poly = QPolygonF([QPointF(x, y) for x, y in dst_xy])
+            xform = QTransform()
+            if QTransform.quadToQuad(src_poly, dst_poly, xform):
+                painter.save()
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                clip = QPainterPath()
+                clip.addPolygon(dst_poly)
+                painter.setClipPath(clip)
+                painter.setTransform(xform, True)
+                painter.drawImage(QRectF(0.0, 0.0, iw, ih), img)
+                painter.restore()
+                return
+
+    # For N x M (>2x2) grids or concave 2x2 quads: 4-triangle centroid fan per cell (tear-free!)
     for r in range(rows - 1):
         for c in range(cols - 1):
             p00, p01 = grid[r][c], grid[r][c + 1]
             p10, p11 = grid[r + 1][c], grid[r + 1][c + 1]
 
-            src_poly = QPolygonF(
-                [
-                    QPointF(p00["u"] * iw, p00["v"] * ih),
-                    QPointF(p01["u"] * iw, p01["v"] * ih),
-                    QPointF(p11["u"] * iw, p11["v"] * ih),
-                    QPointF(p10["u"] * iw, p10["v"] * ih),
-                ]
+            s00 = QPointF(p00["u"] * iw, p00["v"] * ih)
+            s01 = QPointF(p01["u"] * iw, p01["v"] * ih)
+            s11 = QPointF(p11["u"] * iw, p11["v"] * ih)
+            s10 = QPointF(p10["u"] * iw, p10["v"] * ih)
+            sc = QPointF(
+                0.25 * (s00.x() + s01.x() + s11.x() + s10.x()),
+                0.25 * (s00.y() + s01.y() + s11.y() + s10.y()),
             )
-            dst_poly = QPolygonF(
-                [
-                    QPointF(rect.left() + p00["x"] * rect.width(), rect.top() + p00["y"] * rect.height()),
-                    QPointF(rect.left() + p01["x"] * rect.width(), rect.top() + p01["y"] * rect.height()),
-                    QPointF(rect.left() + p11["x"] * rect.width(), rect.top() + p11["y"] * rect.height()),
-                    QPointF(rect.left() + p10["x"] * rect.width(), rect.top() + p10["y"] * rect.height()),
-                ]
+
+            d00 = QPointF(rect.left() + p00["x"] * rect.width(), rect.top() + p00["y"] * rect.height())
+            d01 = QPointF(rect.left() + p01["x"] * rect.width(), rect.top() + p01["y"] * rect.height())
+            d11 = QPointF(rect.left() + p11["x"] * rect.width(), rect.top() + p11["y"] * rect.height())
+            d10 = QPointF(rect.left() + p10["x"] * rect.width(), rect.top() + p10["y"] * rect.height())
+            dc = QPointF(
+                0.25 * (d00.x() + d01.x() + d11.x() + d10.x()),
+                0.25 * (d00.y() + d01.y() + d11.y() + d10.y()),
             )
-            xform = QTransform()
-            if QTransform.quadToQuad(src_poly, dst_poly, xform):
-                painter.save()
-                painter.setTransform(xform, True)
-                painter.drawImage(
-                    QRectF(
-                        p00["u"] * iw,
-                        p00["v"] * ih,
-                        max(1.0, (p01["u"] - p00["u"]) * iw),
-                        max(1.0, (p10["v"] - p00["v"]) * ih),
-                    ),
-                    img,
-                    QRectF(
-                        p00["u"] * iw,
-                        p00["v"] * ih,
-                        max(1.0, (p01["u"] - p00["u"]) * iw),
-                        max(1.0, (p10["v"] - p00["v"]) * ih),
-                    ),
-                )
-                painter.restore()
+
+            for tri_s, tri_d in (
+                ((s00, s01, sc), (d00, d01, dc)),
+                ((s01, s11, sc), (d01, d11, dc)),
+                ((s11, s10, sc), (d11, d10, dc)),
+                ((s10, s00, sc), (d10, d00, dc)),
+            ):
+                _draw_warped_triangle(painter, img, tri_s, tri_d)
 
 
 def paint_surfaces_onto_qpainter(
@@ -969,7 +1182,22 @@ def paint_surfaces_onto_qpainter(
             painter.setCompositionMode(QPainter.CompositionMode_Multiply)
 
         if layer.image is not None:
-            _draw_image_warped_to_surface(painter, rect, surf, layer.image)
+            cue = layer.cue_ref
+            img_to_draw = transform_layer_image(
+                layer.image,
+                scale_x=float(getattr(cue, "scale_x", 1.0)),
+                scale_y=float(getattr(cue, "scale_y", 1.0)),
+                rotation_deg=float(getattr(cue, "rotation_deg", 0.0)),
+                flip_h=bool(getattr(cue, "flip_h", False)),
+                flip_v=bool(getattr(cue, "flip_v", False)),
+                crop_top=float(getattr(cue, "crop_top", 0.0)),
+                crop_bottom=float(getattr(cue, "crop_bottom", 0.0)),
+                crop_left=float(getattr(cue, "crop_left", 0.0)),
+                crop_right=float(getattr(cue, "crop_right", 0.0)),
+                translate_x=float(getattr(cue, "translate_x", 0.0)),
+                translate_y=float(getattr(cue, "translate_y", 0.0)),
+            )
+            _draw_image_warped_to_surface(painter, rect, surf, img_to_draw)
         else:
             xs = [pt["x"] for row in surf.control_points for pt in row]
             ys = [pt["y"] for row in surf.control_points for pt in row]
