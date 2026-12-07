@@ -323,6 +323,119 @@ class AudioAndWaveformTests(unittest.TestCase):
             self.assertIsNone(eng._handles[cue.id].pending_seek_ms)
             self.assertGreaterEqual(eng.query_position_ms(cue.id), 440.0)
 
+    def test_dot_labels_and_unselectable_trim_handles_in_edit_modes(self) -> None:
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        from ui.waveform_widget import (
+            AudioInspectorWidget,
+            format_pan_dot_label,
+            format_volume_dot_label,
+        )
+
+        self.assertEqual(format_volume_dot_label(-6.5), "-6.5 dB")
+        self.assertEqual(format_volume_dot_label(0.0), "+0.0 dB")
+        self.assertEqual(format_pan_dot_label(0.0), "0% C")
+        self.assertEqual(format_pan_dot_label(-0.5), "50% L")
+        self.assertEqual(format_pan_dot_label(1.0), "100% R")
+
+        _app = QApplication.instance() or QApplication([])
+        cue = AudioCue(
+            name="EdgeDots",
+            file_path="/tmp/test.wav",
+            start_time_ms=0,
+            end_time_ms=4000,
+            duration_ms=4000,
+            volume_points=[
+                {"time_ms": 0, "db_value": 0.0, "curve": "linear"},
+                {"time_ms": 4000, "db_value": -3.0, "curve": "linear"},
+            ],
+            pan_points=[
+                {"time_ms": 0, "pan": -0.5, "curve": "linear"},
+                {"time_ms": 4000, "pan": 0.5, "curve": "linear"},
+            ],
+        )
+        insp = AudioInspectorWidget(AudioEngine())
+        insp.resize(900, 320)
+        insp.waveform.resize(400, 200)
+        insp.bind_cue(cue)
+
+        wf = insp.waveform
+        # Normally x=0 hits the start trim handle
+        self.assertEqual(wf._hit_trim_handle(QPointF(2.0, wf._db_to_y(0.0))), "start")
+
+        # In Edit Volume Dots mode, start/end trim handles are unselectable so edge dots move cleanly
+        insp.edit_vol_chk.setChecked(True)
+        self.assertIsNone(wf._hit_trim_handle(QPointF(2.0, wf._db_to_y(0.0))))
+        edge_pos = QPointF(0.0, wf._db_to_y(0.0))
+        dest_pos = QPointF(80.0, wf._db_to_y(-12.0))
+        wf.mousePressEvent(QMouseEvent(QMouseEvent.MouseButtonPress, edge_pos, edge_pos, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        wf.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, dest_pos, dest_pos, Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        wf.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, dest_pos, dest_pos, Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+        self.assertEqual(cue.start_time_ms, 0)
+        self.assertGreater(cue.volume_points[0]["time_ms"], 500)
+        self.assertLess(cue.volume_points[0]["db_value"], -8.0)
+
+        # In Edit Pan Dots mode, end trim handle at x=w is unselectable so last pan dot moves cleanly
+        insp.edit_pan_chk.setChecked(True)
+        end_pos = QPointF(float(wf.width()), wf._pan_to_y(0.5))
+        pan_dest = QPointF(float(wf.width() - 80), wf._pan_to_y(-0.8))
+        self.assertIsNone(wf._hit_trim_handle(end_pos))
+        wf.mousePressEvent(QMouseEvent(QMouseEvent.MouseButtonPress, end_pos, end_pos, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        wf.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, pan_dest, pan_dest, Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        wf.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, pan_dest, pan_dest, Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+        self.assertEqual(cue.end_time_ms, 4000)
+        self.assertLess(cue.pan_points[-1]["time_ms"], 3500)
+        self.assertLess(cue.pan_points[-1]["pan"], -0.4)
+
+    def test_crossfade_loop_engine_overlap_and_inspector_controls(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from media.audio_engine import compute_loop_crossfade_gain
+        from ui.waveform_widget import AudioInspectorWidget
+
+        self.assertAlmostEqual(compute_loop_crossfade_gain(0.0, 0.0, 1000.0, 200.0, fade_in_ms=200.0), 0.0, places=3)
+        self.assertAlmostEqual(compute_loop_crossfade_gain(200.0, 0.0, 1000.0, 200.0, fade_in_ms=200.0), 1.0, places=3)
+        self.assertAlmostEqual(compute_loop_crossfade_gain(1000.0, 0.0, 1000.0, 200.0, is_outgoing_tail=True), 0.0, places=3)
+
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "xfade.wav"
+            _write_test_wav(wav, duration_s=1.0)
+            cue = AudioCue(
+                name="XfadeCue",
+                file_path="xfade.wav",
+                duration_ms=1000,
+                start_time_ms=0,
+                end_time_ms=1000,
+                loop_enabled=True,
+                loop_count=1,
+                loop_crossfade_enabled=True,
+                loop_crossfade_ms=250,
+            )
+            show = Show(cues=[cue])
+            eng = AudioEngine(show)
+            eng.configure(show, project_root=tmp)
+
+            insp = AudioInspectorWidget(eng)
+            insp.bind_show(show, project_root=Path(tmp))
+            insp.bind_cue(cue)
+            self.assertTrue(insp.loop_xfade_chk.isChecked())
+            self.assertEqual(insp.loop_xfade_spin.value(), 250)
+            insp.loop_xfade_spin.setValue(200)
+            self.assertEqual(cue.loop_crossfade_ms, 200)
+
+            t0 = 1_000_000_000_000
+            self.assertTrue(eng.start_cue(cue, _now_ns=t0))
+            # At 850ms (>= 1000 - 200), overlapping tail retires to _xfade_tails & new voice fades in
+            eng.tick_50hz(t0 + 850 * 1_000_000)
+            self.assertEqual(len(eng._xfade_tails), 1)
+            self.assertEqual(eng._handles[cue.id].loops_completed, 1)
+            self.assertEqual(eng._handles[cue.id].xfade_fadein_ms, 200.0)
+            # At +200ms later (1050ms total), tail crossed end_ms and disposed cleanly
+            eng.tick_50hz(t0 + 1050 * 1_000_000)
+            self.assertEqual(len(eng._xfade_tails), 0)
+            self.assertAlmostEqual(eng._handles[cue.id].xfade_gain, 1.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

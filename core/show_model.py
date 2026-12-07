@@ -45,11 +45,23 @@ class FollowMode(str, Enum):
 
 
 class GroupMode(str, Enum):
-    """Execution policies for GroupCue containers."""
+    """Execution policies for GroupCue containers (QLab-style Timeline & Playlist)."""
 
+    TIMELINE = "timeline"
+    PLAYLIST = "playlist"
     FIRE_ALL_SIMULTANEOUSLY = "fire_all_simultaneously"
     FIRE_FIRST_AND_ENTER = "fire_first_and_enter"
     PLAYLIST_SEQUENTIAL = "playlist_sequential"
+
+
+def normalize_group_mode(mode: str | None) -> str:
+    """Normalize legacy and QLab-style group mode names to timeline | playlist | fire_first_and_enter."""
+    val = (mode or "").strip().lower()
+    if val in (GroupMode.PLAYLIST.value, GroupMode.PLAYLIST_SEQUENTIAL.value):
+        return GroupMode.PLAYLIST.value
+    if val == GroupMode.FIRE_FIRST_AND_ENTER.value:
+        return GroupMode.FIRE_FIRST_AND_ENTER.value
+    return GroupMode.TIMELINE.value
 
 
 class FadeCurve(str, Enum):
@@ -129,6 +141,8 @@ class MediaCue(BaseCue):
     preserve_pitch: bool = True
     loop_enabled: bool = False
     loop_count: int = 0
+    loop_crossfade_enabled: bool = False
+    loop_crossfade_ms: int = 500
     slices: list[dict[str, Any]] = field(default_factory=list)
     volume_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "db_value": 0.0, "curve": "linear"}]
@@ -224,12 +238,14 @@ class LightCue(BaseCue):
 
 @dataclass
 class GroupCue(BaseCue):
-    """Container cue grouping child cue UUIDs under a shared execution mode."""
+    """Container cue grouping child cue UUIDs under Timeline or Playlist execution mode."""
 
     type: str = "group"
-    color: str = "#3A3A3C"
-    mode: str = GroupMode.FIRE_ALL_SIMULTANEOUSLY.value
+    color: str = "#3B5B6E"
+    mode: str = GroupMode.TIMELINE.value
     children: list[str] = field(default_factory=list)
+    playlist_loop: bool = False
+    expanded: bool = True
 
 
 @dataclass
@@ -443,6 +459,36 @@ class Show:
             if cue.id == cue_id:
                 return idx
         return -1
+
+    def parent_group_of(self, cue_id: str | None) -> GroupCue | None:
+        """Return the GroupCue containing cue_id, or None if top-level."""
+        if not cue_id:
+            return None
+        for cue in self.cues:
+            if isinstance(cue, GroupCue) and cue_id in cue.children:
+                return cue
+        return None
+
+    def remove_from_all_groups(self, cue_id: str | None) -> None:
+        """Remove cue_id from any GroupCue.children lists."""
+        if not cue_id:
+            return
+        for cue in self.cues:
+            if isinstance(cue, GroupCue) and cue_id in cue.children:
+                cue.children = [cid for cid in cue.children if cid != cue_id]
+
+    def group_effective_duration_ms(self, group: GroupCue) -> int:
+        """Compute effective duration for a GroupCue (Timeline span vs Playlist total)."""
+        children = [self.get_cue(cid) for cid in group.children]
+        valid = [c for c in children if c is not None]
+        if not valid:
+            return max(0, int(group.duration_ms))
+        mode = normalize_group_mode(group.mode)
+        if mode == GroupMode.PLAYLIST.value:
+            return sum(max(0, c.pre_wait_ms) + max(0, c.duration_ms) + max(0, c.post_wait_ms) for c in valid)
+        if mode == GroupMode.FIRE_FIRST_AND_ENTER.value:
+            return max(0, valid[0].pre_wait_ms) + max(0, valid[0].duration_ms)
+        return max(max(0, c.pre_wait_ms) + max(0, c.duration_ms) for c in valid)
 
     def is_number_taken(self, number: str, exclude_id: str | None = None) -> bool:
         """Return True if a non-empty cue number is already assigned to another cue."""

@@ -2,6 +2,13 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.7.0] - 2026-12-06
+### Added & Fixed
+- **Volume Dot `# dB` & Panning Dot `%` Readouts (`ui/waveform_widget.py`):** Added painted value pills and hover/drag tooltips on waveform keyframes showing exact `#.# dB` (`+0.0 dB`, `-6.5 dB`) for green volume dots and `%` left/center/right (`50% L`, `0% C`, `100% R`) for yellow panning dots.
+- **Unselectable Playhead Trim Handles in Edit Modes (`ui/waveform_widget.py`):** Disabled Start/End trim handle selection and cursor overrides while `Edit Volume Dots` or `Edit Pan Dots` is enabled so edge dots at `0 ms` and end trim can be grabbed and moved freely.
+- **Audio Crossfade Loop (`core/show_model.py`, `media/audio_engine.py`, `ui/waveform_widget.py`):** Added `loop_crossfade_enabled` and `loop_crossfade_ms` (`10–10000 ms` `Xfade` toggle & spinbox), equal-power (`sin`/`cos`) head/tail crossfade gain curve, and overlapping outgoing tail playback across loop boundaries.
+- **QLab-Style Cue Grouping: Timeline & Playlist (`core/show_model.py`, `core/engine.py`, `ui/cue_table.py`, `ui/group_inspector.py`, `ui/main_window.py`):** Added expandable/collapsible hierarchical Group nesting in the Cue List, `Group Sel` (`Ctrl+G`) & context-menu grouping/ungrouping, a dedicated **Group Cue** inspector tab (`Timeline` simultaneous offsets vs `Playlist` sequential playback with optional `Loop Playlist`), child pre-wait Timeline offset editing, standby advancement past groups on GO, and cascading Group Stop/Pause control.
+
 ## [1.6.0] - 2026-12-06
 ### Added
 - **Yellow Panning Dots & Stereo Pan Curve (`ui/waveform_widget.py`, `media/audio_engine.py`, `core/show_model.py`):** Added `pan_points` (`-1.0` Left to `+1.0` Right) rendered as a yellow (`#FFD166`) waveform overlay curve and draggable keyframes gated by an `Edit Pan Dots` toggle (mutually exclusive with `Edit Volume Dots` so default click/drag still scrubs cleanly) and automated live at 50 Hz via GStreamer `audiopanorama`.

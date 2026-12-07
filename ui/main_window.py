@@ -47,6 +47,7 @@ from core.show_model import (
     FadeCue,
     GotoCue,
     GroupCue,
+    GroupMode,
     ImageCue,
     LightCue,
     LoadCue,
@@ -74,6 +75,7 @@ from media.transcoder import (
 from media.video_gl import StageOutputWindow, VideoStageManager
 from media.waveform import extract_peaks_async
 from ui.cue_table import CueTableModel, CueTableView
+from ui.group_inspector import GroupInspectorWidget
 from ui.light_inspector import LightInspectorWidget
 from ui.surface_editor import SurfaceEditorWidget
 from ui.waveform_widget import AudioInspectorWidget
@@ -370,6 +372,16 @@ class ShowCueMainWindow(QMainWindow):
         self.preflight_btn = QPushButton("Preflight")
 
         self.add_cue_btn = QPushButton("+ Add Cue")
+        self.group_sel_btn = QPushButton("Group Sel")
+        self.group_sel_btn.setToolTip("Wrap selected cues into a QLab-style Timeline or Playlist Group (Ctrl+G)")
+        grp_menu = QMenu(self)
+        act_grp_tl = grp_menu.addAction("Group Selected -> Timeline (Start All)")
+        act_grp_pl = grp_menu.addAction("Group Selected -> Playlist (Sequential)")
+        act_grp_ug = grp_menu.addAction("Ungroup Selected")
+        act_grp_tl.triggered.connect(lambda: self._group_selected_cues(GroupMode.TIMELINE.value))
+        act_grp_pl.triggered.connect(lambda: self._group_selected_cues(GroupMode.PLAYLIST.value))
+        act_grp_ug.triggered.connect(self._ungroup_selected)
+        self.group_sel_btn.setMenu(grp_menu)
         self.auto_num_chk = QCheckBox("Auto-#")
         self.auto_num_chk.setToolTip("Automatically assign sequential cue numbers to added/dropped cues")
         add_menu = QMenu(self)
@@ -416,6 +428,7 @@ class ShowCueMainWindow(QMainWindow):
 
         for w in (
             self.add_cue_btn,
+            self.group_sel_btn,
             self.auto_num_chk,
             self.preflight_btn,
             self.blackout_btn,
@@ -442,6 +455,10 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_table.editor_active_changed.connect(self._on_editor_active_changed)
         self.cue_table.move_cue_requested.connect(self._on_move_cue_requested)
         self.cue_table.files_dropped.connect(self.import_dropped_files)
+        self.cue_table.group_selected_requested.connect(self._group_selected_cues)
+        self.cue_table.ungroup_selected_requested.connect(self._ungroup_selected)
+        self.cue_table.remove_from_group_requested.connect(self._remove_selected_from_group)
+        self.cue_table.toggle_group_expanded_requested.connect(self._toggle_group_expanded)
         self.cue_table.selectionModel().currentRowChanged.connect(self._on_table_row_changed)
 
         sidebar = QFrame()
@@ -477,11 +494,13 @@ class ShowCueMainWindow(QMainWindow):
         self.audio_inspector = AudioInspectorWidget(self.audio, self)
         self.surface_editor = SurfaceEditorWidget(self.video, self)
         self.light_inspector = LightInspectorWidget(self.artnet, self)
+        self.group_inspector = GroupInspectorWidget(self)
 
         self.inspector_tabs.addTab(self.basics_tab, "Basics & Triggers")
         self.inspector_tabs.addTab(self.audio_inspector, "Audio & DSP")
         self.inspector_tabs.addTab(self.surface_editor, "Video Surfaces")
         self.inspector_tabs.addTab(self.light_inspector, "Lighting & Patch")
+        self.inspector_tabs.addTab(self.group_inspector, "Group Cue")
 
         insp_layout.addWidget(self.inspector_tabs)
 
@@ -522,6 +541,8 @@ class ShowCueMainWindow(QMainWindow):
         self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
         self.audio_inspector.cue_modified.connect(lambda: self.cue_model.refresh_all())
         self.surface_editor.show_modified.connect(lambda: self.cue_model.refresh_all())
+        self.group_inspector.group_modified.connect(self._on_group_modified)
+        self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
         self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
         self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
@@ -575,6 +596,7 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_current_show)
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_stack.undo)
         QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.undo_stack.redo)
+        QShortcut(QKeySequence("Ctrl+G"), self, activated=lambda: self._group_selected_cues(GroupMode.TIMELINE.value))
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("G"), self.cue_table, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_blackout)
@@ -599,6 +621,7 @@ class ShowCueMainWindow(QMainWindow):
         self.audio_inspector.bind_show(self.engine.show, project_root=root)
         self.surface_editor.bind_show(self.engine.show, project_root=root)
         self.light_inspector.bind_show(self.engine.show)
+        self.group_inspector.bind_show(self.engine.show)
         self.lock_btn.setChecked(self.engine.show.settings.show_locked)
         self.auto_num_chk.setChecked(self.engine.show.settings.auto_number_cues)
         self._set_show_locked(self.engine.show.settings.show_locked)
@@ -643,6 +666,9 @@ class ShowCueMainWindow(QMainWindow):
         self.audio_inspector.bind_cue(cue if isinstance(cue, AudioCue) else None)
         self.surface_editor.bind_cue(cue if isinstance(cue, (VideoCue, ImageCue, TextCue)) else None)
         self.light_inspector.bind_cue(cue if isinstance(cue, LightCue) else None)
+        self.group_inspector.bind_cue(
+            cue if isinstance(cue, GroupCue) else self.engine.show.parent_group_of(cue.id)
+        )
 
         if isinstance(cue, AudioCue):
             self.inspector_tabs.setCurrentWidget(self.audio_inspector)
@@ -650,6 +676,8 @@ class ShowCueMainWindow(QMainWindow):
             self.inspector_tabs.setCurrentWidget(self.surface_editor)
         elif isinstance(cue, LightCue):
             self.inspector_tabs.setCurrentWidget(self.light_inspector)
+        elif isinstance(cue, GroupCue):
+            self.inspector_tabs.setCurrentWidget(self.group_inspector)
 
     def _apply_basics_to_selected(self) -> None:
         cue = self._selected_cue()
@@ -730,7 +758,7 @@ class ShowCueMainWindow(QMainWindow):
                 if not self.stage_btn.isChecked():
                     self.stage_btn.setChecked(True)
         if self.engine.standby_cue_id:
-            row = self.engine.show.cue_index(self.engine.standby_cue_id)
+            row = self.cue_model.row_for_cue(self.engine.standby_cue_id)
             if row >= 0:
                 self.cue_table.selectRow(row)
 
@@ -841,6 +869,7 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_table.set_locked(locked)
         self.light_inspector.set_locked(locked)
         self.add_cue_btn.setEnabled(not locked)
+        self.group_sel_btn.setEnabled(not locked)
 
     def _nudge_selected_row(self, delta: int) -> None:
         if self.engine.show.settings.show_locked:
@@ -849,14 +878,116 @@ class ShowCueMainWindow(QMainWindow):
         if not idx.isValid():
             return
         from_row = idx.row()
-        to_row = max(0, min(len(self.engine.show.cues) - 1, from_row + delta))
+        to_row = max(0, min(self.cue_model.rowCount() - 1, from_row + delta))
         if from_row != to_row:
             self._on_move_cue_requested(from_row, to_row)
 
     def _on_move_cue_requested(self, from_row: int, to_row: int) -> None:
         if self.engine.show.settings.show_locked:
             return
-        self.undo_stack.push(ReorderCueCommand(self.cue_model, self.engine, from_row, to_row, self.cue_table))
+        src_cue = self.cue_model.cue_at(from_row)
+        if src_cue is None:
+            return
+        src_idx = self.engine.show.cue_index(src_cue.id)
+        dst_cue = self.cue_model.cue_at(to_row)
+        dst_idx = self.engine.show.cue_index(dst_cue.id) if dst_cue is not None else len(self.engine.show.cues)
+        if src_idx >= 0 and dst_idx >= 0:
+            self.undo_stack.push(ReorderCueCommand(self.cue_model, self.engine, src_idx, dst_idx, self.cue_table))
+
+    def _on_group_modified(self) -> None:
+        self.cue_model.refresh_all()
+
+    def _toggle_group_expanded(self, group_id: str) -> None:
+        grp = self.engine.show.get_cue(group_id)
+        if isinstance(grp, GroupCue):
+            grp.expanded = not grp.expanded
+            self.cue_model.refresh_all()
+            row = self.cue_model.row_for_cue(grp.id)
+            if row >= 0:
+                self.cue_table.selectRow(row)
+            self.group_inspector.bind_cue(grp)
+
+    def _group_selected_cues(self, mode: str = GroupMode.TIMELINE.value) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        sel = self.cue_table.selectionModel()
+        rows = sorted({idx.row() for idx in sel.selectedRows()}) if sel else []
+        chosen: list[BaseCue] = []
+        for r in rows:
+            c = self.cue_model.cue_at(r)
+            if c is not None and not isinstance(c, GroupCue):
+                chosen.append(c)
+        if not chosen:
+            cur = self._selected_cue()
+            if cur is not None and not isinstance(cur, GroupCue):
+                chosen = [cur]
+
+        num = self.engine.show.next_cue_number()
+        u = self.engine.show.unique_cue_name
+        mode_tag = "Playlist" if mode == GroupMode.PLAYLIST.value else "Timeline"
+        grp = GroupCue(
+            number=num,
+            name=u(f"{mode_tag} Group {num or 'New'}"),
+            mode=mode,
+            children=[c.id for c in chosen],
+            expanded=True,
+        )
+        for c in chosen:
+            self.engine.show.remove_from_all_groups(c.id)
+
+        if chosen:
+            first_idx = min(self.engine.show.cue_index(c.id) for c in chosen)
+            chosen_ids = {c.id for c in chosen}
+            remaining = [c for c in self.engine.show.cues if c.id not in chosen_ids]
+            insert_at = max(0, min(first_idx, len(remaining)))
+            self.engine.show.cues = remaining[:insert_at] + [grp] + chosen + remaining[insert_at:]
+        else:
+            self.engine.show.cues.append(grp)
+
+        self.cue_model.refresh_all()
+        g_row = self.cue_model.row_for_cue(grp.id)
+        if g_row >= 0:
+            self.cue_table.selectRow(g_row)
+        self.engine.set_standby(grp.id)
+        self.group_inspector.bind_cue(grp)
+        self.inspector_tabs.setCurrentWidget(self.group_inspector)
+
+    def _ungroup_selected(self) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        cue = self._selected_cue()
+        if isinstance(cue, GroupCue):
+            self._ungroup_group_id(cue.id)
+        elif cue is not None:
+            parent = self.engine.show.parent_group_of(cue.id)
+            if parent is not None:
+                self._ungroup_group_id(parent.id)
+
+    def _ungroup_group_id(self, group_id: str) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        idx = self.engine.show.cue_index(group_id)
+        grp = self.engine.show.get_cue(group_id)
+        if idx >= 0 and isinstance(grp, GroupCue):
+            first_child_id = grp.children[0] if grp.children else None
+            self.engine.show.cues.pop(idx)
+            self.cue_model.refresh_all()
+            self.group_inspector.bind_cue(None)
+            if first_child_id:
+                r = self.cue_model.row_for_cue(first_child_id)
+                if r >= 0:
+                    self.cue_table.selectRow(r)
+
+    def _remove_selected_from_group(self) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        cue = self._selected_cue()
+        if cue is not None:
+            parent = self.engine.show.parent_group_of(cue.id)
+            if parent is not None:
+                parent.children = [cid for cid in parent.children if cid != cue.id]
+                self.cue_model.refresh_all()
+                self.group_inspector.bind_cue(parent)
 
     def _stored_media_path(self, abs_path: str | Path) -> str:
         if self._show_path is not None:
@@ -1059,6 +1190,7 @@ class ShowCueMainWindow(QMainWindow):
         cue = self._selected_cue()
         if cue is None:
             return
+        self.engine.show.remove_from_all_groups(cue.id)
         idx = self.engine.show.cue_index(cue.id)
         if idx >= 0:
             self.undo_stack.push(DeleteCueCommand(self.cue_model, self.engine, cue, idx))
@@ -1068,7 +1200,7 @@ class ShowCueMainWindow(QMainWindow):
         if ok and text.strip():
             cid = self.engine.jump_to_cue_number(text.strip())
             if cid:
-                row = self.engine.show.cue_index(cid)
+                row = self.cue_model.row_for_cue(cid)
                 if row >= 0:
                     self.cue_table.selectRow(row)
 

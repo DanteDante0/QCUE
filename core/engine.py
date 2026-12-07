@@ -23,6 +23,7 @@ from core.show_model import (
     Show,
     TextCue,
     VideoCue,
+    normalize_group_mode,
 )
 
 
@@ -293,6 +294,13 @@ class CueEngine:
     def stop_cue(self, cue_id: str) -> None:
         rt = self.get_runtime(cue_id)
         rt.state = CueState.STOPPED
+        cue = self._show.get_cue(cue_id)
+        if isinstance(cue, GroupCue):
+            for child_id in cue.children:
+                self._playlist_parents.pop(child_id, None)
+                c_rt = self.get_runtime(child_id)
+                if c_rt.state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT):
+                    self.stop_cue(child_id)
         if self._artnet is not None:
             self._artnet.stop_cue(cue_id)
         if self._audio is not None:
@@ -304,9 +312,14 @@ class CueEngine:
     def pause_resume_cue(self, cue_id: str) -> CueState:
         now = self._clock_ns()
         rt = self.get_runtime(cue_id)
+        cue = self._show.get_cue(cue_id)
         if rt.state == CueState.RUNNING:
             rt.paused_elapsed_ns = max(0, now - rt.phase_start_ns)
             rt.state = CueState.PAUSED
+            if isinstance(cue, GroupCue):
+                for child_id in cue.children:
+                    if self.get_state(child_id) == CueState.RUNNING:
+                        self.pause_resume_cue(child_id)
             if self._artnet is not None and not rt.audition:
                 self._artnet.pause_cue(cue_id, now)
             if self._audio is not None:
@@ -317,6 +330,10 @@ class CueEngine:
         elif rt.state == CueState.PAUSED:
             rt.phase_start_ns = now - rt.paused_elapsed_ns
             rt.state = CueState.RUNNING
+            if isinstance(cue, GroupCue):
+                for child_id in cue.children:
+                    if self.get_state(child_id) == CueState.PAUSED:
+                        self.pause_resume_cue(child_id)
             if self._artnet is not None and not rt.audition:
                 self._artnet.resume_cue(cue_id, now)
             if self._audio is not None:
@@ -531,25 +548,42 @@ class CueEngine:
 
     def _execute_group(self, group: GroupCue, audition: bool, now_ns: int) -> None:
         if not group.children:
+            self._complete_cue(group, self.get_runtime(group.id), now_ns)
             return
-        if group.mode == GroupMode.FIRE_ALL_SIMULTANEOUSLY.value:
+        mode = normalize_group_mode(group.mode)
+        if mode == GroupMode.TIMELINE.value:
+            active_any = False
             for child_id in group.children:
                 child = self._show.get_cue(child_id)
                 if child and child.armed:
+                    self.get_runtime(child.id).active_group_id = group.id
                     self._trigger_cue(child, source="group", audition=audition, now_ns=now_ns)
-        elif group.mode == GroupMode.FIRE_FIRST_AND_ENTER.value:
+                    if self.get_state(child.id) in (
+                        CueState.PRE_WAIT,
+                        CueState.RUNNING,
+                        CueState.POST_WAIT,
+                    ):
+                        active_any = True
+            if not active_any:
+                self._complete_cue(group, self.get_runtime(group.id), now_ns)
+        elif mode == GroupMode.FIRE_FIRST_AND_ENTER.value:
             first = self._show.get_cue(group.children[0])
             if first and first.armed:
                 self._trigger_cue(first, source="group", audition=audition, now_ns=now_ns)
             if len(group.children) > 1:
                 self.set_standby(group.children[1])
-        elif group.mode == GroupMode.PLAYLIST_SEQUENTIAL.value:
+        elif mode == GroupMode.PLAYLIST.value:
+            started = False
             for child_id in group.children:
                 child = self._show.get_cue(child_id)
                 if child and child.armed:
                     self._playlist_parents[child.id] = group.id
+                    self.get_runtime(child.id).active_group_id = group.id
                     self._trigger_cue(child, source="group", audition=audition, now_ns=now_ns)
+                    started = True
                     break
+            if not started:
+                self._complete_cue(group, self.get_runtime(group.id), now_ns)
 
     def _complete_cue(self, cue: BaseCue, rt: CueRuntime, now_ns: int) -> None:
         rt.state = CueState.COMPLETED
@@ -557,18 +591,44 @@ class CueEngine:
             self._video.stop_cue(cue.id)
         self._emit_state(cue.id)
 
-        # Playlist-sequential group advancement
+        # Playlist-sequential group advancement (with optional QLab Playlist loop)
         parent_gid = self._playlist_parents.pop(cue.id, None)
         if parent_gid:
             group = self._show.get_cue(parent_gid)
             if isinstance(group, GroupCue) and cue.id in group.children:
                 pos = group.children.index(cue.id)
+                next_started = False
                 for nxt_id in group.children[pos + 1 :]:
                     nxt = self._show.get_cue(nxt_id)
                     if nxt and nxt.armed:
                         self._playlist_parents[nxt.id] = group.id
+                        self.get_runtime(nxt.id).active_group_id = group.id
                         self._trigger_cue(nxt, source="group", audition=rt.audition, now_ns=now_ns)
+                        next_started = True
                         break
+                if not next_started and group.playlist_loop:
+                    for nxt_id in group.children:
+                        nxt = self._show.get_cue(nxt_id)
+                        if nxt and nxt.armed:
+                            self._playlist_parents[nxt.id] = group.id
+                            self.get_runtime(nxt.id).active_group_id = group.id
+                            self._trigger_cue(nxt, source="group", audition=rt.audition, now_ns=now_ns)
+                            next_started = True
+                            break
+                if not next_started:
+                    g_rt = self.get_runtime(group.id)
+                    if g_rt.state == CueState.RUNNING:
+                        self._complete_cue(group, g_rt, now_ns)
+
+        # Timeline group auto-complete once all child cues finish
+        parent_grp = self._show.parent_group_of(cue.id)
+        if parent_grp is not None and normalize_group_mode(parent_grp.mode) == GroupMode.TIMELINE.value:
+            g_rt = self.get_runtime(parent_grp.id)
+            if g_rt.state == CueState.RUNNING:
+                active_states = {CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT}
+                still_active = any(self.get_state(cid) in active_states for cid in parent_grp.children)
+                if not still_active:
+                    self._complete_cue(parent_grp, g_rt, now_ns)
 
         if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
             self._trigger_follow_after(cue, now_ns)
@@ -577,7 +637,10 @@ class CueEngine:
         idx = self._show.cue_index(cue.id)
         if idx < 0:
             return
+        skip_ids = set(cue.children) if isinstance(cue, GroupCue) else set()
         for candidate in self._show.cues[idx + 1 :]:
+            if candidate.id in skip_ids:
+                continue
             if candidate.armed:
                 self._trigger_cue(candidate, source="follow", audition=self._audition_mode, now_ns=now_ns)
                 return
@@ -586,20 +649,25 @@ class CueEngine:
                 return
 
     def _advance_standby_after_go(self, fired_cue: BaseCue) -> None:
-        if isinstance(fired_cue, GroupCue) and fired_cue.mode == GroupMode.FIRE_FIRST_AND_ENTER.value:
+        if isinstance(fired_cue, GroupCue) and normalize_group_mode(fired_cue.mode) == GroupMode.FIRE_FIRST_AND_ENTER.value:
             return
-        nxt = self._find_next_cue(fired_cue.id, require_armed=False)
+        skip_ids = set(fired_cue.children) if isinstance(fired_cue, GroupCue) else set()
+        nxt = self._find_next_cue(fired_cue.id, require_armed=False, skip_ids=skip_ids)
         while nxt is not None and not nxt.armed and nxt.skip_if_disarmed:
-            nxt = self._find_next_cue(nxt.id, require_armed=False)
+            nxt = self._find_next_cue(nxt.id, require_armed=False, skip_ids=skip_ids)
         self._standby_cue_id = nxt.id if nxt else None
         if self._standby_cue_id:
             self.load_cue(self._standby_cue_id)
 
-    def _find_next_cue(self, after_cue_id: str, require_armed: bool) -> BaseCue | None:
+    def _find_next_cue(
+        self, after_cue_id: str, require_armed: bool, skip_ids: set[str] | None = None
+    ) -> BaseCue | None:
         idx = self._show.cue_index(after_cue_id)
         if idx < 0:
             return None
         for cue in self._show.cues[idx + 1 :]:
+            if skip_ids and cue.id in skip_ids:
+                continue
             if not require_armed or cue.armed:
                 return cue
         return None

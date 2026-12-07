@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QTabWidget,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +35,20 @@ from media.waveform import WaveformData, extract_peaks_async
 
 
 BAND_COLORS = ["#50C878", "#4DA3FF", "#E5A00D", "#D97BFF", "#FF6B6B"]
+
+
+def format_volume_dot_label(db_value: float) -> str:
+    """Format volume dot level with explicit #.# dB unit."""
+    return f"{float(db_value):+.1f} dB"
+
+
+def format_pan_dot_label(pan: float) -> str:
+    """Format stereo pan (-1.0 Left .. +1.0 Right) as percentage ('100% L', '0% C', '75% R')."""
+    val = max(-1.0, min(1.0, float(pan)))
+    pct = int(round(abs(val) * 100.0))
+    if pct == 0:
+        return "0% C"
+    return f"{pct}% {'L' if val < 0 else 'R'}"
 
 
 def evaluate_eq_response_db(fx: dict[str, Any], freq_hz: float) -> float:
@@ -430,6 +445,15 @@ class WaveformWidget(QWidget):
                     painter.setBrush(QColor("#50C878"))
                     painter.setPen(QPen(QColor("#000000"), 1.5))
                     painter.drawEllipse(QPointF(dx, dy), 5.5, 5.5)
+                    self._draw_dot_badge(
+                        painter,
+                        dx,
+                        dy,
+                        format_volume_dot_label(float(p.get("db_value", 0.0))),
+                        QColor("#50C878"),
+                        w,
+                        h,
+                    )
 
         # Layer 5b: Anti-aliased yellow panning curve + dots (-1.0 Left .. +1.0 Right)
         pan_pts = sorted(self._cue.pan_points, key=lambda p: float(p.get("time_ms", 0)))
@@ -455,6 +479,15 @@ class WaveformWidget(QWidget):
                     painter.setBrush(QColor("#FFD166"))
                     painter.setPen(QPen(QColor("#000000"), 1.5))
                     painter.drawEllipse(QPointF(dx, dy), 5.5, 5.5)
+                    self._draw_dot_badge(
+                        painter,
+                        dx,
+                        dy,
+                        format_pan_dot_label(float(p.get("pan", 0.0))),
+                        QColor("#FFD166"),
+                        w,
+                        h,
+                    )
 
         play_x = int(self._ms_to_x(self._playhead_ms))
         painter.setPen(QPen(QColor("#E6ECE8"), 2))
@@ -464,8 +497,52 @@ class WaveformWidget(QWidget):
         painter.setPen(Qt.NoPen)
         painter.drawPolygon(tri)
 
-    def _hit_trim_handle(self, pos: QPointF) -> str | None:
+    def _draw_dot_badge(
+        self,
+        painter: QPainter,
+        dx: float,
+        dy: float,
+        text: str,
+        accent: QColor,
+        w: int,
+        h: int,
+    ) -> None:
+        fm = painter.fontMetrics()
+        bw = fm.horizontalAdvance(text) + 10
+        bh = fm.height() + 4
+        bx = dx + 8.0
+        if bx + bw > w - 2:
+            bx = dx - bw - 8.0
+        bx = max(2.0, min(float(w - bw - 2), bx))
+        by = dy - bh - 4.0
+        if by < 2.0:
+            by = dy + 8.0
+        by = max(2.0, min(float(h - bh - 2), by))
+        badge_rect = QRectF(bx, by, bw, bh)
+        painter.setBrush(QColor(8, 12, 10, 215))
+        painter.setPen(QPen(accent, 1.0))
+        painter.drawRoundedRect(badge_rect, 3, 3)
+        painter.setPen(QPen(accent, 1.0))
+        painter.drawText(badge_rect, Qt.AlignCenter, text)
+
+    def _hit_dot_index(self, pos: QPointF, pan: bool = False) -> int | None:
         if self._cue is None:
+            return None
+        pts = self._cue.pan_points if pan else self._cue.volume_points
+        best_idx: int | None = None
+        best_dist = 13.0
+        for idx, pt in enumerate(pts):
+            px = self._ms_to_x(float(pt.get("time_ms", 0)))
+            py = self._pan_to_y(float(pt.get("pan", 0.0))) if pan else self._db_to_y(float(pt.get("db_value", 0.0)))
+            d = math.hypot(pos.x() - px, pos.y() - py)
+            if d <= best_dist:
+                best_dist = d
+                best_idx = idx
+        return best_idx
+
+    def _hit_trim_handle(self, pos: QPointF) -> str | None:
+        if self._cue is None or self._edit_volume_mode or self._edit_pan_mode:
+            # Trim/playhead handles are strictly unselectable while editing volume or panning dots
             return None
         dur = self._duration_ms()
         start_x = self._ms_to_x(self._cue.start_time_ms)
@@ -485,61 +562,58 @@ class WaveformWidget(QWidget):
         if self._cue is None:
             return
         pos = event.position()
-        trim_hit = self._hit_trim_handle(pos)
-        if trim_hit is not None:
-            self._drag_trim = trim_hit
-            return
 
         if self._edit_volume_mode:
-            for idx, pt in enumerate(self._cue.volume_points):
-                px = self._ms_to_x(float(pt.get("time_ms", 0)))
-                py = self._db_to_y(float(pt.get("db_value", 0.0)))
-                if abs(pos.x() - px) <= 9 and abs(pos.y() - py) <= 9:
-                    if event.button() == Qt.RightButton and len(self._cue.volume_points) > 1:
-                        self._cue.volume_points.pop(idx)
-                        self.volume_points_changed.emit()
-                        self.update()
-                        return
-                    self._drag_dot_idx = idx
+            idx = self._hit_dot_index(pos, pan=False)
+            if idx is not None:
+                if event.button() == Qt.RightButton and len(self._cue.volume_points) > 1:
+                    self._cue.volume_points.pop(idx)
+                    self.volume_points_changed.emit()
+                    self.update()
                     return
+                self._drag_dot_idx = idx
+                return
 
             if event.button() == Qt.LeftButton:
-                self._cue.volume_points.append(
-                    {
-                        "time_ms": self._x_to_ms(pos.x()),
-                        "db_value": self._y_to_db(pos.y()),
-                        "curve": "s_curve",
-                    }
-                )
+                new_pt = {
+                    "time_ms": self._x_to_ms(pos.x()),
+                    "db_value": self._y_to_db(pos.y()),
+                    "curve": "s_curve",
+                }
+                self._cue.volume_points.append(new_pt)
                 self._cue.volume_points.sort(key=lambda p: p["time_ms"])
+                self._drag_dot_idx = self._cue.volume_points.index(new_pt)
                 self.volume_points_changed.emit()
                 self.update()
             return
 
         if self._edit_pan_mode:
-            for idx, pt in enumerate(self._cue.pan_points):
-                px = self._ms_to_x(float(pt.get("time_ms", 0)))
-                py = self._pan_to_y(float(pt.get("pan", 0.0)))
-                if abs(pos.x() - px) <= 9 and abs(pos.y() - py) <= 9:
-                    if event.button() == Qt.RightButton and len(self._cue.pan_points) > 1:
-                        self._cue.pan_points.pop(idx)
-                        self.pan_points_changed.emit()
-                        self.update()
-                        return
-                    self._drag_pan_idx = idx
+            idx = self._hit_dot_index(pos, pan=True)
+            if idx is not None:
+                if event.button() == Qt.RightButton and len(self._cue.pan_points) > 1:
+                    self._cue.pan_points.pop(idx)
+                    self.pan_points_changed.emit()
+                    self.update()
                     return
+                self._drag_pan_idx = idx
+                return
 
             if event.button() == Qt.LeftButton:
-                self._cue.pan_points.append(
-                    {
-                        "time_ms": self._x_to_ms(pos.x()),
-                        "pan": self._y_to_pan(pos.y()),
-                        "curve": "linear",
-                    }
-                )
+                new_pt = {
+                    "time_ms": self._x_to_ms(pos.x()),
+                    "pan": self._y_to_pan(pos.y()),
+                    "curve": "linear",
+                }
+                self._cue.pan_points.append(new_pt)
                 self._cue.pan_points.sort(key=lambda p: p["time_ms"])
+                self._drag_pan_idx = self._cue.pan_points.index(new_pt)
                 self.pan_points_changed.emit()
                 self.update()
+            return
+
+        trim_hit = self._hit_trim_handle(pos)
+        if trim_hit is not None:
+            self._drag_trim = trim_hit
             return
 
         # Default mode: Scrub / seek playhead cleanly
@@ -560,7 +634,20 @@ class WaveformWidget(QWidget):
             and self._drag_pan_idx is None
             and not self._scrubbing
         ):
-            self.setCursor(Qt.SizeHorCursor if self._hit_trim_handle(pos) else Qt.ArrowCursor)
+            if self._edit_volume_mode:
+                dot = self._hit_dot_index(pos, pan=False)
+                self.setCursor(Qt.OpenHandCursor if dot is not None else Qt.CrossCursor)
+                if dot is not None:
+                    gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
+                    QToolTip.showText(gpos, format_volume_dot_label(float(self._cue.volume_points[dot].get("db_value", 0.0))), self)
+            elif self._edit_pan_mode:
+                dot = self._hit_dot_index(pos, pan=True)
+                self.setCursor(Qt.OpenHandCursor if dot is not None else Qt.CrossCursor)
+                if dot is not None:
+                    gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
+                    QToolTip.showText(gpos, format_pan_dot_label(float(self._cue.pan_points[dot].get("pan", 0.0))), self)
+            else:
+                self.setCursor(Qt.SizeHorCursor if self._hit_trim_handle(pos) else Qt.ArrowCursor)
 
         ms = self._x_to_ms(pos.x())
         if self._drag_trim == "start":
@@ -574,13 +661,19 @@ class WaveformWidget(QWidget):
             self.trim_changed.emit(self._cue.start_time_ms, self._cue.end_time_ms)
             self.update()
         elif self._drag_dot_idx is not None and 0 <= self._drag_dot_idx < len(self._cue.volume_points):
+            db = self._y_to_db(pos.y())
             self._cue.volume_points[self._drag_dot_idx]["time_ms"] = ms
-            self._cue.volume_points[self._drag_dot_idx]["db_value"] = self._y_to_db(pos.y())
+            self._cue.volume_points[self._drag_dot_idx]["db_value"] = db
+            gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
+            QToolTip.showText(gpos, format_volume_dot_label(db), self)
             self.volume_points_changed.emit()
             self.update()
         elif self._drag_pan_idx is not None and 0 <= self._drag_pan_idx < len(self._cue.pan_points):
+            pan = self._y_to_pan(pos.y())
             self._cue.pan_points[self._drag_pan_idx]["time_ms"] = ms
-            self._cue.pan_points[self._drag_pan_idx]["pan"] = self._y_to_pan(pos.y())
+            self._cue.pan_points[self._drag_pan_idx]["pan"] = pan
+            gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
+            QToolTip.showText(gpos, format_pan_dot_label(pan), self)
             self.pan_points_changed.emit()
             self.update()
         elif self._scrubbing:
@@ -589,6 +682,11 @@ class WaveformWidget(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._cue is not None:
+            if self._drag_dot_idx is not None:
+                self._cue.volume_points.sort(key=lambda p: float(p.get("time_ms", 0)))
+            if self._drag_pan_idx is not None:
+                self._cue.pan_points.sort(key=lambda p: float(p.get("time_ms", 0)))
         self._drag_dot_idx = None
         self._drag_pan_idx = None
         self._drag_trim = None
@@ -634,11 +732,18 @@ class AudioInspectorWidget(QWidget):
         self.loop_count_spin.setRange(1, 999)
         self.loop_count_spin.setValue(1)
         self.loop_count_spin.setPrefix("x")
+        self.loop_xfade_chk = QCheckBox("Xfade")
+        self.loop_xfade_chk.setToolTip("Enable equal-power crossfade overlap at loop boundaries")
+        self.loop_xfade_spin = QSpinBox()
+        self.loop_xfade_spin.setRange(10, 10000)
+        self.loop_xfade_spin.setSingleStep(50)
+        self.loop_xfade_spin.setValue(500)
+        self.loop_xfade_spin.setSuffix(" ms")
 
         self.edit_vol_chk = QCheckBox("Edit Volume Dots")
-        self.edit_vol_chk.setToolTip("Unchecked: click/drag waveform to scrub. Checked: add/drag green volume dots.")
+        self.edit_vol_chk.setToolTip("Unchecked: scrub. Checked: add/drag green #dB volume dots (trim handles locked).")
         self.edit_pan_chk = QCheckBox("Edit Pan Dots")
-        self.edit_pan_chk.setToolTip("Unchecked: click/drag waveform to scrub. Checked: add/drag yellow panning dots.")
+        self.edit_pan_chk.setToolTip("Unchecked: scrub. Checked: add/drag yellow % pan dots (trim handles locked).")
         self.add_slice_btn = QPushButton("+ Slice")
 
         for w in (self.browse_btn, QLabel("Bus:"), self.bus_combo, QLabel("Speed:"), self.rate_spin, self.preserve_pitch_chk):
@@ -649,6 +754,8 @@ class AudioInspectorWidget(QWidget):
             self.loop_chk,
             self.loop_inf_chk,
             self.loop_count_spin,
+            self.loop_xfade_chk,
+            self.loop_xfade_spin,
             self.edit_vol_chk,
             self.edit_pan_chk,
             self.add_slice_btn,
@@ -802,6 +909,8 @@ class AudioInspectorWidget(QWidget):
         self.loop_chk.toggled.connect(self._apply_settings)
         self.loop_inf_chk.toggled.connect(self._apply_settings)
         self.loop_count_spin.valueChanged.connect(self._apply_settings)
+        self.loop_xfade_chk.toggled.connect(self._apply_settings)
+        self.loop_xfade_spin.valueChanged.connect(self._apply_settings)
         self.edit_vol_chk.toggled.connect(self._on_edit_vol_toggled)
         self.edit_pan_chk.toggled.connect(self._on_edit_pan_toggled)
         self.add_slice_btn.clicked.connect(self._add_slice_at_playhead)
@@ -1007,6 +1116,10 @@ class AudioInspectorWidget(QWidget):
             self.loop_count_spin.setValue(1 if is_inf or cue.loop_count < 1 else cue.loop_count)
             self.loop_count_spin.setEnabled(cue.loop_enabled and not is_inf)
             self.loop_inf_chk.setEnabled(cue.loop_enabled)
+            self.loop_xfade_chk.setChecked(bool(cue.loop_crossfade_enabled))
+            self.loop_xfade_spin.setValue(max(10, int(cue.loop_crossfade_ms or 500)))
+            self.loop_xfade_chk.setEnabled(cue.loop_enabled)
+            self.loop_xfade_spin.setEnabled(cue.loop_enabled and bool(cue.loop_crossfade_enabled))
 
             fx = cue.fx or {}
             self.eq_widget.set_fx(fx)
@@ -1171,6 +1284,10 @@ class AudioInspectorWidget(QWidget):
         self.loop_inf_chk.setEnabled(self._cue.loop_enabled)
         self.loop_count_spin.setEnabled(self._cue.loop_enabled and not is_inf)
         self._cue.loop_count = -1 if is_inf else self.loop_count_spin.value()
+        self._cue.loop_crossfade_enabled = self.loop_xfade_chk.isChecked()
+        self._cue.loop_crossfade_ms = self.loop_xfade_spin.value()
+        self.loop_xfade_chk.setEnabled(self._cue.loop_enabled)
+        self.loop_xfade_spin.setEnabled(self._cue.loop_enabled and self._cue.loop_crossfade_enabled)
 
         fx = self._cue.fx
         fx["pitch_semitones"] = self.pitch_slider.value() / 10.0

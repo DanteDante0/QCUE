@@ -42,6 +42,27 @@ def linear_to_db(gain: float) -> float:
     return max(-60.0, min(12.0, 20.0 * math.log10(gain)))
 
 
+def compute_loop_crossfade_gain(
+    pos_ms: float,
+    start_ms: float,
+    end_ms: float,
+    xfade_ms: float,
+    fade_in_ms: float = 0.0,
+    is_outgoing_tail: bool = False,
+) -> float:
+    """Equal-power crossfade gain (0.0..1.0) for overlapping loop head/tail."""
+    if is_outgoing_tail:
+        if xfade_ms <= 0.0:
+            return 0.0
+        rem = max(0.0, end_ms - pos_ms)
+        frac = max(0.0, min(1.0, rem / xfade_ms))
+        return math.sin(frac * math.pi * 0.5)
+    if fade_in_ms > 0.0 and pos_ms < start_ms + fade_in_ms:
+        frac = max(0.0, min(1.0, (pos_ms - start_ms) / max(1.0, fade_in_ms)))
+        return math.sin(frac * math.pi * 0.5)
+    return 1.0
+
+
 def interpolate_volume_db(
     volume_points: list[dict[str, Any]],
     pos_ms: float,
@@ -279,6 +300,10 @@ class _AudioPipelineHandle:
     devamp_armed: bool = False
     active_fade: _AudioFade | None = None
     loops_completed: int = 0
+    xfade_fadein_ms: float = 0.0
+    xfade_out_end_ms: float = 0.0
+    xfade_out_ms: float = 0.0
+    xfade_gain: float = 1.0
 
 
 class AudioEngine:
@@ -288,6 +313,7 @@ class AudioEngine:
         self._show = show
         self._project_root: Path | None = None
         self._handles: dict[str, _AudioPipelineHandle] = {}
+        self._xfade_tails: list[_AudioPipelineHandle] = []
         self._lock = threading.RLock()
         self._master_scale: float = 1.0
         self._stage_muted: bool = False
@@ -345,7 +371,9 @@ class AudioEngine:
                 return False
 
         with self._lock:
-            self.unload_cue(cue.id)
+            prev = self._handles.pop(cue.id, None)
+            if prev and prev.pipeline is not None and GST_AVAILABLE:
+                prev.pipeline.set_state(Gst.State.NULL)
             self._handles[cue.id] = handle
         return True
 
@@ -355,8 +383,10 @@ class AudioEngine:
         audition: bool = False,
         start_offset_ms: int = 0,
         _is_loop_restart: bool = False,
+        _now_ns: int | None = None,
     ) -> bool:
         """Transition pre-rolled AudioCue to PLAYING (or load + play)."""
+        now_clock = time.monotonic_ns() if _now_ns is None else _now_ns
         with self._lock:
             self._panic_active = False
             self._master_scale = 1.0
@@ -371,12 +401,14 @@ class AudioEngine:
 
             if not _is_loop_restart:
                 handle.loops_completed = 0
+                handle.xfade_fadein_ms = 0.0
+                handle.xfade_gain = 1.0
             start_ms = max(float(cue.start_time_ms), float(start_offset_ms))
             if handle.pending_seek_ms is not None and start_offset_ms == 0 and not _is_loop_restart:
                 start_ms = max(float(cue.start_time_ms), float(handle.pending_seek_ms))
                 handle.pending_seek_ms = None
             handle.paused_pos_ms = start_ms
-            handle.started_ns = time.monotonic_ns() - int((start_ms / max(0.1, cue.playback_rate)) * 1_000_000)
+            handle.started_ns = now_clock - int((start_ms / max(0.1, cue.playback_rate)) * 1_000_000)
             handle.state = "PLAYING"
             handle.devamp_armed = False
             handle.active_fade = None
@@ -462,12 +494,29 @@ class AudioEngine:
                 h.state = "STOPPED"
                 if h.pipeline is not None and GST_AVAILABLE:
                     h.pipeline.set_state(Gst.State.NULL)
+            kept: list[_AudioPipelineHandle] = []
+            for th in self._xfade_tails:
+                if th.cue.id == cue_id:
+                    th.state = "STOPPED"
+                    if th.pipeline is not None and GST_AVAILABLE:
+                        th.pipeline.set_state(Gst.State.NULL)
+                else:
+                    kept.append(th)
+            self._xfade_tails = kept
 
     def unload_cue(self, cue_id: str) -> None:
         with self._lock:
             h = self._handles.pop(cue_id, None)
             if h and h.pipeline is not None and GST_AVAILABLE:
                 h.pipeline.set_state(Gst.State.NULL)
+            kept: list[_AudioPipelineHandle] = []
+            for th in self._xfade_tails:
+                if th.cue.id == cue_id:
+                    if th.pipeline is not None and GST_AVAILABLE:
+                        th.pipeline.set_state(Gst.State.NULL)
+                else:
+                    kept.append(th)
+            self._xfade_tails = kept
 
     def start_fade(
         self,
@@ -520,23 +569,32 @@ class AudioEngine:
             self._master_scale = 0.0
             for cid in list(self._handles.keys()):
                 self.stop_cue(cid)
+            for th in self._xfade_tails:
+                th.state = "STOPPED"
+                if th.pipeline is not None and GST_AVAILABLE:
+                    th.pipeline.set_state(Gst.State.NULL)
+            self._xfade_tails.clear()
 
-    def query_position_ms(self, cue_id: str) -> float:
+    def _handle_pos_ms(self, h: _AudioPipelineHandle, now_ns: int | None = None) -> float:
+        if h.state == "PAUSED":
+            return h.paused_pos_ms
+        if h.state != "PLAYING":
+            return float(h.cue.start_time_ms)
+        if h.pipeline is not None and GST_AVAILABLE:
+            ok, pos_ns = h.pipeline.query_position(Gst.Format.TIME)
+            if ok and pos_ns >= 0:
+                return pos_ns / 1_000_000.0
+        now_clock = time.monotonic_ns() if now_ns is None else now_ns
+        elapsed_ms = (now_clock - h.started_ns) / 1_000_000.0
+        return elapsed_ms * max(0.1, h.cue.playback_rate)
+
+    def query_position_ms(self, cue_id: str, now_ns: int | None = None) -> float:
         """Return live GStreamer position in ms (or monotonic fallback)."""
         with self._lock:
             h = self._handles.get(cue_id)
             if not h:
                 return 0.0
-            if h.state == "PAUSED":
-                return h.paused_pos_ms
-            if h.state != "PLAYING":
-                return float(h.cue.start_time_ms)
-            if h.pipeline is not None and GST_AVAILABLE:
-                ok, pos_ns = h.pipeline.query_position(Gst.Format.TIME)
-                if ok and pos_ns >= 0:
-                    return pos_ns / 1_000_000.0
-            elapsed_ms = (time.monotonic_ns() - h.started_ns) / 1_000_000.0
-            return elapsed_ms * max(0.1, h.cue.playback_rate)
+            return self._handle_pos_ms(h, now_ns=now_ns)
 
     def update_live_envelope(self, cue_id: str) -> None:
         """Re-apply volume and panning immediately when user drags dots in WaveformWidget."""
@@ -628,10 +686,30 @@ class AudioEngine:
                 p = elapsed_ms / max(1, self._panic_duration_ms)
                 self._master_scale = max(0.0, 1.0 - smoothstep(p))
 
+            # Advance & dispose overlapping outgoing loop-crossfade tails
+            active_tails: list[_AudioPipelineHandle] = []
+            for th in self._xfade_tails:
+                t_pos = self._handle_pos_ms(th, now_ns=now)
+                if t_pos >= th.xfade_out_end_ms:
+                    th.state = "STOPPED"
+                    if th.pipeline is not None and GST_AVAILABLE:
+                        th.pipeline.set_state(Gst.State.NULL)
+                else:
+                    th.xfade_gain = compute_loop_crossfade_gain(
+                        t_pos,
+                        float(th.cue.start_time_ms),
+                        th.xfade_out_end_ms,
+                        th.xfade_out_ms,
+                        is_outgoing_tail=True,
+                    )
+                    self._apply_handle_gain(th)
+                    active_tails.append(th)
+            self._xfade_tails = active_tails
+
             for cid, h in list(self._handles.items()):
                 if h.state != "PLAYING":
                     continue
-                pos_ms = self.query_position_ms(cid)
+                pos_ms = self._handle_pos_ms(h, now_ns=now)
 
                 if h.active_fade is not None:
                     f = h.active_fade
@@ -649,6 +727,17 @@ class AudioEngine:
                 else:
                     h.current_db = interpolate_volume_db(h.cue.volume_points, pos_ms)
 
+                start_ms = float(h.cue.start_time_ms)
+                if h.xfade_fadein_ms > 0.0:
+                    h.xfade_gain = compute_loop_crossfade_gain(
+                        pos_ms, start_ms, float(h.cue.end_time_ms or 0), h.xfade_fadein_ms, fade_in_ms=h.xfade_fadein_ms
+                    )
+                    if pos_ms >= start_ms + h.xfade_fadein_ms:
+                        h.xfade_fadein_ms = 0.0
+                        h.xfade_gain = 1.0
+                else:
+                    h.xfade_gain = 1.0
+
                 self._apply_handle_gain(h)
                 h.current_pan = interpolate_pan(h.cue.pan_points, pos_ms)
                 self._apply_handle_pan(h)
@@ -662,23 +751,57 @@ class AudioEngine:
                             devamp_exited.append(cid)
                             break
 
-                # Out-trim & loop handling
+                # Out-trim & loop handling (with optional overlapping crossfade)
                 end_ms = float(h.cue.end_time_ms or h.cue.duration_ms or 0)
-                if end_ms > 0 and pos_ms >= end_ms:
-                    if h.cue.loop_enabled and not h.devamp_armed and (
-                        h.cue.loop_count < 0 or h.loops_completed < h.cue.loop_count
-                    ):
-                        h.loops_completed += 1
-                        self.start_cue(
-                            h.cue,
-                            audition=h.audition,
-                            start_offset_ms=h.cue.start_time_ms,
-                            _is_loop_restart=True,
-                        )
-                    else:
-                        self.stop_cue(cid)
-                        if self._on_eos:
-                            self._on_eos(cid)
+                if end_ms > 0:
+                    can_loop = (
+                        h.cue.loop_enabled
+                        and not h.devamp_armed
+                        and (h.cue.loop_count < 0 or h.loops_completed < h.cue.loop_count)
+                    )
+                    eff_xfade = 0.0
+                    if can_loop and h.cue.loop_crossfade_enabled and int(h.cue.loop_crossfade_ms) > 0:
+                        eff_xfade = min(float(h.cue.loop_crossfade_ms), max(10.0, (end_ms - start_ms) * 0.45))
+
+                    trigger_ms = end_ms - eff_xfade if can_loop else end_ms
+                    if pos_ms >= trigger_ms:
+                        if can_loop and eff_xfade > 0.0:
+                            next_loops = h.loops_completed + 1
+                            # Retire playing pipeline into outgoing tail so it overlaps & fades out smoothly
+                            h.xfade_out_end_ms = end_ms
+                            h.xfade_out_ms = eff_xfade
+                            h.xfade_gain = compute_loop_crossfade_gain(
+                                pos_ms, start_ms, end_ms, eff_xfade, is_outgoing_tail=True
+                            )
+                            self._apply_handle_gain(h)
+                            self._handles.pop(cid, None)
+                            self._xfade_tails.append(h)
+                            if self.start_cue(
+                                h.cue,
+                                audition=h.audition,
+                                start_offset_ms=h.cue.start_time_ms,
+                                _is_loop_restart=True,
+                                _now_ns=now,
+                            ):
+                                new_h = self._handles.get(cid)
+                                if new_h is not None:
+                                    new_h.loops_completed = next_loops
+                                    new_h.xfade_fadein_ms = eff_xfade
+                                    new_h.xfade_gain = 0.0
+                                    self._apply_handle_gain(new_h)
+                        elif can_loop:
+                            h.loops_completed += 1
+                            self.start_cue(
+                                h.cue,
+                                audition=h.audition,
+                                start_offset_ms=h.cue.start_time_ms,
+                                _is_loop_restart=True,
+                                _now_ns=now,
+                            )
+                        else:
+                            self.stop_cue(cid)
+                            if self._on_eos:
+                                self._on_eos(cid)
 
         return devamp_exited
 
@@ -690,7 +813,7 @@ class AudioEngine:
         if h.vol_elem is None:
             return
         mute_scale = 0.0 if (self._stage_muted and not h.audition) else 1.0
-        gain = db_to_linear(h.current_db) * self._master_scale * mute_scale
+        gain = db_to_linear(h.current_db) * self._master_scale * mute_scale * max(0.0, h.xfade_gain)
         h.vol_elem.set_property("volume", max(0.0, min(4.0, gain)))
 
     def _apply_handle_pan(self, h: _AudioPipelineHandle) -> None:

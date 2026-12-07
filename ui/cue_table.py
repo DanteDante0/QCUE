@@ -17,6 +17,7 @@ from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
+    QMenu,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.engine import CueEngine
-from core.show_model import BaseCue, CueState, Show
+from core.show_model import BaseCue, CueState, GroupCue, GroupMode, Show, normalize_group_mode
 from media.transcoder import classify_media_extension
 
 
@@ -70,23 +71,65 @@ class CueTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._engine = engine
         self._locked = False
+        self._visible_rows: list[tuple[BaseCue, int]] = []
+        self._rebuild_visible_rows()
+
+    def _rebuild_visible_rows(self) -> None:
+        show = self._engine.show
+        grouped_child_ids: set[str] = set()
+        for c in show.cues:
+            if isinstance(c, GroupCue):
+                grouped_child_ids.update(c.children)
+
+        rows: list[tuple[BaseCue, int]] = []
+        seen_ids: set[str] = set()
+        for c in show.cues:
+            if c.id in seen_ids:
+                continue
+            if c.id in grouped_child_ids:
+                # Rendered underneath its owning GroupCue
+                continue
+            seen_ids.add(c.id)
+            rows.append((c, 0))
+            if isinstance(c, GroupCue) and c.expanded:
+                for child_id in c.children:
+                    child = show.get_cue(child_id)
+                    if child is not None and child.id not in seen_ids:
+                        seen_ids.add(child.id)
+                        rows.append((child, 1))
+        # Safety net: include any orphan referenced IDs if needed
+        self._visible_rows = rows
 
     def set_locked(self, locked: bool) -> None:
         self._locked = bool(locked)
 
     def refresh_all(self) -> None:
         self.beginResetModel()
+        self._rebuild_visible_rows()
         self.endResetModel()
 
+    def row_for_cue(self, cue_id: str | None) -> int:
+        if not cue_id:
+            return -1
+        for idx, (cue, _indent) in enumerate(self._visible_rows):
+            if cue.id == cue_id:
+                return idx
+        return -1
+
+    def indent_at(self, row: int) -> int:
+        if 0 <= row < len(self._visible_rows):
+            return self._visible_rows[row][1]
+        return 0
+
     def refresh_cue(self, cue_id: str) -> None:
-        idx = self._engine.show.cue_index(cue_id)
+        idx = self.row_for_cue(cue_id)
         if idx >= 0:
             top_left = self.index(idx, 0)
             bottom_right = self.index(idx, len(COLUMNS) - 1)
             self.dataChanged.emit(top_left, bottom_right)
 
     def refresh_status_column(self) -> None:
-        rows = len(self._engine.show.cues)
+        rows = len(self._visible_rows)
         if rows > 0:
             self.dataChanged.emit(
                 self.index(0, COL_STATUS),
@@ -96,7 +139,7 @@ class CueTableModel(QAbstractTableModel):
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         if parent.isValid():
             return 0
-        return len(self._engine.show.cues)
+        return len(self._visible_rows)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         if parent.isValid():
@@ -109,9 +152,8 @@ class CueTableModel(QAbstractTableModel):
         return None
 
     def cue_at(self, row: int) -> BaseCue | None:
-        cues = self._engine.show.cues
-        if 0 <= row < len(cues):
-            return cues[row]
+        if 0 <= row < len(self._visible_rows):
+            return self._visible_rows[row][0]
         return None
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlags:
@@ -171,20 +213,37 @@ class CueTableModel(QAbstractTableModel):
             return QColor("#E6ECE8")
 
         if role == Qt.FontRole:
-            if rt.state in (CueState.RUNNING, CueState.PAUSED):
+            if rt.state in (CueState.RUNNING, CueState.PAUSED) or isinstance(cue, GroupCue):
                 f = QFont()
                 f.setBold(True)
                 return f
             return None
 
         if role == Qt.DisplayRole or role == Qt.EditRole:
+            indent = self.indent_at(index.row())
             if col == COL_NUMBER:
-                return cue.number
+                return f"  {cue.number}" if (indent > 0 and cue.number and role == Qt.DisplayRole) else cue.number
             if col == COL_NAME:
+                if role == Qt.EditRole:
+                    return cue.name
+                if isinstance(cue, GroupCue):
+                    arrow = "▾" if cue.expanded else "▸"
+                    return f"{arrow} {cue.name}"
+                if indent > 0:
+                    return f"    └─ {cue.name}"
                 return cue.name
             if col == COL_NOTES:
                 return cue.notes
             if col == COL_TARGET:
+                if isinstance(cue, GroupCue):
+                    mode = normalize_group_mode(cue.mode)
+                    n_ch = len(cue.children)
+                    if mode == GroupMode.PLAYLIST.value:
+                        loop_tag = " ↻" if cue.playlist_loop else ""
+                        return f"[PLAYLIST{loop_tag} • {n_ch} cue{'s' if n_ch != 1 else ''}]"
+                    if mode == GroupMode.FIRE_FIRST_AND_ENTER.value:
+                        return f"[START 1ST • {n_ch} cue{'s' if n_ch != 1 else ''}]"
+                    return f"[TIMELINE • {n_ch} cue{'s' if n_ch != 1 else ''}]"
                 if cue.file_path:
                     return cue.file_path
                 if cue.target_cue_id:
@@ -194,6 +253,8 @@ class CueTableModel(QAbstractTableModel):
             if col == COL_PRE_WAIT:
                 return _fmt_ms(cue.pre_wait_ms)
             if col == COL_DURATION:
+                if isinstance(cue, GroupCue):
+                    return _fmt_ms(self._engine.show.group_effective_duration_ms(cue))
                 return _fmt_ms(cue.duration_ms)
             if col == COL_POST_WAIT:
                 return _fmt_ms(cue.post_wait_ms)
@@ -260,14 +321,17 @@ class CueRowDelegate(QStyledItemDelegate):
             painter.restore()
 
         if col == COL_ARMED:
-            # Left color tag stripe + running/standby marker
+            # Left color tag stripe + grouped child bracket + running/standby marker
             bar_color = "#50C878" if rt.state == CueState.RUNNING else (cue.color or "#3A3A3C")
             bar_rect = QRect(option.rect.left(), option.rect.top() + 1, 5, option.rect.height() - 2)
             painter.fillRect(bar_rect, QColor(bar_color))
+            if self._engine.show.parent_group_of(cue.id) is not None:
+                indent_rect = QRect(option.rect.left() + 6, option.rect.top(), 3, option.rect.height())
+                painter.fillRect(indent_rect, QColor("#3B5B6E"))
             if cue.id == self._engine.standby_cue_id:
                 painter.save()
                 painter.setPen(QPen(QColor("#4DA3FF"), 2))
-                x = option.rect.left() + 7
+                x = option.rect.left() + 11
                 cy = option.rect.center().y()
                 painter.drawLine(x, cy - 4, x + 5, cy)
                 painter.drawLine(x + 5, cy, x, cy + 4)
@@ -284,11 +348,15 @@ class CueRowDelegate(QStyledItemDelegate):
 
 
 class CueTableView(QTableView):
-    """Cue list view with external file drag-and-drop, row reorder, and strict focus-return."""
+    """Cue list view with external file drag-and-drop, grouping menu, row reorder, and focus safety."""
 
     editor_active_changed = Signal(bool)
     move_cue_requested = Signal(int, int)
     files_dropped = Signal(list, int)  # list[str], target_row
+    group_selected_requested = Signal(str)  # mode ("timeline" | "playlist")
+    ungroup_selected_requested = Signal()
+    remove_from_group_requested = Signal()
+    toggle_group_expanded_requested = Signal(str)  # group_cue_id
 
     INTERNAL_ROW_MIME = "application/x-showcue-row"
 
@@ -298,7 +366,9 @@ class CueTableView(QTableView):
         self._locked = False
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._open_context_menu)
         self.verticalHeader().setVisible(False)
         self.verticalHeader().setDefaultSectionSize(28)
         self.horizontalHeader().setStretchLastSection(True)
@@ -391,6 +461,40 @@ class CueTableView(QTableView):
                 if classify_media_extension(local) is not None:
                     accepted.append(local)
         return accepted
+
+    def mousePressEvent(self, event) -> None:
+        idx = self.indexAt(event.position().toPoint())
+        if idx.isValid() and idx.column() == COL_NAME and event.button() == Qt.LeftButton:
+            cue = idx.data(Qt.UserRole)
+            if isinstance(cue, GroupCue):
+                cell_rect = self.visualRect(idx)
+                if event.position().x() <= cell_rect.left() + 24:
+                    self.toggle_group_expanded_requested.emit(cue.id)
+                    return
+        super().mousePressEvent(event)
+
+    def _open_context_menu(self, pos) -> None:
+        if self._locked:
+            return
+        menu = QMenu(self)
+        act_tl = menu.addAction("Group Selected → Timeline (Start All)")
+        act_pl = menu.addAction("Group Selected → Playlist (Sequential)")
+        act_tl.triggered.connect(lambda: self.group_selected_requested.emit(GroupMode.TIMELINE.value))
+        act_pl.triggered.connect(lambda: self.group_selected_requested.emit(GroupMode.PLAYLIST.value))
+        menu.addSeparator()
+
+        idx = self.indexAt(pos)
+        cue = idx.data(Qt.UserRole) if idx.isValid() else None
+        if isinstance(cue, GroupCue):
+            exp_lbl = "Collapse Group" if cue.expanded else "Expand Group"
+            act_exp = menu.addAction(exp_lbl)
+            act_exp.triggered.connect(lambda: self.toggle_group_expanded_requested.emit(cue.id))
+            act_ug = menu.addAction("Ungroup Children")
+            act_ug.triggered.connect(self.ungroup_selected_requested.emit)
+        elif isinstance(cue, BaseCue) and self._engine.show.parent_group_of(cue.id) is not None:
+            act_rem = menu.addAction("Remove from Group")
+            act_rem.triggered.connect(self.remove_from_group_requested.emit)
+        menu.exec(self.viewport().mapToGlobal(pos))
 
     def edit(self, index: QModelIndex, trigger: QAbstractItemView.EditTrigger, event) -> bool:
         started = super().edit(index, trigger, event)
