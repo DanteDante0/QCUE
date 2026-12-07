@@ -116,16 +116,23 @@ class CueTableModel(QAbstractTableModel):
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlags:
         if not index.isValid():
-            return Qt.NoItemFlags
+            return Qt.ItemIsDropEnabled if not self._locked else Qt.NoItemFlags
         base = Qt.ItemIsEnabled | Qt.ItemIsSelectable
         if self._locked:
             return base
+        base |= Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled
         col = index.column()
         if col == COL_ARMED:
             return base | Qt.ItemIsUserCheckable
         if col in (COL_NUMBER, COL_NAME, COL_NOTES, COL_HOTKEY):
             return base | Qt.ItemIsEditable
         return base
+
+    def supportedDropActions(self) -> Qt.DropActions:
+        return Qt.CopyAction | Qt.MoveAction
+
+    def mimeTypes(self) -> list[str]:
+        return [CueTableView.INTERNAL_ROW_MIME, "text/uri-list"]
 
     def data(self, index: QModelIndex, role: int = Qt.DisplayRole):
         if not index.isValid():
@@ -300,13 +307,17 @@ class CueTableView(QTableView):
         self.setItemDelegate(CueRowDelegate(engine, self))
 
         self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
         self.setDragEnabled(True)
         self.setDropIndicatorShown(True)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.setDragDropOverwriteMode(False)
         self.setDragDropMode(QAbstractItemView.DragDrop)
 
     def set_locked(self, locked: bool) -> None:
         self._locked = bool(locked)
         self.setAcceptDrops(not self._locked)
+        self.viewport().setAcceptDrops(not self._locked)
         self.setDragEnabled(not self._locked)
 
     def startDrag(self, supported_actions) -> None:
@@ -314,7 +325,10 @@ class CueTableView(QTableView):
             return
         idx = self.currentIndex()
         if not idx.isValid():
-            return
+            selected = self.selectionModel().selectedRows() if self.selectionModel() else []
+            if not selected:
+                return
+            idx = selected[0]
         mime = QMimeData()
         mime.setData(self.INTERNAL_ROW_MIME, str(idx.row()).encode("utf-8"))
         drag = QDrag(self)

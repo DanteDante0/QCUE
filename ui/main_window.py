@@ -150,28 +150,34 @@ class DeleteCueCommand(QUndoCommand):
 class ReorderCueCommand(QUndoCommand):
     """QUndoCommand for drag-reordering cues in the Cue Table."""
 
-    def __init__(self, model: CueTableModel, engine: CueEngine, from_row: int, to_row: int) -> None:
+    def __init__(self, model: CueTableModel, engine: CueEngine, from_row: int, to_row: int, table: CueTableView | None = None) -> None:
         super().__init__("Reorder cue")
         self._model = model
         self._engine = engine
         self._from = from_row
         self._to = to_row
+        self._table = table
 
     def redo(self) -> None:
         cues = self._engine.show.cues
         if 0 <= self._from < len(cues):
             cue = cues.pop(self._from)
-            dest = min(self._to, len(cues))
+            dest = max(0, min(self._to, len(cues)))
             cues.insert(dest, cue)
             self._model.refresh_all()
+            if self._table is not None:
+                self._table.selectRow(dest)
 
     def undo(self) -> None:
         cues = self._engine.show.cues
-        src = min(self._to, len(cues) - 1)
+        src = max(0, min(self._to, len(cues) - 1))
         if 0 <= src < len(cues):
             cue = cues.pop(src)
-            cues.insert(min(self._from, len(cues)), cue)
+            dest = max(0, min(self._from, len(cues)))
+            cues.insert(dest, cue)
             self._model.refresh_all()
+            if self._table is not None:
+                self._table.selectRow(dest)
 
 
 class ReencodeOptionsDialog(QDialog):
@@ -354,6 +360,8 @@ class ShowCueMainWindow(QMainWindow):
         self.preflight_btn = QPushButton("Preflight")
 
         self.add_cue_btn = QPushButton("+ Add Cue")
+        self.auto_num_chk = QCheckBox("Auto-#")
+        self.auto_num_chk.setToolTip("Automatically assign sequential cue numbers to added/dropped cues")
         add_menu = QMenu(self)
         for label, ctype in (
             ("Audio Cue", "audio"),
@@ -395,6 +403,7 @@ class ShowCueMainWindow(QMainWindow):
             self.stage_display_combo,
             self.lock_btn,
             self.add_cue_btn,
+            self.auto_num_chk,
             self.preflight_btn,
         ):
             tb.addWidget(w)
@@ -487,6 +496,7 @@ class ShowCueMainWindow(QMainWindow):
         self.stage_btn.toggled.connect(self._toggle_stage_output)
         self.stage_display_combo.currentIndexChanged.connect(self._on_toolbar_display_changed)
         self.lock_btn.toggled.connect(self._set_show_locked)
+        self.auto_num_chk.toggled.connect(self._set_auto_number)
         self.preflight_btn.clicked.connect(self._open_preflight_dialog)
         self.sb_pause_btn.clicked.connect(self._pause_sidebar_selected)
         self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
@@ -556,6 +566,8 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence("V"), self.cue_table, activated=self._preview_selected)
         QShortcut(QKeySequence(Qt.Key_Delete), self.cue_table, activated=self._delete_selected)
         QShortcut(QKeySequence(Qt.Key_Backspace), self.cue_table, activated=self._delete_selected)
+        QShortcut(QKeySequence("Alt+Up"), self.cue_table, activated=lambda: self._nudge_selected_row(-1))
+        QShortcut(QKeySequence("Alt+Down"), self.cue_table, activated=lambda: self._nudge_selected_row(1))
 
     def _bind_show_to_ui(self) -> None:
         root = self._show_path.parent if self._show_path else None
@@ -564,6 +576,7 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.bind_show(self.engine.show, project_root=root)
         self.light_inspector.bind_show(self.engine.show)
         self.lock_btn.setChecked(self.engine.show.settings.show_locked)
+        self.auto_num_chk.setChecked(self.engine.show.settings.auto_number_cues)
         self._set_show_locked(self.engine.show.settings.show_locked)
         if self.stage_window is not None:
             self.stage_window.set_show(self.engine.show)
@@ -618,7 +631,16 @@ class ShowCueMainWindow(QMainWindow):
         cue = self._selected_cue()
         if cue is None or self.engine.show.settings.show_locked:
             return
-        cue.name = self.b_name.text().strip() or cue.name
+        new_name = self.b_name.text().strip()
+        if not new_name:
+            QMessageBox.warning(self, "Invalid Name", "Cue name cannot be blank.")
+            self.b_name.setText(cue.name)
+            return
+        if self.engine.show.is_name_taken(new_name, exclude_id=cue.id):
+            QMessageBox.warning(self, "Duplicate Cue Name", f"Another cue is already named '{new_name}'.")
+            self.b_name.setText(cue.name)
+            return
+        cue.name = new_name
         cue.notes = self.b_notes.text().strip()
         cue.pre_wait_ms = self.b_pre_wait.value()
         cue.duration_ms = self.b_dur.value()
@@ -632,6 +654,17 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_table.setFocus(Qt.OtherFocusReason)
 
     def _on_cue_field_edited(self, cue_id: str, field: str, old_val: Any, new_val: Any) -> None:
+        if field == "number" and self.engine.show.is_number_taken(str(new_val), exclude_id=cue_id):
+            self.statusBar().showMessage(f"Cue number '{new_val}' is already in use.", 4000)
+            self.cue_model.refresh_cue(cue_id)
+            return
+        if field == "name":
+            cleaned = str(new_val).strip()
+            if not cleaned or self.engine.show.is_name_taken(cleaned, exclude_id=cue_id):
+                self.statusBar().showMessage(f"Cue name '{cleaned}' must be unique and non-empty.", 4000)
+                self.cue_model.refresh_cue(cue_id)
+                return
+            new_val = cleaned
         cmd = EditCueFieldCommand(self.cue_model, self.engine.show, cue_id, field, old_val, new_val)
         self.undo_stack.push(cmd)
 
@@ -741,6 +774,9 @@ class ShowCueMainWindow(QMainWindow):
         elif self.stage_window is not None:
             self.stage_window.hide()
 
+    def _set_auto_number(self, enabled: bool) -> None:
+        self.engine.show.settings.auto_number_cues = bool(enabled)
+
     def _set_show_locked(self, locked: bool) -> None:
         self.engine.show.settings.show_locked = bool(locked)
         self.cue_model.set_locked(locked)
@@ -748,10 +784,21 @@ class ShowCueMainWindow(QMainWindow):
         self.light_inspector.set_locked(locked)
         self.add_cue_btn.setEnabled(not locked)
 
+    def _nudge_selected_row(self, delta: int) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        idx = self.cue_table.currentIndex()
+        if not idx.isValid():
+            return
+        from_row = idx.row()
+        to_row = max(0, min(len(self.engine.show.cues) - 1, from_row + delta))
+        if from_row != to_row:
+            self._on_move_cue_requested(from_row, to_row)
+
     def _on_move_cue_requested(self, from_row: int, to_row: int) -> None:
         if self.engine.show.settings.show_locked:
             return
-        self.undo_stack.push(ReorderCueCommand(self.cue_model, self.engine, from_row, to_row))
+        self.undo_stack.push(ReorderCueCommand(self.cue_model, self.engine, from_row, to_row, self.cue_table))
 
     def _stored_media_path(self, abs_path: str | Path) -> str:
         if self._show_path is not None:
@@ -773,7 +820,7 @@ class ShowCueMainWindow(QMainWindow):
             if kind is None:
                 continue
             num = self.engine.show.next_cue_number()
-            stem = p.stem
+            stem = self.engine.show.unique_cue_name(p.stem)
 
             if kind == "audio":
                 cue = AudioCue(
@@ -926,23 +973,24 @@ class ShowCueMainWindow(QMainWindow):
         if self.engine.show.settings.show_locked:
             return
         num = self.engine.show.next_cue_number()
+        u = self.engine.show.unique_cue_name
         builders = {
-            "light": lambda: LightCue(number=num, name=f"Light Cue {num}"),
-            "audio": lambda: AudioCue(number=num, name=f"Audio Cue {num}"),
-            "video": lambda: VideoCue(number=num, name=f"Video Cue {num}"),
-            "image": lambda: ImageCue(number=num, name=f"Image Cue {num}"),
-            "text": lambda: TextCue(number=num, name=f"Text Cue {num}"),
-            "group": lambda: GroupCue(number=num, name=f"Group {num}"),
-            "start": lambda: StartCue(number=num, name=f"Start Cue {num}"),
-            "fade": lambda: FadeCue(number=num, name=f"Fade Cue {num}"),
-            "devamp": lambda: DevampCue(number=num, name=f"Devamp Cue {num}"),
-            "load": lambda: LoadCue(number=num, name=f"Load Cue {num}"),
-            "stop": lambda: StopCue(number=num, name=f"Stop Cue {num}"),
-            "goto": lambda: GotoCue(number=num, name=f"Goto Cue {num}"),
-            "wait": lambda: WaitCue(number=num, name=f"Wait {num}"),
-            "memo": lambda: MemoCue(number=num, name=f"Memo {num}"),
+            "light": lambda: LightCue(number=num, name=u(f"Light Cue {num or 'New'}")),
+            "audio": lambda: AudioCue(number=num, name=u(f"Audio Cue {num or 'New'}")),
+            "video": lambda: VideoCue(number=num, name=u(f"Video Cue {num or 'New'}")),
+            "image": lambda: ImageCue(number=num, name=u(f"Image Cue {num or 'New'}")),
+            "text": lambda: TextCue(number=num, name=u(f"Text Cue {num or 'New'}")),
+            "group": lambda: GroupCue(number=num, name=u(f"Group {num or 'New'}")),
+            "start": lambda: StartCue(number=num, name=u(f"Start Cue {num or 'New'}")),
+            "fade": lambda: FadeCue(number=num, name=u(f"Fade Cue {num or 'New'}")),
+            "devamp": lambda: DevampCue(number=num, name=u(f"Devamp Cue {num or 'New'}")),
+            "load": lambda: LoadCue(number=num, name=u(f"Load Cue {num or 'New'}")),
+            "stop": lambda: StopCue(number=num, name=u(f"Stop Cue {num or 'New'}")),
+            "goto": lambda: GotoCue(number=num, name=u(f"Goto Cue {num or 'New'}")),
+            "wait": lambda: WaitCue(number=num, name=u(f"Wait {num or 'New'}")),
+            "memo": lambda: MemoCue(number=num, name=u(f"Memo {num or 'New'}")),
         }
-        cue = builders.get(cue_type, lambda: MemoCue(number=num, name=f"Cue {num}"))()
+        cue = builders.get(cue_type, lambda: MemoCue(number=num, name=u(f"Cue {num or 'New'}")))()
         insert_idx = len(self.engine.show.cues)
         self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, insert_idx))
         self.cue_table.selectRow(insert_idx)

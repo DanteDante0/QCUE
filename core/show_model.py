@@ -385,6 +385,7 @@ class ShowSettings:
     artnet_interface_ip: str = "2.0.0.10"
     panic_fade_ms: int = 1500
     show_locked: bool = False
+    auto_number_cues: bool = True
     go_debounce_ms: int = 250
     autosave_interval_s: int = 60
     artnet_targets: dict[str, str] = field(default_factory=lambda: {"0": "2.255.255.255"})
@@ -431,8 +432,34 @@ class Show:
                 return idx
         return -1
 
+    def is_number_taken(self, number: str, exclude_id: str | None = None) -> bool:
+        """Return True if a non-empty cue number is already assigned to another cue."""
+        norm = number.strip()
+        if not norm:
+            return False
+        return any(c.id != exclude_id and c.number.strip() == norm for c in self.cues)
+
+    def is_name_taken(self, name: str, exclude_id: str | None = None) -> bool:
+        """Return True if a cue name is already assigned to another cue (case-insensitive)."""
+        norm = name.strip().lower()
+        if not norm:
+            return False
+        return any(c.id != exclude_id and c.name.strip().lower() == norm for c in self.cues)
+
+    def unique_cue_name(self, base_name: str, exclude_id: str | None = None) -> str:
+        """Return base_name or a disambiguated '<base_name> (N)' that is unique in this show."""
+        base = base_name.strip() or "Untitled Cue"
+        if not self.is_name_taken(base, exclude_id=exclude_id):
+            return base
+        idx = 2
+        while self.is_name_taken(f"{base} ({idx})", exclude_id=exclude_id):
+            idx += 1
+        return f"{base} ({idx})"
+
     def next_cue_number(self) -> str:
-        """Suggest the next sequential integer cue number."""
+        """Suggest the next sequential integer cue number (or '' when auto_number_cues is False)."""
+        if not self.settings.auto_number_cues:
+            return ""
         highest = 0.0
         for cue in self.cues:
             try:
@@ -441,7 +468,11 @@ class Show:
                     highest = num
             except (TypeError, ValueError):
                 continue
-        return str(int(highest) + 1)
+        candidate = str(int(highest) + 1)
+        while self.is_number_taken(candidate):
+            highest += 1
+            candidate = str(int(highest) + 1)
+        return candidate
 
 
 def cue_from_dict(data: dict[str, Any]) -> BaseCue:

@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.5.0] - 2026-12-06
+### Fixed & Added
+- **Cue List Drag-to-Reorder (`ui/cue_table.py`, `ui/main_window.py`):** Added `Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled`, `supportedDropActions()`, `mimeTypes()`, and `viewport().setAcceptDrops(True)` on `CueTableModel` / `CueTableView` so dragging cues up/down in the cuelist works reliably (plus `Alt+Up` / `Alt+Down` keyboard reordering with `QUndoStack` support).
+- **Unique Cue Numbers & Names (`core/show_model.py`, `ui/main_window.py`):** Enforced unique non-empty cue numbers and case-insensitive unique cue names across inline table edits, Basics tab edits, `+ Add Cue`, and desktop file drops (auto-disambiguating dropped files as `name (2)`, etc.).
+- **Optional Auto-Numbering (`core/show_model.py`, `ui/main_window.py`):** Added an **`Auto-#`** toggle in the Top Toolbar (`ShowSettings.auto_number_cues`) so operators can turn off auto-numbering and create/drop multiple unnumbered (`""`) cues.
+
 ## [1.4.0] - 2026-12-06
 ### Added & Fixed
 - **Live Video Frame Decoding & Preview (`media/video_gl.py`):** Switched video decode pipeline to `decodebin ! queue ! videoconvert ! video/x-raw,format=RGBA ! appsink` with `try-pull-sample` polling and immediate `ffmpeg` frame seeding so both Stage Output and Operator Preview display live video frames instead of filename placeholders.
