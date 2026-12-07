@@ -25,6 +25,32 @@ HEARTBEAT_NS = 1_000_000_000  # 1 Hz static heartbeat
 DIMMER_ROLES = frozenset({"dimmer", "intensity"})
 COLOR_ROLES = frozenset({"red", "green", "blue", "white", "amber", "uv"})
 COLOR_INDEX_BY_ROLE = {"red": 0, "green": 1, "blue": 2, "white": 3, "amber": 4, "uv": 5}
+PAN_TILT_ROLES = frozenset({"pan_coarse", "pan_fine", "tilt_coarse", "tilt_fine"})
+STANDARD_CHANNEL_ROLES = [
+    "dimmer",
+    "red",
+    "green",
+    "blue",
+    "white",
+    "amber",
+    "uv",
+    "strobe",
+    "shutter",
+    "sound_mode",
+    "auto_mode",
+    "program_speed",
+    "color_macro",
+    "gobo",
+    "prism",
+    "focus",
+    "zoom",
+    "pan_coarse",
+    "pan_fine",
+    "tilt_coarse",
+    "tilt_fine",
+    "control_reset",
+    "raw",
+]
 
 
 def smoothstep(p: float) -> float:
@@ -91,6 +117,21 @@ def load_fixture_profiles(profiles_path: str | Path | None = None) -> dict[str, 
         profiles_path = Path(__file__).resolve().parent.parent / "fixtures" / "profiles.json"
     raw = json.loads(Path(profiles_path).read_text(encoding="utf-8"))
     return {p["id"]: p for p in raw.get("profiles", [])}
+
+
+def save_fixture_profile(
+    profile: dict[str, Any],
+    profiles_path: str | Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Persist or update a fixture profile in fixtures/profiles.json and return all profiles."""
+    if profiles_path is None:
+        profiles_path = Path(__file__).resolve().parent.parent / "fixtures" / "profiles.json"
+    target = Path(profiles_path)
+    raw = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {"profiles": []}
+    profiles_list = [p for p in raw.get("profiles", []) if p.get("id") != profile["id"]]
+    profiles_list.append(profile)
+    target.write_text(json.dumps({"profiles": profiles_list}, indent=2) + "\n", encoding="utf-8")
+    return {p["id"]: p for p in profiles_list}
 
 
 @dataclass
@@ -179,9 +220,12 @@ class ArtNetEngine:
         self._on_status_change = cb
 
     def configure_from_show(self, show: Show) -> None:
-        """Bind patch, universes, and network settings from a Show model."""
+        """Bind patch, custom profiles, universes, and network settings from a Show model."""
         with self._lock:
             self._show = show
+            for cp in getattr(show, "custom_profiles", []) or []:
+                if isinstance(cp, dict) and cp.get("id"):
+                    self._profiles[str(cp["id"])] = dict(cp)
             self._interface_ip = show.settings.artnet_interface_ip or "0.0.0.0"
             parsed_targets: dict[int, str] = {}
             for k, ip in (show.settings.artnet_targets or {"0": "2.255.255.255"}).items():
@@ -386,12 +430,28 @@ class ArtNetEngine:
                 slots.append((uni, idx, str(ch.get("role", "raw"))))
         return slots
 
+    def register_profile(self, profile: dict[str, Any], persist: bool = True) -> None:
+        """Register or update a custom fixture profile in memory (and optionally fixtures/profiles.json + Show)."""
+        with self._lock:
+            pid = str(profile["id"])
+            self._profiles[pid] = dict(profile)
+            if self._show is not None:
+                existing = [p for p in self._show.custom_profiles if p.get("id") != pid]
+                existing.append(dict(profile))
+                self._show.custom_profiles = existing
+        if persist:
+            save_fixture_profile(profile)
+
     def _extract_target_role_value(
         self, state: dict[str, Any], role: str, offset: int
     ) -> int | None:
         raw_channels = state.get("raw_channels") or {}
         if str(offset) in raw_channels:
             return max(0, min(255, int(raw_channels[str(offset)])))
+
+        extra_channels = state.get("extra_channels") or {}
+        if role in extra_channels:
+            return max(0, min(255, int(extra_channels[role])))
 
         if role in DIMMER_ROLES and state.get("dimmer") is not None:
             return max(0, min(255, int(state["dimmer"])))

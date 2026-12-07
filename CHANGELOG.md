@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.1.0] - 2026-12-06
+### Added
+- **Custom Fixture Profile Editor (`ui/light_inspector.py`, `core/artnet.py`):** Create/edit custom DMX fixture personalities with channel-by-channel assignment (`dimmer`, `red`, `green`, `blue`, `white`, `amber`, `uv`, `strobe`, `shutter`, `sound_mode`, `auto_mode`, `program_speed`, `color_macro`, `gobo`, `prism`, `focus`, `zoom`, 16-bit pan/tilt, `control_reset`, `raw`), quick starter templates, software Virtual Dimmer toggle for RGB fixtures without hardware dimmers, and `.cueshow` `custom_profiles` portability.
+- **Dynamic Effect / Custom Channel Sliders:** Selecting any fixture automatically renders live `0–255` DMX sliders for Strobe, Sound Mode, Auto Mode, Gobo, and custom channels in the Lighting Inspector.
+- **Intuitive Fixture Groups Panel:** Dedicated Group List + Assigned Fixtures view (`+ Group`, `Rename`, `Delete`, `+ Assign Selected`, `- Remove`, `Select Group in Patch`) plus a `Groups` column in the Patch table.
+
 ## [1.0.0] - 2026-12-06 (Full Release: Milestones 1–4)
 ### Added
 - **Milestone 2 (Audio DSP & Waveform UI):** `media/waveform.py` with FFmpeg + WAV peak extraction into project-local `.showcue_cache/` `.peaks` sidecars; `media/audio_engine.py` with dynamic GStreamer DSP bypass, `audio/x-raw,format=F32LE` caps negotiation, GLib-to-Qt `set_sync_handler()` bridge, logical bus routing, and 50 Hz envelopes; `ui/waveform_widget.py` with 5-layer QPainter waveform and 5-band EQ/DSP controls.

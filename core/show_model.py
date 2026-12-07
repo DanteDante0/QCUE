@@ -379,6 +379,7 @@ class Show:
         ]
     )
     fixture_groups: list[FixtureGroup] = field(default_factory=list)
+    custom_profiles: list[dict[str, Any]] = field(default_factory=list)
     cues: list[BaseCue] = field(default_factory=list)
 
     def get_cue(self, cue_id: str | None) -> BaseCue | None:
@@ -455,6 +456,8 @@ def show_from_dict(data: dict[str, Any]) -> Show:
         for g in (data.get("fixture_groups") or [])
     ]
 
+    custom_profiles = list(data.get("custom_profiles") or [])
+
     cues = [cue_from_dict(c) for c in (data.get("cues") or [])]
 
     return Show(
@@ -465,6 +468,7 @@ def show_from_dict(data: dict[str, Any]) -> Show:
         patch=patch,
         zones=zones,
         fixture_groups=groups,
+        custom_profiles=custom_profiles,
         cues=cues,
     )
 

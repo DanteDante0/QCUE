@@ -1,22 +1,31 @@
-"""Lighting inspector: Single-row instant patcher, HSV wheel, RGBWAUV sliders, 2D Stage Pad, Grand Master."""
+"""Lighting inspector: Custom fixture editor, intuitive Groups panel, HSV wheel, Extra DMX channels, and Stage Pad."""
 
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
+import uuid
 
 from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTableWidget,
@@ -25,8 +34,253 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.artnet import ArtNetEngine, hsv_to_rgbwauv
+from core.artnet import (
+    COLOR_ROLES,
+    DIMMER_ROLES,
+    PAN_TILT_ROLES,
+    STANDARD_CHANNEL_ROLES,
+    ArtNetEngine,
+    hsv_to_rgbwauv,
+)
 from core.show_model import FixtureGroup, LightCue, PatchedFixture, Show
+
+
+FIXTURE_TEMPLATES: dict[str, tuple[bool, list[tuple[str, str, int]]]] = {
+    "RGB (No Dimmer - 3ch)": (True, [("red", "Red", 0), ("green", "Green", 0), ("blue", "Blue", 0)]),
+    "RGB + Strobe + Sound Mode (5ch)": (
+        True,
+        [
+            ("red", "Red", 0),
+            ("green", "Green", 0),
+            ("blue", "Blue", 0),
+            ("strobe", "Strobe / Shutter", 0),
+            ("sound_mode", "Sound Mode", 0),
+        ],
+    ),
+    "Dimmer + RGB + Strobe + Auto/Sound (7ch)": (
+        False,
+        [
+            ("dimmer", "Master Dimmer", 0),
+            ("red", "Red", 0),
+            ("green", "Green", 0),
+            ("blue", "Blue", 0),
+            ("strobe", "Strobe", 0),
+            ("auto_mode", "Auto Program", 0),
+            ("sound_mode", "Sound Active", 0),
+        ],
+    ),
+    "Blank 1ch": (False, [("dimmer", "Dimmer", 0)]),
+}
+
+
+def _slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    return slug or f"custom_{uuid.uuid4().hex[:6]}"
+
+
+class FixtureProfileEditorDialog(QDialog):
+    """Dialog to create or edit custom DMX fixture personalities and assign channels."""
+
+    def __init__(
+        self,
+        existing_profile: dict[str, Any] | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Custom Fixture Profile Editor")
+        self.resize(640, 480)
+        self._editing_existing = existing_profile is not None
+
+        root = QVBoxLayout(self)
+
+        # Metadata form
+        form = QFormLayout()
+        self.name_edit = QLineEdit(existing_profile.get("name", "") if existing_profile else "")
+        self.name_edit.setPlaceholderText("e.g. Chauvet SlimPAR RGB + Strobe/Sound (5ch)")
+        self.id_edit = QLineEdit(existing_profile.get("id", "") if existing_profile else "")
+        self.id_edit.setPlaceholderText("auto-generated if blank")
+        if self._editing_existing:
+            self.id_edit.setReadOnly(True)
+
+        self.virtual_dim_chk = QCheckBox(
+            "No dedicated hardware dimmer (use software Virtual Dimmer on RGB/color channels)"
+        )
+        self.virtual_dim_chk.setChecked(
+            bool(existing_profile.get("virtual_dimmer", False)) if existing_profile else True
+        )
+
+        tpl_row = QHBoxLayout()
+        self.template_combo = QComboBox()
+        self.template_combo.addItems(list(FIXTURE_TEMPLATES.keys()))
+        self.apply_tpl_btn = QPushButton("Load Template")
+        tpl_row.addWidget(self.template_combo, 1)
+        tpl_row.addWidget(self.apply_tpl_btn)
+
+        form.addRow("Fixture Name:", self.name_edit)
+        form.addRow("Profile ID:", self.id_edit)
+        form.addRow("Virtual Dimmer:", self.virtual_dim_chk)
+        if not self._editing_existing:
+            form.addRow("Starter Template:", tpl_row)
+        root.addLayout(form)
+
+        # Channel Assignment Table
+        ch_bar = QHBoxLayout()
+        ch_bar.addWidget(QLabel("DMX Channel Assignments (Offset Order):"))
+        ch_bar.addStretch(1)
+        self.add_ch_btn = QPushButton("+ Add Channel")
+        self.del_ch_btn = QPushButton("- Remove")
+        self.up_ch_btn = QPushButton("Up")
+        self.down_ch_btn = QPushButton("Down")
+        for b in (self.add_ch_btn, self.del_ch_btn, self.up_ch_btn, self.down_ch_btn):
+            ch_bar.addWidget(b)
+        root.addLayout(ch_bar)
+
+        self.ch_table = QTableWidget(0, 4)
+        self.ch_table.setHorizontalHeaderLabels(["DMX Ch", "Role", "Channel Label", "Default (0-255)"])
+        self.ch_table.verticalHeader().setVisible(False)
+        self.ch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.ch_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.ch_table.setSelectionMode(QTableWidget.SingleSelection)
+        root.addWidget(self.ch_table, 1)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        btns.accepted.connect(self._on_accept)
+        btns.rejected.connect(self.reject)
+        root.addWidget(btns)
+
+        self.add_ch_btn.clicked.connect(lambda: self.append_channel("raw", "Custom Channel", 0))
+        self.del_ch_btn.clicked.connect(self._remove_selected_channel)
+        self.up_ch_btn.clicked.connect(lambda: self._move_selected_channel(-1))
+        self.down_ch_btn.clicked.connect(lambda: self._move_selected_channel(1))
+        self.apply_tpl_btn.clicked.connect(self._apply_template)
+        self.name_edit.textChanged.connect(self._auto_fill_id)
+
+        if existing_profile:
+            for ch in sorted(existing_profile.get("channels", []), key=lambda c: int(c.get("offset", 0))):
+                self.append_channel(
+                    str(ch.get("role", "raw")),
+                    str(ch.get("label", "Channel")),
+                    int(ch.get("default", 0)),
+                )
+        else:
+            self._apply_template()
+
+    def _auto_fill_id(self, text: str) -> None:
+        if not self._editing_existing and not self.id_edit.isModified():
+            self.id_edit.setText(_slugify(text))
+
+    def _apply_template(self) -> None:
+        name = self.template_combo.currentText()
+        vdim, chans = FIXTURE_TEMPLATES[name]
+        self.virtual_dim_chk.setChecked(vdim)
+        self.ch_table.setRowCount(0)
+        for role, label, dval in chans:
+            self.append_channel(role, label, dval)
+
+    def append_channel(self, role: str = "raw", label: str = "Channel", default_val: int = 0) -> None:
+        row = self.ch_table.rowCount()
+        self.ch_table.insertRow(row)
+
+        ch_item = QTableWidgetItem(f"Ch {row + 1}")
+        ch_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        self.ch_table.setItem(row, 0, ch_item)
+
+        role_combo = QComboBox()
+        role_combo.addItems(STANDARD_CHANNEL_ROLES)
+        idx = role_combo.findText(role)
+        if idx < 0:
+            role_combo.addItem(role)
+            idx = role_combo.count() - 1
+        role_combo.setCurrentIndex(idx)
+        self.ch_table.setCellWidget(row, 1, role_combo)
+
+        self.ch_table.setItem(row, 2, QTableWidgetItem(label))
+
+        def_spin = QSpinBox()
+        def_spin.setRange(0, 255)
+        def_spin.setValue(max(0, min(255, int(default_val))))
+        self.ch_table.setCellWidget(row, 3, def_spin)
+
+        role_combo.currentTextChanged.connect(
+            lambda new_role, r=row: self._on_role_changed(r, new_role)
+        )
+
+    def _on_role_changed(self, row: int, new_role: str) -> None:
+        item = self.ch_table.item(row, 2)
+        if item and item.text() in ("", "Custom Channel", "Channel"):
+            item.setText(new_role.replace("_", " ").title())
+
+    def _remove_selected_channel(self) -> None:
+        row = self.ch_table.currentRow()
+        if row >= 0 and self.ch_table.rowCount() > 1:
+            self.ch_table.removeRow(row)
+            self._renumber_offsets()
+
+    def _move_selected_channel(self, delta: int) -> None:
+        row = self.ch_table.currentRow()
+        target = row + delta
+        if row < 0 or not (0 <= target < self.ch_table.rowCount()):
+            return
+        # Snapshot both rows
+        def _snap(r: int) -> tuple[str, str, int]:
+            rc = self.ch_table.cellWidget(r, 1)
+            lbl = self.ch_table.item(r, 2)
+            sp = self.ch_table.cellWidget(r, 3)
+            return (
+                rc.currentText() if isinstance(rc, QComboBox) else "raw",
+                lbl.text() if lbl else "Channel",
+                sp.value() if isinstance(sp, QSpinBox) else 0,
+            )
+
+        a = _snap(row)
+        b = _snap(target)
+        for r, vals in ((row, b), (target, a)):
+            rc = self.ch_table.cellWidget(r, 1)
+            if isinstance(rc, QComboBox):
+                rc.setCurrentText(vals[0])
+            lbl = self.ch_table.item(r, 2)
+            if lbl:
+                lbl.setText(vals[1])
+            sp = self.ch_table.cellWidget(r, 3)
+            if isinstance(sp, QSpinBox):
+                sp.setValue(vals[2])
+        self.ch_table.selectRow(target)
+
+    def _renumber_offsets(self) -> None:
+        for r in range(self.ch_table.rowCount()):
+            item = self.ch_table.item(r, 0)
+            if item:
+                item.setText(f"Ch {r + 1}")
+
+    def _on_accept(self) -> None:
+        if not self.name_edit.text().strip():
+            QMessageBox.warning(self, "Invalid Name", "Please enter a Fixture Name.")
+            return
+        if self.ch_table.rowCount() < 1:
+            QMessageBox.warning(self, "No Channels", "Add at least one DMX channel.")
+            return
+        self.accept()
+
+    def build_profile(self) -> dict[str, Any]:
+        """Build the serialized fixture personality dictionary."""
+        name = self.name_edit.text().strip() or "Custom Fixture"
+        pid = self.id_edit.text().strip() or _slugify(name)
+        channels: list[dict[str, Any]] = []
+        for r in range(self.ch_table.rowCount()):
+            rc = self.ch_table.cellWidget(r, 1)
+            lbl = self.ch_table.item(r, 2)
+            sp = self.ch_table.cellWidget(r, 3)
+            role = rc.currentText() if isinstance(rc, QComboBox) else "raw"
+            label = (lbl.text().strip() if lbl else "") or f"Ch {r + 1}"
+            dval = sp.value() if isinstance(sp, QSpinBox) else 0
+            channels.append({"offset": r, "role": role, "label": label, "default": dval})
+        return {
+            "id": pid,
+            "name": name,
+            "footprint": len(channels),
+            "virtual_dimmer": bool(self.virtual_dim_chk.isChecked()),
+            "channels": channels,
+        }
 
 
 class HSVColorWheel(QWidget):
@@ -36,8 +290,8 @@ class HSVColorWheel(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(140, 140)
-        self.setMaximumSize(180, 180)
+        self.setMinimumSize(130, 130)
+        self.setMaximumSize(165, 165)
         self._hue = 0.0
         self._sat = 0.0
 
@@ -104,7 +358,7 @@ class StagePad2D(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(150, 140)
+        self.setMinimumSize(140, 120)
         self._pan = 32768
         self._tilt = 16384
 
@@ -121,7 +375,6 @@ class StagePad2D(QWidget):
         painter.setPen(QPen(QColor("#1F2A22"), 1))
         painter.drawRect(rect)
 
-        # Crosshair grid
         cx = rect.center().x()
         cy = rect.center().y()
         painter.drawLine(rect.left(), cy, rect.right(), cy)
@@ -151,7 +404,7 @@ class StagePad2D(QWidget):
 
 
 class LightInspectorWidget(QWidget):
-    """Tab 4: Single-row instant patcher, fixture groups, HSV wheel, RGBWAUV, and Stage Pad."""
+    """Tab 4: Instant patcher, Custom Fixture Editor, Groups panel, HSV, Extra DMX channels, Stage Pad."""
 
     show_modified = Signal()
 
@@ -163,19 +416,22 @@ class LightInspectorWidget(QWidget):
         self._selected_channels: list[int] = []
         self._updating_ui = False
         self._locked = False
+        self._extra_sliders: dict[int, tuple[QSlider, QLabel]] = {}  # offset -> (slider, value_label)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(8)
 
-        # Left column: Single-row Instant Patcher + Patch Table + Groups + Grand Master
-        left_box = QGroupBox("Fixture Patch & Groups")
-        left_layout = QVBoxLayout(left_box)
+        # Left column: Instant Patcher + Patch Table + Dedicated Fixture Groups Panel
+        left_col = QVBoxLayout()
+
+        patch_box = QGroupBox("Fixture Patch & Custom Profiles")
+        patch_layout = QVBoxLayout(patch_box)
 
         patch_row = QHBoxLayout()
         self.profile_combo = QComboBox()
-        for pid, pdata in self._artnet.profiles.items():
-            self.profile_combo.addItem(pdata.get("name", pid), pid)
+        self.new_profile_btn = QPushButton("Custom...")
+        self.edit_profile_btn = QPushButton("Edit")
         self.uni_spin = QSpinBox()
         self.uni_spin.setRange(0, 15)
         self.uni_spin.setPrefix("U")
@@ -189,43 +445,73 @@ class LightInspectorWidget(QWidget):
         self.remove_patch_btn = QPushButton("Remove")
 
         patch_row.addWidget(self.profile_combo, 2)
+        patch_row.addWidget(self.new_profile_btn)
+        patch_row.addWidget(self.edit_profile_btn)
         patch_row.addWidget(self.uni_spin)
         patch_row.addWidget(self.addr_spin)
         patch_row.addWidget(self.next_free_btn)
         patch_row.addWidget(self.label_edit, 2)
         patch_row.addWidget(self.add_patch_btn)
         patch_row.addWidget(self.remove_patch_btn)
-        left_layout.addLayout(patch_row)
+        patch_layout.addLayout(patch_row)
 
-        self.patch_table = QTableWidget(0, 5)
-        self.patch_table.setHorizontalHeaderLabels(["Ch", "Label", "Profile", "Univ", "DMX"])
+        self.patch_table = QTableWidget(0, 6)
+        self.patch_table.setHorizontalHeaderLabels(["Ch", "Label", "Profile", "Univ", "DMX", "Groups"])
         self.patch_table.verticalHeader().setVisible(False)
         self.patch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.patch_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.patch_table.setSelectionMode(QTableWidget.ExtendedSelection)
-        left_layout.addWidget(self.patch_table, 1)
+        patch_layout.addWidget(self.patch_table, 1)
 
-        ctrl_row = QHBoxLayout()
-        self.group_combo = QComboBox()
-        self.group_select_btn = QPushButton("Select Group")
+        gm_row = QHBoxLayout()
         self.locate_btn = QPushButton("Locate / Highlight")
         self.locate_btn.setCheckable(True)
         self.gm_label = QLabel("Grand Master: 100%")
         self.gm_slider = QSlider(Qt.Horizontal)
         self.gm_slider.setRange(0, 100)
         self.gm_slider.setValue(100)
-        ctrl_row.addWidget(QLabel("Group:"))
-        ctrl_row.addWidget(self.group_combo)
-        ctrl_row.addWidget(self.group_select_btn)
-        ctrl_row.addWidget(self.locate_btn)
-        ctrl_row.addWidget(self.gm_label)
-        ctrl_row.addWidget(self.gm_slider, 1)
-        left_layout.addLayout(ctrl_row)
+        gm_row.addWidget(self.locate_btn)
+        gm_row.addWidget(self.gm_label)
+        gm_row.addWidget(self.gm_slider, 1)
+        patch_layout.addLayout(gm_row)
+        left_col.addWidget(patch_box, 3)
 
-        root.addWidget(left_box, 3)
+        # Dedicated intuitive Fixture Groups Panel
+        grp_box = QGroupBox("Fixture Groups (Manage & Inspect Assigned Fixtures)")
+        grp_main = QHBoxLayout(grp_box)
 
-        # Middle column: Fade Settings + Dimmer + HSV Wheel + RGBWAUV sliders
-        mid_box = QGroupBox("Dimmer & Color (RGBWAUV)")
+        grp_left = QVBoxLayout()
+        self.groups_list = QListWidget()
+        grp_btns = QHBoxLayout()
+        self.new_group_btn = QPushButton("+ Group")
+        self.rename_group_btn = QPushButton("Rename")
+        self.del_group_btn = QPushButton("Delete")
+        for b in (self.new_group_btn, self.rename_group_btn, self.del_group_btn):
+            grp_btns.addWidget(b)
+        grp_left.addWidget(self.groups_list, 1)
+        grp_left.addLayout(grp_btns)
+
+        grp_right = QVBoxLayout()
+        self.group_members_label = QLabel("Assigned Fixtures:")
+        self.group_members_list = QListWidget()
+        mem_btns = QHBoxLayout()
+        self.assign_sel_btn = QPushButton("+ Assign Selected")
+        self.unassign_btn = QPushButton("- Remove")
+        self.select_group_btn = QPushButton("Select Group in Patch")
+        for b in (self.assign_sel_btn, self.unassign_btn, self.select_group_btn):
+            mem_btns.addWidget(b)
+        grp_right.addWidget(self.group_members_label)
+        grp_right.addWidget(self.group_members_list, 1)
+        grp_right.addLayout(mem_btns)
+
+        grp_main.addLayout(grp_left, 1)
+        grp_main.addLayout(grp_right, 1)
+        left_col.addWidget(grp_box, 2)
+
+        root.addLayout(left_col, 4)
+
+        # Middle column: Dimmer + HSV Wheel + RGBWAUV + Dynamic Extra/Effect Channels (Strobe, Sound Mode, etc.)
+        mid_box = QGroupBox("Dimmer, Color & Effect Channels")
         mid_layout = QHBoxLayout(mid_box)
 
         wheel_col = QVBoxLayout()
@@ -244,16 +530,32 @@ class LightInspectorWidget(QWidget):
         wheel_col.addLayout(fade_form)
         mid_layout.addLayout(wheel_col)
 
-        sliders_col = QFormLayout()
+        sliders_col = QVBoxLayout()
+        core_form = QFormLayout()
         self._dimmer_slider = self._make_dmx_slider()
         self._rgbwauv_sliders: list[QSlider] = []
-        sliders_col.addRow("Dimmer", self._dimmer_slider)
+        core_form.addRow("Dimmer", self._dimmer_slider)
         for label in ("Red", "Green", "Blue", "White", "Amber", "UV"):
             s = self._make_dmx_slider()
             self._rgbwauv_sliders.append(s)
-            sliders_col.addRow(label, s)
-        mid_layout.addLayout(sliders_col, 1)
+            core_form.addRow(label, s)
+        sliders_col.addLayout(core_form)
 
+        # Dynamic Extra Channels scroll area (Strobe, Sound Mode, Auto Mode, Gobo, Raw, etc.)
+        self.extra_header = QLabel("Fixture Effect / Custom Channels:")
+        self.extra_header.setStyleSheet("color: #50C878; font-weight: 600;")
+        sliders_col.addWidget(self.extra_header)
+
+        extra_scroll = QScrollArea()
+        extra_scroll.setWidgetResizable(True)
+        extra_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.extra_container = QWidget()
+        self.extra_form = QFormLayout(self.extra_container)
+        self.extra_form.setContentsMargins(0, 0, 0, 0)
+        extra_scroll.setWidget(self.extra_container)
+        sliders_col.addWidget(extra_scroll, 1)
+
+        mid_layout.addLayout(sliders_col, 1)
         root.addWidget(mid_box, 3)
 
         # Right column: 2D Stage Pad Mover & Zone Presets
@@ -268,11 +570,21 @@ class LightInspectorWidget(QWidget):
         root.addWidget(right_box, 2)
 
         # Wire signals
+        self.new_profile_btn.clicked.connect(self._create_custom_profile)
+        self.edit_profile_btn.clicked.connect(self._edit_current_profile)
         self.next_free_btn.clicked.connect(self._compute_next_free_address)
         self.add_patch_btn.clicked.connect(self._add_patched_fixture)
         self.remove_patch_btn.clicked.connect(self._remove_selected_fixtures)
         self.patch_table.itemSelectionChanged.connect(self._on_patch_selection_changed)
-        self.group_select_btn.clicked.connect(self._select_group_fixtures)
+
+        self.groups_list.currentRowChanged.connect(lambda _r: self._refresh_group_members())
+        self.new_group_btn.clicked.connect(self._create_group)
+        self.rename_group_btn.clicked.connect(self._rename_group)
+        self.del_group_btn.clicked.connect(self._delete_group)
+        self.assign_sel_btn.clicked.connect(self._assign_selected_to_group)
+        self.unassign_btn.clicked.connect(self._remove_member_from_group)
+        self.select_group_btn.clicked.connect(self._select_group_fixtures)
+
         self.locate_btn.toggled.connect(self._on_locate_toggled)
         self.gm_slider.valueChanged.connect(self._on_grand_master_changed)
         self.fade_ms_spin.valueChanged.connect(self._on_fade_changed)
@@ -283,16 +595,36 @@ class LightInspectorWidget(QWidget):
             s.valueChanged.connect(self._on_slider_edited)
         self.stage_pad.position_changed.connect(self._on_stage_pad_moved)
 
+        self._refresh_profile_combo()
+
     def _make_dmx_slider(self) -> QSlider:
         s = QSlider(Qt.Horizontal)
         s.setRange(0, 255)
         return s
 
+    def _refresh_profile_combo(self, select_id: str | None = None) -> None:
+        prev = select_id or self.profile_combo.currentData()
+        self.profile_combo.clear()
+        for pid, pdata in self._artnet.profiles.items():
+            vtag = " [VirtualDim]" if pdata.get("virtual_dimmer") else ""
+            self.profile_combo.addItem(f"{pdata.get('name', pid)}{vtag}", pid)
+        if prev:
+            idx = self.profile_combo.findData(prev)
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+
     def set_locked(self, locked: bool) -> None:
         self._locked = bool(locked)
         for w in (
+            self.new_profile_btn,
+            self.edit_profile_btn,
             self.add_patch_btn,
             self.remove_patch_btn,
+            self.new_group_btn,
+            self.rename_group_btn,
+            self.del_group_btn,
+            self.assign_sel_btn,
+            self.unassign_btn,
             self.fade_ms_spin,
             self.curve_combo,
         ):
@@ -300,6 +632,7 @@ class LightInspectorWidget(QWidget):
 
     def bind_show(self, show: Show) -> None:
         self._show = show
+        self._refresh_profile_combo()
         self._refresh_patch_table()
         self._refresh_groups()
         self._refresh_zones()
@@ -318,6 +651,37 @@ class LightInspectorWidget(QWidget):
         finally:
             self._updating_ui = False
 
+    def _create_custom_profile(self) -> None:
+        if self._locked:
+            return
+        dlg = FixtureProfileEditorDialog(existing_profile=None, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            profile = dlg.build_profile()
+            self._artnet.register_profile(profile, persist=True)
+            self._refresh_profile_combo(select_id=profile["id"])
+            self.show_modified.emit()
+
+    def _edit_current_profile(self) -> None:
+        if self._locked:
+            return
+        pid = self.profile_combo.currentData()
+        existing = self._artnet.profiles.get(pid)
+        if not existing:
+            return
+        dlg = FixtureProfileEditorDialog(existing_profile=existing, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            profile = dlg.build_profile()
+            self._artnet.register_profile(profile, persist=True)
+            self._refresh_profile_combo(select_id=profile["id"])
+            self._rebuild_extra_channel_sliders()
+            self.show_modified.emit()
+
+    def _fixture_groups_for_channel(self, channel_num: int) -> str:
+        if self._show is None:
+            return ""
+        names = [g.name for g in self._show.fixture_groups if channel_num in g.channel_nums]
+        return ", ".join(names)
+
     def _refresh_patch_table(self) -> None:
         if self._show is None:
             return
@@ -328,15 +692,116 @@ class LightInspectorWidget(QWidget):
             self.patch_table.setItem(r, 2, QTableWidgetItem(fx.profile_id))
             self.patch_table.setItem(r, 3, QTableWidgetItem(str(fx.universe)))
             self.patch_table.setItem(r, 4, QTableWidgetItem(str(fx.dmx_address)))
+            self.patch_table.setItem(r, 5, QTableWidgetItem(self._fixture_groups_for_channel(fx.channel_num)))
         if self._show.patch and not self._selected_channels:
             self.patch_table.selectRow(0)
 
-    def _refresh_groups(self) -> None:
-        self.group_combo.clear()
+    def _refresh_groups(self, select_group_id: str | None = None) -> None:
+        prev_id = select_group_id
+        if prev_id is None and self.groups_list.currentItem():
+            prev_id = self.groups_list.currentItem().data(Qt.UserRole)
+
+        self.groups_list.clear()
         if self._show is None:
             return
-        for grp in self._show.fixture_groups:
-            self.group_combo.addItem(f"{grp.name} ({len(grp.channel_nums)})", grp.id)
+        target_row = 0
+        for idx, grp in enumerate(self._show.fixture_groups):
+            item = QListWidgetItem(f"{grp.name} ({len(grp.channel_nums)} fixtures)")
+            item.setData(Qt.UserRole, grp.id)
+            self.groups_list.addItem(item)
+            if grp.id == prev_id:
+                target_row = idx
+        if self._show.fixture_groups:
+            self.groups_list.setCurrentRow(target_row)
+        self._refresh_group_members()
+
+    def _current_group(self) -> FixtureGroup | None:
+        if self._show is None:
+            return None
+        item = self.groups_list.currentItem()
+        if item is None:
+            return None
+        gid = item.data(Qt.UserRole)
+        return next((g for g in self._show.fixture_groups if g.id == gid), None)
+
+    def _refresh_group_members(self) -> None:
+        self.group_members_list.clear()
+        grp = self._current_group()
+        if grp is None or self._show is None:
+            self.group_members_label.setText("Assigned Fixtures:")
+            return
+        self.group_members_label.setText(f"Assigned to '{grp.name}':")
+        patch_map = {fx.channel_num: fx for fx in self._show.patch}
+        for ch_num in grp.channel_nums:
+            fx = patch_map.get(ch_num)
+            text = f"Ch {ch_num} — {fx.label} ({fx.profile_id})" if fx else f"Ch {ch_num} (Unpatched)"
+            item = QListWidgetItem(text)
+            item.setData(Qt.UserRole, ch_num)
+            self.group_members_list.addItem(item)
+
+    def _create_group(self) -> None:
+        if self._show is None or self._locked:
+            return
+        name, ok = QInputDialog.getText(self, "New Fixture Group", "Group Name:")
+        if not ok or not name.strip():
+            return
+        gid = f"grp-{uuid.uuid4().hex[:6]}"
+        grp = FixtureGroup(id=gid, name=name.strip(), channel_nums=list(self._selected_channels))
+        self._show.fixture_groups.append(grp)
+        self._refresh_groups(select_group_id=gid)
+        self._refresh_patch_table()
+        self.show_modified.emit()
+
+    def _rename_group(self) -> None:
+        grp = self._current_group()
+        if grp is None or self._locked:
+            return
+        name, ok = QInputDialog.getText(self, "Rename Group", "Group Name:", text=grp.name)
+        if ok and name.strip():
+            grp.name = name.strip()
+            self._refresh_groups(select_group_id=grp.id)
+            self._refresh_patch_table()
+            self.show_modified.emit()
+
+    def _delete_group(self) -> None:
+        grp = self._current_group()
+        if grp is None or self._show is None or self._locked:
+            return
+        self._show.fixture_groups = [g for g in self._show.fixture_groups if g.id != grp.id]
+        self._refresh_groups()
+        self._refresh_patch_table()
+        self.show_modified.emit()
+
+    def _assign_selected_to_group(self) -> None:
+        grp = self._current_group()
+        if grp is None or self._locked or not self._selected_channels:
+            return
+        for ch_num in self._selected_channels:
+            if ch_num not in grp.channel_nums:
+                grp.channel_nums.append(ch_num)
+        self._refresh_groups(select_group_id=grp.id)
+        self._refresh_patch_table()
+        self.show_modified.emit()
+
+    def _remove_member_from_group(self) -> None:
+        grp = self._current_group()
+        item = self.group_members_list.currentItem()
+        if grp is None or item is None or self._locked:
+            return
+        ch_num = item.data(Qt.UserRole)
+        grp.channel_nums = [c for c in grp.channel_nums if c != ch_num]
+        self._refresh_groups(select_group_id=grp.id)
+        self._refresh_patch_table()
+        self.show_modified.emit()
+
+    def _select_group_fixtures(self) -> None:
+        grp = self._current_group()
+        if grp is None or self._show is None:
+            return
+        self.patch_table.clearSelection()
+        for r, fx in enumerate(self._show.patch):
+            if fx.channel_num in grp.channel_nums:
+                self.patch_table.selectRow(r)
 
     def _refresh_zones(self) -> None:
         while self.zone_row.count():
@@ -384,11 +849,15 @@ class LightInspectorWidget(QWidget):
         if self._show is None or self._locked:
             return
         rows = sorted({idx.row() for idx in self.patch_table.selectedIndexes()}, reverse=True)
+        removed_chs = set()
         for r in rows:
             if 0 <= r < len(self._show.patch):
-                self._show.patch.pop(r)
+                removed_chs.add(self._show.patch.pop(r).channel_num)
+        for grp in self._show.fixture_groups:
+            grp.channel_nums = [c for c in grp.channel_nums if c not in removed_chs]
         self._artnet.configure_from_show(self._show)
         self._refresh_patch_table()
+        self._refresh_groups()
         self.show_modified.emit()
 
     def _on_patch_selection_changed(self) -> None:
@@ -398,21 +867,59 @@ class LightInspectorWidget(QWidget):
         self._selected_channels = [
             self._show.patch[r].channel_num for r in rows if 0 <= r < len(self._show.patch)
         ]
+        self._rebuild_extra_channel_sliders()
         self._load_selected_fixture_into_controls()
         if self.locate_btn.isChecked():
             self._artnet.set_locate_channels(set(self._selected_channels))
 
-    def _select_group_fixtures(self) -> None:
-        if self._show is None:
+    def _rebuild_extra_channel_sliders(self) -> None:
+        while self.extra_form.rowCount():
+            self.extra_form.removeRow(0)
+        self._extra_sliders.clear()
+
+        if self._show is None or not self._selected_channels:
+            self.extra_header.setText("Fixture Effect / Custom Channels: (select fixture)")
             return
-        gid = self.group_combo.currentData()
-        grp = next((g for g in self._show.fixture_groups if g.id == gid), None)
-        if grp is None:
+
+        fx = next((f for f in self._show.patch if f.channel_num == self._selected_channels[0]), None)
+        profile = self._artnet.profiles.get(fx.profile_id) if fx else None
+        if not profile:
             return
-        self.patch_table.clearSelection()
-        for r, fx in enumerate(self._show.patch):
-            if fx.channel_num in grp.channel_nums:
-                self.patch_table.selectRow(r)
+
+        extra_defs = [
+            c
+            for c in profile.get("channels", [])
+            if c.get("role") not in (DIMMER_ROLES | COLOR_ROLES | PAN_TILT_ROLES)
+        ]
+        if not extra_defs:
+            self.extra_header.setText("Effect / Custom Channels: (none on this profile)")
+            return
+
+        self.extra_header.setText(f"Effect / Custom Channels ({profile.get('name', fx.profile_id)}):")
+        for ch_def in extra_defs:
+            offset = int(ch_def.get("offset", 0))
+            label = str(ch_def.get("label", f"Ch {offset + 1}"))
+            dval = int(ch_def.get("default", 0))
+            row_w = QWidget()
+            row_l = QHBoxLayout(row_w)
+            row_l.setContentsMargins(0, 0, 0, 0)
+            sl = self._make_dmx_slider()
+            sl.setValue(dval)
+            val_lbl = QLabel(f"{dval:3d}")
+            val_lbl.setMinimumWidth(28)
+            row_l.addWidget(sl, 1)
+            row_l.addWidget(val_lbl)
+            self._extra_sliders[offset] = (sl, val_lbl)
+            sl.valueChanged.connect(
+                lambda v, lbl=val_lbl: self._on_extra_slider_changed(v, lbl)
+            )
+            self.extra_form.addRow(f"Ch+{offset + 1} {label}:", row_w)
+
+    def _on_extra_slider_changed(self, value: int, val_lbl: QLabel) -> None:
+        val_lbl.setText(f"{value:3d}")
+        if self._updating_ui:
+            return
+        self._commit_controls_to_cue_and_live()
 
     def _on_locate_toggled(self, checked: bool) -> None:
         if checked:
@@ -445,6 +952,14 @@ class LightInspectorWidget(QWidget):
                 rgb.append(0)
             for idx, s in enumerate(self._rgbwauv_sliders):
                 s.setValue(max(0, min(255, int(rgb[idx]))))
+
+            raw_ch = st.get("raw_channels") or {}
+            for offset, (sl, lbl) in self._extra_sliders.items():
+                if str(offset) in raw_ch:
+                    v = max(0, min(255, int(raw_ch[str(offset)])))
+                    sl.setValue(v)
+                    lbl.setText(f"{v:3d}")
+
             pan = st.get("pan_16bit")
             tilt = st.get("tilt_16bit")
             if pan is not None and tilt is not None:
@@ -486,6 +1001,8 @@ class LightInspectorWidget(QWidget):
     ) -> None:
         dimmer = self._dimmer_slider.value()
         rgbwauv = [s.value() for s in self._rgbwauv_sliders]
+        extra_raw = {str(offset): sl.value() for offset, (sl, _lbl) in self._extra_sliders.items()}
+
         for ch_num in self._selected_channels:
             ch_key = str(ch_num)
             existing = dict(self._cue.fixture_states.get(ch_key, {})) if self._cue else {}
@@ -496,7 +1013,10 @@ class LightInspectorWidget(QWidget):
                 existing["tilt_16bit"] = pan_tilt[1]
             if zone_id is not None:
                 existing["zone_id"] = zone_id
-            existing.setdefault("raw_channels", {})
+            merged_raw = dict(existing.get("raw_channels") or {})
+            merged_raw.update(extra_raw)
+            existing["raw_channels"] = merged_raw
+
             if self._cue is not None and not self._locked:
                 self._cue.fixture_states[ch_key] = existing
             self._artnet.set_live_override(ch_num, existing)
