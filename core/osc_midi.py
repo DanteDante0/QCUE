@@ -1,0 +1,208 @@
+"""Thread-safe OSC (UDP) and MIDI / MSC listener & dispatcher for ShowCue."""
+
+from __future__ import annotations
+
+import queue
+import threading
+from typing import Any, Callable
+
+try:
+    from pythonosc.dispatcher import Dispatcher  # type: ignore
+    from pythonosc.osc_server import ThreadingOSCUDPServer  # type: ignore
+    from pythonosc.udp_client import SimpleUDPClient  # type: ignore
+
+    OSC_AVAILABLE = True
+except ImportError:
+    Dispatcher = None  # type: ignore
+    ThreadingOSCUDPServer = None  # type: ignore
+    SimpleUDPClient = None  # type: ignore
+    OSC_AVAILABLE = False
+
+try:
+    import mido  # type: ignore
+
+    MIDI_AVAILABLE = True
+except ImportError:
+    mido = None  # type: ignore
+    MIDI_AVAILABLE = False
+
+
+class OscMidiBridge:
+    """Queues incoming OSC and MIDI/MSC triggers for safe execution on the main loop."""
+
+    def __init__(self, osc_port: int = 53000) -> None:
+        self._osc_port = int(osc_port)
+        self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._osc_server: Any = None
+        self._osc_thread: threading.Thread | None = None
+        self._midi_in: Any = None
+        self._running = False
+        self._last_error: str | None = None
+
+    @property
+    def osc_available(self) -> bool:
+        return OSC_AVAILABLE
+
+    @property
+    def midi_available(self) -> bool:
+        return MIDI_AVAILABLE
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    def start(self, host: str = "0.0.0.0", midi_port_name: str | None = None) -> None:
+        if self._running:
+            return
+        self._running = True
+
+        if OSC_AVAILABLE:
+            try:
+                disp = Dispatcher()
+                disp.set_default_handler(self._on_osc_packet)
+                self._osc_server = ThreadingOSCUDPServer((host, self._osc_port), disp)
+                self._osc_thread = threading.Thread(
+                    target=self._osc_server.serve_forever,
+                    name="ShowCue-OSCServer",
+                    daemon=True,
+                )
+                self._osc_thread.start()
+            except OSError as exc:
+                self._last_error = f"OSC bind failed: {exc}"
+                self._osc_server = None
+
+        if MIDI_AVAILABLE:
+            try:
+                ports = mido.get_input_names()
+                chosen = midi_port_name if (midi_port_name in ports) else (ports[0] if ports else None)
+                if chosen:
+                    self._midi_in = mido.open_input(chosen, callback=self._on_midi_message)
+            except Exception as exc:
+                self._last_error = f"MIDI init failed: {exc}"
+                self._midi_in = None
+
+    def stop(self) -> None:
+        self._running = False
+        if self._osc_server is not None:
+            try:
+                self._osc_server.shutdown()
+                self._osc_server.server_close()
+            except Exception:
+                pass
+            self._osc_server = None
+        if self._midi_in is not None:
+            try:
+                self._midi_in.close()
+            except Exception:
+                pass
+            self._midi_in = None
+
+    def _on_osc_packet(self, address: str, *args: Any) -> None:
+        self._events.put(("osc", (address, list(args))))
+
+    def _on_midi_message(self, msg: Any) -> None:
+        self._events.put(("midi", msg))
+
+    def inject_osc(self, address: str, *args: Any) -> None:
+        """Directly enqueue an OSC message (useful for automated tests)."""
+        self._events.put(("osc", (address, list(args))))
+
+    def inject_midi(self, msg_dict: dict[str, Any]) -> None:
+        """Directly enqueue a MIDI dict payload (useful for automated tests)."""
+        self._events.put(("midi", msg_dict))
+
+    def drain_into_engine(self, engine: Any) -> int:
+        """Process all queued OSC/MIDI events on the engine thread. Returns count processed."""
+        processed = 0
+        while True:
+            try:
+                kind, payload = self._events.get_nowait()
+            except queue.Empty:
+                break
+            processed += 1
+            if kind == "osc":
+                addr, _args = payload
+                self._dispatch_osc(engine, addr)
+            elif kind == "midi":
+                self._dispatch_midi(engine, payload)
+        return processed
+
+    def _dispatch_osc(self, engine: Any, address: str) -> None:
+        addr = address.strip()
+        if addr == "/go":
+            engine.go()
+            return
+        if addr == "/panic":
+            engine.panic()
+            return
+
+        # Standard /cue/<number>/<action>
+        parts = [p for p in addr.split("/") if p]
+        if len(parts) == 3 and parts[0] == "cue":
+            cue_num, action = parts[1], parts[2]
+            cue = next((c for c in engine.show.cues if c.number == cue_num), None)
+            if cue is not None:
+                if action == "start":
+                    engine.trigger_out_of_band(cue.id, source="osc")
+                elif action == "stop":
+                    engine.stop_cue(cue.id)
+                elif action == "pause":
+                    engine.pause_resume_cue(cue.id)
+                elif action == "preview":
+                    engine.preview_cue(cue.id)
+                elif action == "load":
+                    engine.load_cue(cue.id)
+            return
+
+        # Custom cue.osc_trigger matching
+        for cue in engine.show.cues:
+            if cue.osc_trigger and cue.osc_trigger.strip() == addr:
+                engine.trigger_out_of_band(cue.id, source="osc")
+
+    def _dispatch_midi(self, engine: Any, msg: Any) -> None:
+        if isinstance(msg, dict):
+            mtype = msg.get("type")
+            ch = msg.get("channel")
+            note = msg.get("note")
+            cc = msg.get("control")
+            vel = msg.get("velocity", 127)
+            msc_cmd = msg.get("msc_command")
+        else:
+            mtype = getattr(msg, "type", None)
+            ch = getattr(msg, "channel", None)
+            note = getattr(msg, "note", None)
+            cc = getattr(msg, "control", None)
+            vel = getattr(msg, "velocity", 127)
+            msc_cmd = None
+            if mtype == "sysex":
+                data = getattr(msg, "data", ())
+                # MIDI Show Control: 7F <dev> 02 <fmt> <cmd>
+                if len(data) >= 5 and data[0] == 0x7F and data[2] == 0x02:
+                    msc_cmd = data[4]
+
+        if msc_cmd == 0x01:  # MSC GO
+            engine.go()
+            return
+        if msc_cmd == 0x02:  # MSC STOP
+            engine.panic()
+            return
+
+        for cue in engine.show.cues:
+            trig = cue.midi_trigger
+            if not trig:
+                continue
+            if trig.get("channel") is not None and trig.get("channel") != ch:
+                continue
+            if mtype == "note_on" and vel > 0 and trig.get("note") == note:
+                engine.trigger_out_of_band(cue.id, source="midi")
+            elif mtype == "control_change" and trig.get("control") == cc:
+                engine.trigger_out_of_band(cue.id, source="midi")
+
+
+def send_osc_message(host: str, port: int, address: str, *args: Any) -> bool:
+    """Send an outgoing OSC UDP message to an external lighting or audio console."""
+    if not OSC_AVAILABLE or SimpleUDPClient is None:
+        return False
+    client = SimpleUDPClient(host, int(port))
+    client.send_message(address, list(args))
+    return True

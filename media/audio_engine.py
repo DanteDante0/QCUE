@@ -1,0 +1,488 @@
+"""GStreamer audio DSP pipeline builder, dynamic bypass, logical bus routing, and 50Hz envelopes."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+import threading
+import time
+from typing import Any, Callable
+
+from core.artnet import smoothstep
+from core.show_model import AudioCue, FadeCurve, Show, resolve_media_path
+
+try:
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst  # type: ignore
+
+    Gst.init(None)
+    GST_AVAILABLE = True
+except (ImportError, ValueError):
+    Gst = None  # type: ignore
+    GST_AVAILABLE = False
+
+
+def db_to_linear(db_value: float) -> float:
+    """Convert decibels to linear GStreamer volume gain (<= -60 dB maps to silence)."""
+    if db_value <= -60.0:
+        return 0.0
+    return math.pow(10.0, float(db_value) / 20.0)
+
+
+def linear_to_db(gain: float) -> float:
+    """Convert linear gain to decibels clamped to [-60.0, +12.0]."""
+    if gain <= 1e-4:
+        return -60.0
+    return max(-60.0, min(12.0, 20.0 * math.log10(gain)))
+
+
+def interpolate_volume_db(
+    volume_points: list[dict[str, Any]],
+    pos_ms: float,
+    default_db: float = 0.0,
+) -> float:
+    """Evaluate volume (dB) at pos_ms along volume_points with linear or s_curve easing."""
+    if not volume_points:
+        return default_db
+    pts = sorted(volume_points, key=lambda p: float(p.get("time_ms", 0)))
+    if pos_ms <= float(pts[0].get("time_ms", 0)):
+        return float(pts[0].get("db_value", default_db))
+    if pos_ms >= float(pts[-1].get("time_ms", 0)):
+        return float(pts[-1].get("db_value", default_db))
+
+    for i in range(len(pts) - 1):
+        t0 = float(pts[i].get("time_ms", 0))
+        t1 = float(pts[i + 1].get("time_ms", 0))
+        if t0 <= pos_ms <= t1:
+            d0 = float(pts[i].get("db_value", default_db))
+            d1 = float(pts[i + 1].get("db_value", default_db))
+            if t1 <= t0:
+                return d1
+            p = (pos_ms - t0) / (t1 - t0)
+            if pts[i + 1].get("curve") == FadeCurve.S_CURVE.value:
+                p = smoothstep(p)
+            return d0 + (d1 - d0) * p
+    return default_db
+
+
+def build_gst_pipeline_string(
+    cue: AudioCue,
+    media_path: str | Path,
+    sink_device: str | None = None,
+    audition: bool = False,
+) -> str:
+    """Build a GStreamer launch string omitting disabled DSP elements (Dynamic Bypass)."""
+    escaped = str(media_path).replace('"', '\\"')
+    parts = [
+        f'filesrc location="{escaped}"',
+        "decodebin",
+        "audioconvert",
+        "audioresample",
+        "audio/x-raw,format=F32LE",
+    ]
+    fx = cue.fx or {}
+
+    # Pitch / Playback rate
+    pitch_semi = float(fx.get("pitch_semitones", 0.0))
+    rate = float(cue.playback_rate or 1.0)
+    if abs(pitch_semi) > 1e-3 or abs(rate - 1.0) > 1e-3:
+        pitch_ratio = math.pow(2.0, pitch_semi / 12.0)
+        tempo = rate if cue.preserve_pitch else 1.0
+        effective_pitch = pitch_ratio if cue.preserve_pitch else (pitch_ratio * rate)
+        parts.append(f"pitch name=cue_pitch pitch={effective_pitch:.4f} tempo={tempo:.4f}")
+
+    # High-pass & Low-pass Chebyshev filters
+    hpf = fx.get("hpf") or {}
+    if hpf.get("enabled"):
+        parts.append(f"audiocheblimit name=cue_hpf mode=high-pass cutoff={float(hpf.get('freq_hz', 35.0)):.1f}")
+    lpf = fx.get("lpf") or {}
+    if lpf.get("enabled"):
+        parts.append(f"audiocheblimit name=cue_lpf mode=low-pass cutoff={float(lpf.get('freq_hz', 20000.0)):.1f}")
+
+    # 5-band Parametric EQ (bypassed entirely if all bands disabled or 0dB)
+    eq_bands = fx.get("eq_bands") or []
+    active_eq = [b for b in eq_bands if b.get("enabled") and abs(float(b.get("gain_db", 0.0))) > 0.05]
+    if active_eq:
+        parts.append(f"equalizer-nbands num-bands={len(eq_bands)} name=cue_eq")
+
+    # Compressor
+    comp = fx.get("compressor") or {}
+    if comp.get("enabled"):
+        ratio = max(1.0, float(comp.get("ratio", 3.0)))
+        thresh = max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0)))))
+        parts.append(
+            f"audiodynamic name=cue_comp characteristics=soft-knee mode=compressor "
+            f"threshold={thresh:.4f} ratio={ratio:.2f}"
+        )
+
+    # Delay / Echo
+    delay = fx.get("delay") or {}
+    if delay.get("enabled"):
+        delay_ns = int(max(1, float(delay.get("delay_ms", 250))) * 1_000_000)
+        fb = max(0.0, min(0.95, float(delay.get("feedback", 0.3))))
+        mix = max(0.0, min(1.0, float(delay.get("mix", 0.2))))
+        parts.append(f"audioecho name=cue_delay delay={delay_ns} intensity={mix:.3f} feedback={fb:.3f}")
+
+    # Reverb
+    reverb = fx.get("reverb") or {}
+    if reverb.get("enabled"):
+        room = max(0.0, min(1.0, float(reverb.get("room_size", 0.5))))
+        damp = max(0.0, min(1.0, float(reverb.get("damping", 0.5))))
+        wet = max(0.0, min(1.0, float(reverb.get("wet_dry", 0.3))))
+        parts.append(f"freeverb name=cue_reverb room-size={room:.3f} damping={damp:.3f} level={wet:.3f}")
+
+    parts.append("volume name=cue_vol volume=1.0")
+    parts.append("audioconvert")
+
+    if audition:
+        parts.append("autoaudiosink")
+    elif GST_AVAILABLE and Gst.ElementFactory.find("pipewiresink"):
+        if sink_device and sink_device != "default":
+            parts.append(f'pipewiresink target-object="{sink_device}"')
+        else:
+            parts.append("pipewiresink")
+    else:
+        parts.append("autoaudiosink")
+
+    return " ! ".join(parts)
+
+
+@dataclass
+class _AudioFade:
+    start_ns: int
+    duration_ms: int
+    curve: str
+    start_db: float
+    target_db: float
+    stop_when_done: bool = False
+
+
+@dataclass
+class _AudioPipelineHandle:
+    cue: AudioCue
+    pipeline_str: str
+    pipeline: Any = None
+    vol_elem: Any = None
+    state: str = "LOADED"  # LOADED | PLAYING | PAUSED | STOPPED
+    audition: bool = False
+    started_ns: int = 0
+    paused_pos_ms: float = 0.0
+    current_db: float = 0.0
+    devamp_armed: bool = False
+    active_fade: _AudioFade | None = None
+    loops_completed: int = 0
+
+
+class AudioEngine:
+    """Manages per-cue GStreamer audio pipelines, 50Hz envelopes, FadeCue, and Devamp."""
+
+    def __init__(self, show: Show | None = None) -> None:
+        self._show = show
+        self._project_root: Path | None = None
+        self._handles: dict[str, _AudioPipelineHandle] = {}
+        self._lock = threading.RLock()
+        self._master_scale: float = 1.0
+        self._stage_muted: bool = False
+        self._panic_active: bool = False
+        self._panic_start_ns: int = 0
+        self._panic_duration_ms: int = 1500
+        self._on_eos: Callable[[str], None] | None = None
+        self._on_error: Callable[[str, str], None] | None = None
+
+    def configure(self, show: Show, project_root: str | Path | None = None) -> None:
+        with self._lock:
+            self._show = show
+            self._project_root = Path(project_root) if project_root else None
+
+    def set_callbacks(
+        self,
+        on_eos: Callable[[str], None] | None = None,
+        on_error: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self._on_eos = on_eos
+        self._on_error = on_error
+
+    def set_stage_muted(self, muted: bool) -> None:
+        with self._lock:
+            self._stage_muted = bool(muted)
+            self._apply_all_gains()
+
+    def load_cue(self, cue: AudioCue, audition: bool = False) -> bool:
+        """Pre-roll an AudioCue GStreamer pipeline into PAUSED state for <5ms GO."""
+        resolved = resolve_media_path(cue.file_path, self._project_root)
+        if resolved is None:
+            return False
+
+        sink_dev = None
+        if self._show is not None:
+            sink_dev = self._show.settings.audio_buses.get(cue.output_bus)
+
+        p_str = build_gst_pipeline_string(cue, resolved, sink_device=sink_dev, audition=audition)
+        handle = _AudioPipelineHandle(cue=cue, pipeline_str=p_str, audition=audition)
+
+        if GST_AVAILABLE and resolved.exists():
+            try:
+                pipeline = Gst.parse_launch(p_str)
+                self._apply_eq_bands(pipeline, cue)
+                bus = pipeline.get_bus()
+                bus.set_sync_handler(self._on_bus_sync, cue.id)
+                pipeline.set_state(Gst.State.PAUSED)
+                handle.pipeline = pipeline
+                handle.vol_elem = pipeline.get_by_name("cue_vol")
+            except Exception as exc:
+                if self._on_error:
+                    self._on_error(cue.id, str(exc))
+                return False
+
+        with self._lock:
+            self.unload_cue(cue.id)
+            self._handles[cue.id] = handle
+        return True
+
+    def start_cue(self, cue: AudioCue, audition: bool = False, start_offset_ms: int = 0) -> bool:
+        """Transition pre-rolled AudioCue to PLAYING (or load + play)."""
+        with self._lock:
+            self._panic_active = False
+            self._master_scale = 1.0
+            handle = self._handles.get(cue.id)
+            if handle is None or handle.audition != audition:
+                if not self.load_cue(cue, audition=audition):
+                    return False
+                handle = self._handles[cue.id]
+
+            start_ms = max(float(cue.start_time_ms), float(start_offset_ms))
+            handle.paused_pos_ms = start_ms
+            handle.started_ns = time.monotonic_ns() - int((start_ms / max(0.1, cue.playback_rate)) * 1_000_000)
+            handle.state = "PLAYING"
+            handle.devamp_armed = False
+            handle.active_fade = None
+            handle.current_db = interpolate_volume_db(cue.volume_points, start_ms)
+
+            if handle.pipeline is not None and GST_AVAILABLE:
+                if start_ms > 0:
+                    handle.pipeline.seek_simple(
+                        Gst.Format.TIME,
+                        Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                        int(start_ms * Gst.MSECOND),
+                    )
+                self._apply_handle_gain(handle)
+                handle.pipeline.set_state(Gst.State.PLAYING)
+        return True
+
+    def pause_cue(self, cue_id: str) -> None:
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if h and h.state == "PLAYING":
+                h.paused_pos_ms = self.query_position_ms(cue_id)
+                h.state = "PAUSED"
+                if h.pipeline is not None and GST_AVAILABLE:
+                    h.pipeline.set_state(Gst.State.PAUSED)
+
+    def resume_cue(self, cue_id: str) -> None:
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if h and h.state == "PAUSED":
+                h.started_ns = time.monotonic_ns() - int(
+                    (h.paused_pos_ms / max(0.1, h.cue.playback_rate)) * 1_000_000
+                )
+                h.state = "PLAYING"
+                if h.pipeline is not None and GST_AVAILABLE:
+                    h.pipeline.set_state(Gst.State.PLAYING)
+
+    def stop_cue(self, cue_id: str) -> None:
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if h:
+                h.state = "STOPPED"
+                if h.pipeline is not None and GST_AVAILABLE:
+                    h.pipeline.set_state(Gst.State.NULL)
+
+    def unload_cue(self, cue_id: str) -> None:
+        with self._lock:
+            h = self._handles.pop(cue_id, None)
+            if h and h.pipeline is not None and GST_AVAILABLE:
+                h.pipeline.set_state(Gst.State.NULL)
+
+    def start_fade(
+        self,
+        cue_id: str,
+        target_db: float,
+        duration_ms: int,
+        curve: str = FadeCurve.S_CURVE.value,
+        relative: bool = False,
+        stop_when_done: bool = False,
+    ) -> bool:
+        """Apply a FadeCue volume ramp onto a running AudioCue."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h:
+                return False
+            start_db = h.current_db
+            dest_db = (start_db + target_db) if relative else target_db
+            dest_db = max(-60.0, min(12.0, dest_db))
+            h.active_fade = _AudioFade(
+                start_ns=time.monotonic_ns(),
+                duration_ms=max(0, int(duration_ms)),
+                curve=curve,
+                start_db=start_db,
+                target_db=dest_db,
+                stop_when_done=stop_when_done,
+            )
+            return True
+
+    def arm_devamp(self, cue_id: str) -> bool:
+        """Arm a running AudioCue to exit its active loop slice at the next boundary."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h:
+                return False
+            h.devamp_armed = True
+            return True
+
+    def panic_fade(self, duration_ms: int = 1500) -> None:
+        with self._lock:
+            if duration_ms <= 0:
+                self.hard_stop_all()
+                return
+            self._panic_active = True
+            self._panic_start_ns = time.monotonic_ns()
+            self._panic_duration_ms = int(duration_ms)
+
+    def hard_stop_all(self) -> None:
+        with self._lock:
+            self._panic_active = False
+            self._master_scale = 0.0
+            for cid in list(self._handles.keys()):
+                self.stop_cue(cid)
+
+    def query_position_ms(self, cue_id: str) -> float:
+        """Return live GStreamer position in ms (or monotonic fallback)."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h:
+                return 0.0
+            if h.state == "PAUSED":
+                return h.paused_pos_ms
+            if h.state != "PLAYING":
+                return float(h.cue.start_time_ms)
+            if h.pipeline is not None and GST_AVAILABLE:
+                ok, pos_ns = h.pipeline.query_position(Gst.Format.TIME)
+                if ok and pos_ns >= 0:
+                    return pos_ns / 1_000_000.0
+            elapsed_ms = (time.monotonic_ns() - h.started_ns) / 1_000_000.0
+            return elapsed_ms * max(0.1, h.cue.playback_rate)
+
+    def update_live_envelope(self, cue_id: str) -> None:
+        """Re-apply volume immediately when user drags a volume dot in WaveformWidget."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if h and h.state == "PLAYING":
+                pos = self.query_position_ms(cue_id)
+                h.current_db = interpolate_volume_db(h.cue.volume_points, pos)
+                self._apply_handle_gain(h)
+
+    def tick_50hz(self, now_ns: int | None = None) -> list[str]:
+        """50Hz envelope, FadeCue, trim/slice devamp, and Panic fade tick. Returns devamp-exited cue IDs."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        devamp_exited: list[str] = []
+
+        with self._lock:
+            if self._panic_active:
+                elapsed_ms = (now - self._panic_start_ns) / 1_000_000.0
+                if elapsed_ms >= self._panic_duration_ms:
+                    self.hard_stop_all()
+                    return devamp_exited
+                p = elapsed_ms / max(1, self._panic_duration_ms)
+                self._master_scale = max(0.0, 1.0 - smoothstep(p))
+
+            for cid, h in list(self._handles.items()):
+                if h.state != "PLAYING":
+                    continue
+                pos_ms = self.query_position_ms(cid)
+
+                if h.active_fade is not None:
+                    f = h.active_fade
+                    if f.duration_ms <= 0:
+                        p = 1.0
+                    else:
+                        p = min(1.0, ((now - f.start_ns) / 1_000_000.0) / f.duration_ms)
+                    eased = smoothstep(p) if f.curve == FadeCurve.S_CURVE.value else p
+                    h.current_db = f.start_db + (f.target_db - f.start_db) * eased
+                    if p >= 1.0:
+                        h.active_fade = None
+                        if f.stop_when_done:
+                            self.stop_cue(cid)
+                            continue
+                else:
+                    h.current_db = interpolate_volume_db(h.cue.volume_points, pos_ms)
+
+                self._apply_handle_gain(h)
+
+                # Slice / Devamp check
+                if h.devamp_armed and h.cue.slices:
+                    for sl in h.cue.slices:
+                        t_ms = float(sl.get("time_ms", 0))
+                        if pos_ms >= t_ms:
+                            h.devamp_armed = False
+                            devamp_exited.append(cid)
+                            break
+
+                # Out-trim & loop handling
+                end_ms = float(h.cue.end_time_ms or h.cue.duration_ms or 0)
+                if end_ms > 0 and pos_ms >= end_ms:
+                    if h.cue.loop_enabled and not h.devamp_armed and (
+                        h.cue.loop_count < 0 or h.loops_completed < h.cue.loop_count
+                    ):
+                        h.loops_completed += 1
+                        self.start_cue(h.cue, audition=h.audition, start_offset_ms=h.cue.start_time_ms)
+                    else:
+                        self.stop_cue(cid)
+                        if self._on_eos:
+                            self._on_eos(cid)
+
+        return devamp_exited
+
+    def _apply_all_gains(self) -> None:
+        for h in self._handles.values():
+            self._apply_handle_gain(h)
+
+    def _apply_handle_gain(self, h: _AudioPipelineHandle) -> None:
+        if h.vol_elem is None:
+            return
+        mute_scale = 0.0 if (self._stage_muted and not h.audition) else 1.0
+        gain = db_to_linear(h.current_db) * self._master_scale * mute_scale
+        h.vol_elem.set_property("volume", max(0.0, min(4.0, gain)))
+
+    def _apply_eq_bands(self, pipeline: Any, cue: AudioCue) -> None:
+        eq = pipeline.get_by_name("cue_eq")
+        if eq is None:
+            return
+        for idx, band in enumerate((cue.fx or {}).get("eq_bands") or []):
+            child = eq.get_child_by_index(idx)
+            if child is None:
+                continue
+            child.set_property("freq", float(band.get("freq_hz", 1000.0)))
+            child.set_property("bandwidth", float(band.get("bandwidth_hz", 200.0)))
+            gain = float(band.get("gain_db", 0.0)) if band.get("enabled") else 0.0
+            child.set_property("gain", gain)
+
+    def _on_bus_sync(self, _bus, message, cue_id: str):
+        """Bridge GStreamer streaming-thread bus messages safely."""
+        if not GST_AVAILABLE:
+            return 0
+        mtype = message.type
+        if mtype == Gst.MessageType.EOS:
+            if self._on_eos:
+                self._on_eos(cue_id)
+        elif mtype == Gst.MessageType.ERROR:
+            err, _dbg = message.parse_error()
+            if self._on_error:
+                self._on_error(cue_id, str(err))
+        return Gst.BusSyncReply.PASS
+
+    def get_pipeline_string(self, cue_id: str) -> str | None:
+        h = self._handles.get(cue_id)
+        return h.pipeline_str if h else None

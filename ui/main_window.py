@@ -1,4 +1,4 @@
-"""Primary operator shell: Master GO/Panic bar, Cue Table, Active Cues sidebar, and Undo/Autosave."""
+"""Primary operator shell: GO/Panic, Cue Table, Active Cues, Audio/Video/Light Inspectors, OSC/MIDI."""
 
 from __future__ import annotations
 
@@ -36,17 +36,21 @@ from PySide6.QtWidgets import (
 
 from core.artnet import ArtNetEngine
 from core.engine import CueEngine
+from core.osc_midi import OscMidiBridge
 from core.preflight import run_preflight, summarize_issues
 from core.show_model import (
     AudioCue,
     BaseCue,
-    CueState,
+    DevampCue,
     FadeCue,
+    GotoCue,
     GroupCue,
     LightCue,
+    LoadCue,
     MemoCue,
     Show,
     StartCue,
+    StopCue,
     TextCue,
     VideoCue,
     WaitCue,
@@ -55,8 +59,12 @@ from core.show_model import (
     load_show,
     save_show,
 )
+from media.audio_engine import AudioEngine
+from media.video_gl import StageOutputWindow, VideoStageManager
 from ui.cue_table import CueTableModel, CueTableView
 from ui.light_inspector import LightInspectorWidget
+from ui.surface_editor import SurfaceEditorWidget
+from ui.waveform_widget import AudioInspectorWidget
 
 
 class EditCueFieldCommand(QUndoCommand):
@@ -127,6 +135,49 @@ class DeleteCueCommand(QUndoCommand):
         self._model.refresh_all()
 
 
+class ShowSettingsDialog(QDialog):
+    """Show Settings dialog for Art-Net, Audio Buses, GO debounce, and Panic fade."""
+
+    def __init__(self, show: Show, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Show Settings")
+        self._show = show
+        layout = QFormLayout(self)
+
+        self.ip_edit = QLineEdit(show.settings.artnet_interface_ip)
+        self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "2.255.255.255"))
+        self.bus_main_edit = QLineEdit(show.settings.audio_buses.get("Main L/R", "default"))
+        self.bus_mon_edit = QLineEdit(show.settings.audio_buses.get("Stage Monitor", "default"))
+        self.panic_spin = QSpinBox()
+        self.panic_spin.setRange(0, 15000)
+        self.panic_spin.setSuffix(" ms")
+        self.panic_spin.setValue(show.settings.panic_fade_ms)
+        self.debounce_spin = QSpinBox()
+        self.debounce_spin.setRange(0, 2000)
+        self.debounce_spin.setSuffix(" ms")
+        self.debounce_spin.setValue(show.settings.go_debounce_ms)
+
+        layout.addRow("Art-Net Interface IP:", self.ip_edit)
+        layout.addRow("Universe 0 Target IP:", self.target_edit)
+        layout.addRow("Bus 'Main L/R' Sink:", self.bus_main_edit)
+        layout.addRow("Bus 'Stage Monitor' Sink:", self.bus_mon_edit)
+        layout.addRow("Panic Fade Duration:", self.panic_spin)
+        layout.addRow("GO Double-Tap Guard:", self.debounce_spin)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        layout.addRow(btns)
+
+    def apply(self) -> None:
+        self._show.settings.artnet_interface_ip = self.ip_edit.text().strip() or "2.0.0.10"
+        self._show.settings.artnet_targets["0"] = self.target_edit.text().strip() or "2.255.255.255"
+        self._show.settings.audio_buses["Main L/R"] = self.bus_main_edit.text().strip() or "default"
+        self._show.settings.audio_buses["Stage Monitor"] = self.bus_mon_edit.text().strip() or "default"
+        self._show.settings.panic_fade_ms = self.panic_spin.value()
+        self._show.settings.go_debounce_ms = self.debounce_spin.value()
+
+
 class ShowCueMainWindow(QMainWindow):
     """Main ShowCue booth control window."""
 
@@ -138,30 +189,36 @@ class ShowCueMainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("ShowCue — Live Show Control")
-        self.resize(1380, 860)
+        self.resize(1400, 880)
 
         self._show_path: Path | None = Path(show_path) if show_path else None
         self._safe_mode = safe_mode
         self._editor_active = False
 
-        if self._show_path and self._show_path.exists():
-            show = load_show(self._show_path)
-        else:
-            show = create_default_show()
+        show = load_show(self._show_path) if (self._show_path and self._show_path.exists()) else create_default_show()
+        project_root = self._show_path.parent if self._show_path else None
 
         self.artnet = ArtNetEngine(enable_socket=not safe_mode)
         self.artnet.configure_from_show(show)
+        self.audio = AudioEngine(show=show)
+        self.audio.configure(show, project_root=project_root)
+        self.video = VideoStageManager(show=show)
+        self.video.configure(show, project_root=project_root)
+        self.osc_midi = OscMidiBridge()
+
         if start_artnet and not safe_mode:
             self.artnet.start()
+            self.osc_midi.start()
 
-        self.engine = CueEngine(show=show, artnet=self.artnet)
+        self.engine = CueEngine(show=show, artnet=self.artnet, audio=self.audio, video=self.video)
         self.undo_stack = QUndoStack(self)
+        self.stage_window: StageOutputWindow | None = None
 
         self._build_ui()
         self._setup_shortcuts()
         self._bind_show_to_ui()
 
-        # 50Hz / 20ms deterministic engine tick + status repaint
+        # 50Hz / 20ms deterministic engine tick + waveform/preview repaint
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(20)
         self._tick_timer.timeout.connect(self._on_tick)
@@ -208,6 +265,8 @@ class ShowCueMainWindow(QMainWindow):
         self.audition_btn.setCheckable(True)
         self.blackout_btn = QPushButton("Blackout [Ctrl+B]")
         self.blackout_btn.setCheckable(True)
+        self.stage_btn = QPushButton("Stage Output")
+        self.stage_btn.setCheckable(True)
         self.lock_btn = QPushButton("Show Lock [Ctrl+L]")
         self.lock_btn.setCheckable(True)
         self.preflight_btn = QPushButton("Preflight")
@@ -215,14 +274,17 @@ class ShowCueMainWindow(QMainWindow):
         self.add_cue_btn = QPushButton("+ Add Cue")
         add_menu = QMenu(self)
         for label, ctype in (
-            ("Light Cue", "light"),
             ("Audio Cue", "audio"),
             ("Video Cue", "video"),
             ("Text Cue", "text"),
+            ("Light Cue", "light"),
             ("Group Cue", "group"),
             ("Start Cue", "start"),
             ("Fade Cue", "fade"),
             ("Devamp Cue", "devamp"),
+            ("Load Cue", "load"),
+            ("Stop Cue", "stop"),
+            ("Goto Cue", "goto"),
             ("Wait Cue", "wait"),
             ("Memo Cue", "memo"),
         ):
@@ -246,6 +308,7 @@ class ShowCueMainWindow(QMainWindow):
             self.preview_btn,
             self.audition_btn,
             self.blackout_btn,
+            self.stage_btn,
             self.lock_btn,
             self.add_cue_btn,
             self.preflight_btn,
@@ -296,22 +359,14 @@ class ShowCueMainWindow(QMainWindow):
         insp_layout.setContentsMargins(4, 4, 4, 4)
         self.inspector_tabs = QTabWidget()
 
-        # Tab 1: Basics & Triggers
         self.basics_tab = self._build_basics_tab()
-        self.inspector_tabs.addTab(self.basics_tab, "Basics & Triggers")
-
-        # Tab 2: Audio placeholder (Milestone 2)
-        audio_ph = QLabel("Audio Waveform & 5-Band GStreamer DSP Inspector (Milestone 2)")
-        audio_ph.setAlignment(Qt.AlignCenter)
-        self.inspector_tabs.addTab(audio_ph, "Audio & DSP")
-
-        # Tab 3: Video placeholder (Milestone 3)
-        video_ph = QLabel("OpenGL N x M Surface Mapper & TextCue Inspector (Milestone 3)")
-        video_ph.setAlignment(Qt.AlignCenter)
-        self.inspector_tabs.addTab(video_ph, "Video Surfaces")
-
-        # Tab 4: Light Inspector (Milestone 1)
+        self.audio_inspector = AudioInspectorWidget(self.audio, self)
+        self.surface_editor = SurfaceEditorWidget(self.video, self)
         self.light_inspector = LightInspectorWidget(self.artnet, self)
+
+        self.inspector_tabs.addTab(self.basics_tab, "Basics & Triggers")
+        self.inspector_tabs.addTab(self.audio_inspector, "Audio & DSP")
+        self.inspector_tabs.addTab(self.surface_editor, "Video Surfaces")
         self.inspector_tabs.addTab(self.light_inspector, "Lighting & Patch")
 
         insp_layout.addWidget(self.inspector_tabs)
@@ -322,7 +377,7 @@ class ShowCueMainWindow(QMainWindow):
         v_split.setStretchFactor(1, 2)
         outer.addWidget(v_split, 1)
 
-        # Menu bar for Open/Save/Preflight
+        # Menu bar
         file_menu = self.menuBar().addMenu("&File")
         open_act = QAction("Open Show...", self)
         open_act.triggered.connect(self._open_show_dialog)
@@ -330,7 +385,9 @@ class ShowCueMainWindow(QMainWindow):
         save_act.triggered.connect(self.save_current_show)
         save_as_act = QAction("Save Show As...", self)
         save_as_act.triggered.connect(self._save_show_as_dialog)
-        file_menu.addActions([open_act, save_act, save_as_act])
+        settings_act = QAction("Show Settings...", self)
+        settings_act.triggered.connect(self._open_settings_dialog)
+        file_menu.addActions([open_act, save_act, save_as_act, settings_act])
 
         # Wire toolbar actions
         self.go_btn.clicked.connect(self._trigger_go)
@@ -341,10 +398,13 @@ class ShowCueMainWindow(QMainWindow):
         self.preview_btn.clicked.connect(self._preview_selected)
         self.audition_btn.toggled.connect(self.engine.set_audition_mode)
         self.blackout_btn.clicked.connect(self._toggle_blackout)
+        self.stage_btn.toggled.connect(self._toggle_stage_output)
         self.lock_btn.toggled.connect(self._set_show_locked)
         self.preflight_btn.clicked.connect(self._open_preflight_dialog)
         self.sb_pause_btn.clicked.connect(self._pause_sidebar_selected)
         self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
+        self.audio_inspector.cue_modified.connect(lambda: self.cue_model.refresh_all())
+        self.surface_editor.show_modified.connect(lambda: self.cue_model.refresh_all())
 
         self.statusBar().showMessage("ShowCue ready")
 
@@ -365,6 +425,9 @@ class ShowCueMainWindow(QMainWindow):
         self.b_follow = QComboBox()
         self.b_follow.addItems(["none", "auto_continue", "auto_follow"])
         self.b_hotkey = QLineEdit()
+        self.b_osc = QLineEdit()
+        self.b_osc.setPlaceholderText("/cue/1/start")
+        self.b_target = QComboBox()
         self.b_skip = QCheckBox("Skip automatically when disarmed")
 
         layout.addRow("Cue Name:", self.b_name)
@@ -373,7 +436,9 @@ class ShowCueMainWindow(QMainWindow):
         layout.addRow("Duration:", self.b_dur)
         layout.addRow("Post-Wait:", self.b_post_wait)
         layout.addRow("Follow Mode:", self.b_follow)
-        layout.addRow("Hotkey:", self.b_hotkey)
+        layout.addRow("Hotkey / OSC:", self.b_hotkey)
+        layout.addRow("OSC Trigger:", self.b_osc)
+        layout.addRow("Target Cue:", self.b_target)
         layout.addRow("", self.b_skip)
 
         apply_btn = QPushButton("Apply Basics")
@@ -382,7 +447,6 @@ class ShowCueMainWindow(QMainWindow):
         return w
 
     def _setup_shortcuts(self) -> None:
-        # Global Panic (Escape) works even inside text editors
         esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
         esc.setContext(Qt.ApplicationShortcut)
         esc.activated.connect(self._on_escape_pressed)
@@ -395,7 +459,6 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence("G"), self.cue_table, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_blackout)
 
-        # Single-key transport shortcuts scoped to the cue table so text inputs stay safe
         QShortcut(QKeySequence(Qt.Key_Space), self.cue_table, activated=self._trigger_go)
         QShortcut(QKeySequence("L"), self.cue_table, activated=self._load_selected)
         QShortcut(QKeySequence("S"), self.cue_table, activated=self._stop_selected)
@@ -405,10 +468,15 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_Backspace), self.cue_table, activated=self._delete_selected)
 
     def _bind_show_to_ui(self) -> None:
+        root = self._show_path.parent if self._show_path else None
         self.cue_model.refresh_all()
+        self.audio_inspector.bind_show(self.engine.show, project_root=root)
+        self.surface_editor.bind_show(self.engine.show, project_root=root)
         self.light_inspector.bind_show(self.engine.show)
         self.lock_btn.setChecked(self.engine.show.settings.show_locked)
         self._set_show_locked(self.engine.show.settings.show_locked)
+        if self.stage_window is not None:
+            self.stage_window.set_show(self.engine.show)
         if self.engine.show.cues:
             self.cue_table.selectRow(0)
             self._sync_inspector_to_cue(self.engine.show.cues[0])
@@ -434,11 +502,27 @@ class ShowCueMainWindow(QMainWindow):
         self.b_post_wait.setValue(cue.post_wait_ms)
         self.b_follow.setCurrentText(cue.follow_mode)
         self.b_hotkey.setText(cue.hotkey or "")
+        self.b_osc.setText(cue.osc_trigger or "")
         self.b_skip.setChecked(cue.skip_if_disarmed)
-        if isinstance(cue, LightCue):
-            self.light_inspector.bind_cue(cue)
-        else:
-            self.light_inspector.bind_cue(None)
+
+        self.b_target.clear()
+        self.b_target.addItem("(None)", None)
+        for c in self.engine.show.cues:
+            if c.id != cue.id:
+                self.b_target.addItem(f"{c.number}: {c.name}", c.id)
+        t_idx = self.b_target.findData(cue.target_cue_id)
+        self.b_target.setCurrentIndex(max(0, t_idx))
+
+        self.audio_inspector.bind_cue(cue if isinstance(cue, AudioCue) else None)
+        self.surface_editor.bind_cue(cue if isinstance(cue, (VideoCue, TextCue)) else None)
+        self.light_inspector.bind_cue(cue if isinstance(cue, LightCue) else None)
+
+        if isinstance(cue, AudioCue):
+            self.inspector_tabs.setCurrentWidget(self.audio_inspector)
+        elif isinstance(cue, (VideoCue, TextCue)):
+            self.inspector_tabs.setCurrentWidget(self.surface_editor)
+        elif isinstance(cue, LightCue):
+            self.inspector_tabs.setCurrentWidget(self.light_inspector)
 
     def _apply_basics_to_selected(self) -> None:
         cue = self._selected_cue()
@@ -451,6 +535,8 @@ class ShowCueMainWindow(QMainWindow):
         cue.post_wait_ms = self.b_post_wait.value()
         cue.follow_mode = self.b_follow.currentText()
         cue.hotkey = self.b_hotkey.text().strip() or None
+        cue.osc_trigger = self.b_osc.text().strip() or None
+        cue.target_cue_id = self.b_target.currentData()
         cue.skip_if_disarmed = self.b_skip.isChecked()
         self.cue_model.refresh_cue(cue.id)
         self.cue_table.setFocus(Qt.OtherFocusReason)
@@ -520,6 +606,15 @@ class ShowCueMainWindow(QMainWindow):
         active = self.engine.toggle_blackout()
         self.blackout_btn.setChecked(active)
 
+    def _toggle_stage_output(self, enabled: bool) -> None:
+        if enabled:
+            if self.stage_window is None:
+                disp = self.engine.show.surfaces[0].display_index if self.engine.show.surfaces else 1
+                self.stage_window = StageOutputWindow(self.engine.show, self.video, display_index=disp)
+            self.stage_window.show()
+        elif self.stage_window is not None:
+            self.stage_window.hide()
+
     def _set_show_locked(self, locked: bool) -> None:
         self.engine.show.settings.show_locked = bool(locked)
         self.cue_model.set_locked(locked)
@@ -538,6 +633,10 @@ class ShowCueMainWindow(QMainWindow):
             "group": lambda: GroupCue(number=num, name=f"Group {num}"),
             "start": lambda: StartCue(number=num, name=f"Start Cue {num}"),
             "fade": lambda: FadeCue(number=num, name=f"Fade Cue {num}"),
+            "devamp": lambda: DevampCue(number=num, name=f"Devamp Cue {num}"),
+            "load": lambda: LoadCue(number=num, name=f"Load Cue {num}"),
+            "stop": lambda: StopCue(number=num, name=f"Stop Cue {num}"),
+            "goto": lambda: GotoCue(number=num, name=f"Goto Cue {num}"),
             "wait": lambda: WaitCue(number=num, name=f"Wait {num}"),
             "memo": lambda: MemoCue(number=num, name=f"Memo {num}"),
         }
@@ -565,6 +664,14 @@ class ShowCueMainWindow(QMainWindow):
                 if row >= 0:
                     self.cue_table.selectRow(row)
 
+    def _open_settings_dialog(self) -> None:
+        dlg = ShowSettingsDialog(self.engine.show, self)
+        if dlg.exec() == QDialog.Accepted:
+            dlg.apply()
+            self.artnet.configure_from_show(self.engine.show)
+            root = self._show_path.parent if self._show_path else None
+            self.audio_inspector.bind_show(self.engine.show, project_root=root)
+
     def _open_preflight_dialog(self) -> None:
         root = self._show_path.parent if self._show_path else None
         screens = len(QApplication.screens())
@@ -589,9 +696,18 @@ class ShowCueMainWindow(QMainWindow):
             self.engine.stop_cue(item.data(Qt.UserRole))
 
     def _on_tick(self) -> None:
+        self.osc_midi.drain_into_engine(self.engine)
         self.engine.tick()
         self.cue_model.refresh_status_column()
         self._refresh_active_sidebar()
+
+        sel = self._selected_cue()
+        if isinstance(sel, AudioCue):
+            self.audio_inspector.waveform.set_playhead_ms(self.audio.query_position_ms(sel.id))
+        self.surface_editor.preview_widget.update()
+        if self.stage_window is not None and self.stage_window.isVisible():
+            self.stage_window.update()
+
         if self.artnet.last_error:
             self.artnet_led.setText("● Art-Net ERR")
             self.artnet_led.setStyleSheet("color: #FF3B30; font-weight: 700;")
@@ -632,7 +748,7 @@ class ShowCueMainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open ShowCue Project", "", "ShowCue (*.cueshow)")
         if path:
             self._show_path = Path(path)
-            self.engine.set_show(load_show(self._show_path))
+            self.engine.set_show(load_show(self._show_path), project_root=self._show_path.parent)
             self._bind_show_to_ui()
 
     def _run_autosave(self) -> None:
@@ -640,5 +756,10 @@ class ShowCueMainWindow(QMainWindow):
             save_show(self.engine.show, autosave_path(self._show_path))
 
     def closeEvent(self, event) -> None:
+        if self.stage_window is not None:
+            self.stage_window.close()
+        self.osc_midi.stop()
+        self.audio.hard_stop_all()
+        self.video.hard_blackout()
         self.artnet.stop()
         super().closeEvent(event)
