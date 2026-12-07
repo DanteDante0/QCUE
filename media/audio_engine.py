@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import math
 from pathlib import Path
+import shutil
+import subprocess
 import threading
 import time
 from typing import Any, Callable
@@ -68,13 +71,104 @@ def interpolate_volume_db(
     return default_db
 
 
+def interpolate_pan(
+    pan_points: list[dict[str, Any]],
+    pos_ms: float,
+    default_pan: float = 0.0,
+) -> float:
+    """Evaluate stereo panorama (-1.0 Left .. 0.0 Center .. +1.0 Right) at pos_ms."""
+    if not pan_points:
+        return max(-1.0, min(1.0, default_pan))
+    pts = sorted(pan_points, key=lambda p: float(p.get("time_ms", 0)))
+    if pos_ms <= float(pts[0].get("time_ms", 0)):
+        return max(-1.0, min(1.0, float(pts[0].get("pan", default_pan))))
+    if pos_ms >= float(pts[-1].get("time_ms", 0)):
+        return max(-1.0, min(1.0, float(pts[-1].get("pan", default_pan))))
+
+    for i in range(len(pts) - 1):
+        t0 = float(pts[i].get("time_ms", 0))
+        t1 = float(pts[i + 1].get("time_ms", 0))
+        if t0 <= pos_ms <= t1:
+            p0 = float(pts[i].get("pan", default_pan))
+            p1 = float(pts[i + 1].get("pan", default_pan))
+            if t1 <= t0:
+                return max(-1.0, min(1.0, p1))
+            frac = (pos_ms - t0) / (t1 - t0)
+            if pts[i + 1].get("curve") == FadeCurve.S_CURVE.value:
+                frac = smoothstep(frac)
+            return max(-1.0, min(1.0, p0 + (p1 - p0) * frac))
+    return max(-1.0, min(1.0, default_pan))
+
+
+def discover_audio_output_devices() -> list[tuple[str, str]]:
+    """Return [(device_id, display_label), ...] for attached audio/USB/mixer sinks."""
+    devices: list[tuple[str, str]] = [("default", "System Default Output")]
+    seen: set[str] = {"default"}
+
+    if GST_AVAILABLE:
+        try:
+            mon = Gst.DeviceMonitor.new()
+            mon.add_filter("Audio/Sink", None)
+            if mon.start():
+                for dev in mon.get_devices():
+                    props = dev.get_properties()
+                    dname = dev.get_display_name() or "Audio Sink"
+                    node_id = None
+                    if props is not None:
+                        node_id = (
+                            props.get_string("node.name")
+                            or props.get_string("device.id")
+                            or props.get_string("object.id")
+                        )
+                    if node_id and node_id not in seen:
+                        seen.add(node_id)
+                        devices.append((node_id, dname))
+                mon.stop()
+        except Exception:
+            pass
+
+    pactl_bin = shutil.which("pactl")
+    if pactl_bin:
+        try:
+            proc = subprocess.run(
+                [pactl_bin, "-f", "json", "list", "sinks"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                for s in json.loads(proc.stdout):
+                    name = str(s.get("name", ""))
+                    desc = str(s.get("description") or name)
+                    if name and name not in seen:
+                        seen.add(name)
+                        devices.append((name, desc))
+        except Exception:
+            pass
+
+    return devices
+
+
+def _sink_fragment(sink_device: str | None, audition: bool) -> str:
+    if audition:
+        return "autoaudiosink"
+    if GST_AVAILABLE and Gst.ElementFactory.find("pipewiresink"):
+        if sink_device and sink_device != "default":
+            escaped_dev = str(sink_device).replace('"', '\\"')
+            return f'pipewiresink target-object="{escaped_dev}"'
+        return "pipewiresink"
+    return "autoaudiosink"
+
+
 def build_gst_pipeline_string(
     cue: AudioCue,
     media_path: str | Path,
     sink_device: str | None = None,
     audition: bool = False,
+    bus_devices: dict[str, str] | None = None,
 ) -> str:
-    """Build a GStreamer launch string omitting disabled DSP elements (Dynamic Bypass)."""
+    """Build a GStreamer launch string with dynamic DSP bypass, audiopanorama, and tee mix sends."""
     escaped = str(media_path).replace('"', '\\"')
     parts = [
         f'filesrc location="{escaped}"',
@@ -134,20 +228,28 @@ def build_gst_pipeline_string(
         wet = max(0.0, min(1.0, float(reverb.get("wet_dry", 0.3))))
         parts.append(f"freeverb name=cue_reverb room-size={room:.3f} damping={damp:.3f} level={wet:.3f}")
 
+    init_pan = interpolate_pan(cue.pan_points, float(cue.start_time_ms))
+    parts.append(f"audiopanorama name=cue_pan method=psychoacoustic panorama={init_pan:.4f}")
     parts.append("volume name=cue_vol volume=1.0")
-    parts.append("audioconvert")
 
-    if audition:
-        parts.append("autoaudiosink")
-    elif GST_AVAILABLE and Gst.ElementFactory.find("pipewiresink"):
-        if sink_device and sink_device != "default":
-            parts.append(f'pipewiresink target-object="{sink_device}"')
-        else:
-            parts.append("pipewiresink")
-    else:
-        parts.append("autoaudiosink")
+    enabled_sends = [s for s in (cue.mix_sends or []) if s.get("enabled")]
+    main_sink = _sink_fragment(sink_device, audition)
 
-    return " ! ".join(parts)
+    if not enabled_sends or audition:
+        parts.append("audioconvert")
+        parts.append(main_sink)
+        return " ! ".join(parts)
+
+    # Multi-bus tee routing for active mix sends
+    base_chain = " ! ".join(parts) + " ! tee name=cue_tee"
+    branches = [f"cue_tee. ! queue ! audioconvert ! {main_sink}"]
+    bus_map = bus_devices or {}
+    for idx, send in enumerate(enabled_sends):
+        bname = str(send.get("bus", "Stage Monitor"))
+        gain = db_to_linear(float(send.get("gain_db", 0.0)))
+        s_sink = _sink_fragment(bus_map.get(bname), False)
+        branches.append(f"cue_tee. ! queue ! volume name=cue_send_{idx} volume={gain:.4f} ! audioconvert ! {s_sink}")
+    return base_chain + " " + " ".join(branches)
 
 
 @dataclass
@@ -166,12 +268,14 @@ class _AudioPipelineHandle:
     pipeline_str: str
     pipeline: Any = None
     vol_elem: Any = None
+    pan_elem: Any = None
     state: str = "LOADED"  # LOADED | PLAYING | PAUSED | STOPPED
     audition: bool = False
     started_ns: int = 0
     paused_pos_ms: float = 0.0
     pending_seek_ms: float | None = None
     current_db: float = 0.0
+    current_pan: float = 0.0
     devamp_armed: bool = False
     active_fade: _AudioFade | None = None
     loops_completed: int = 0
@@ -217,11 +321,12 @@ class AudioEngine:
         if resolved is None:
             return False
 
-        sink_dev = None
-        if self._show is not None:
-            sink_dev = self._show.settings.audio_buses.get(cue.output_bus)
+        bus_map = self._show.settings.audio_buses if self._show is not None else {}
+        sink_dev = bus_map.get(cue.output_bus)
 
-        p_str = build_gst_pipeline_string(cue, resolved, sink_device=sink_dev, audition=audition)
+        p_str = build_gst_pipeline_string(
+            cue, resolved, sink_device=sink_dev, audition=audition, bus_devices=bus_map
+        )
         handle = _AudioPipelineHandle(cue=cue, pipeline_str=p_str, audition=audition)
 
         if GST_AVAILABLE and resolved.exists():
@@ -233,6 +338,7 @@ class AudioEngine:
                 pipeline.set_state(Gst.State.PAUSED)
                 handle.pipeline = pipeline
                 handle.vol_elem = pipeline.get_by_name("cue_vol")
+                handle.pan_elem = pipeline.get_by_name("cue_pan")
             except Exception as exc:
                 if self._on_error:
                     self._on_error(cue.id, str(exc))
@@ -275,9 +381,11 @@ class AudioEngine:
             handle.devamp_armed = False
             handle.active_fade = None
             handle.current_db = interpolate_volume_db(cue.volume_points, start_ms)
+            handle.current_pan = interpolate_pan(cue.pan_points, start_ms)
 
             if handle.pipeline is not None and GST_AVAILABLE:
                 self._apply_handle_gain(handle)
+                self._apply_handle_pan(handle)
                 handle.pipeline.set_state(Gst.State.PLAYING)
                 if start_ms > 0:
                     # Wait briefly for preroll before seeking so decodebin pads are linked
@@ -431,13 +539,27 @@ class AudioEngine:
             return elapsed_ms * max(0.1, h.cue.playback_rate)
 
     def update_live_envelope(self, cue_id: str) -> None:
-        """Re-apply volume immediately when user drags a volume dot in WaveformWidget."""
+        """Re-apply volume and panning immediately when user drags dots in WaveformWidget."""
         with self._lock:
             h = self._handles.get(cue_id)
             if h and h.state == "PLAYING":
                 pos = self.query_position_ms(cue_id)
                 h.current_db = interpolate_volume_db(h.cue.volume_points, pos)
+                h.current_pan = interpolate_pan(h.cue.pan_points, pos)
                 self._apply_handle_gain(h)
+                self._apply_handle_pan(h)
+
+    def update_live_sends(self, cue_id: str) -> None:
+        """Update mix send levels in real time on a running GStreamer tee pipeline."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h or h.pipeline is None or not GST_AVAILABLE:
+                return
+            enabled_sends = [s for s in (h.cue.mix_sends or []) if s.get("enabled")]
+            for idx, send in enumerate(enabled_sends):
+                el = h.pipeline.get_by_name(f"cue_send_{idx}")
+                if el is not None:
+                    el.set_property("volume", max(0.0, min(4.0, db_to_linear(float(send.get("gain_db", 0.0))))))
 
     def update_live_dsp(self, cue_id: str) -> None:
         """Update running GStreamer EQ, filters, pitch/rate, compressor, delay, and reverb live."""
@@ -528,6 +650,8 @@ class AudioEngine:
                     h.current_db = interpolate_volume_db(h.cue.volume_points, pos_ms)
 
                 self._apply_handle_gain(h)
+                h.current_pan = interpolate_pan(h.cue.pan_points, pos_ms)
+                self._apply_handle_pan(h)
 
                 # Slice / Devamp check
                 if h.devamp_armed and h.cue.slices:
@@ -568,6 +692,11 @@ class AudioEngine:
         mute_scale = 0.0 if (self._stage_muted and not h.audition) else 1.0
         gain = db_to_linear(h.current_db) * self._master_scale * mute_scale
         h.vol_elem.set_property("volume", max(0.0, min(4.0, gain)))
+
+    def _apply_handle_pan(self, h: _AudioPipelineHandle) -> None:
+        if h.pan_elem is None:
+            return
+        h.pan_elem.set_property("panorama", max(-1.0, min(1.0, float(h.current_pan))))
 
     def _apply_eq_bands(self, pipeline: Any, cue: AudioCue) -> None:
         eq = pipeline.get_by_name("cue_eq")

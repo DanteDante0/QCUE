@@ -2,6 +2,11 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.6.0] - 2026-12-06
+### Added
+- **Yellow Panning Dots & Stereo Pan Curve (`ui/waveform_widget.py`, `media/audio_engine.py`, `core/show_model.py`):** Added `pan_points` (`-1.0` Left to `+1.0` Right) rendered as a yellow (`#FFD166`) waveform overlay curve and draggable keyframes gated by an `Edit Pan Dots` toggle (mutually exclusive with `Edit Volume Dots` so default click/drag still scrubs cleanly) and automated live at 50 Hz via GStreamer `audiopanorama`.
+- **Mix Sends & Output Device Patching (`ui/waveform_widget.py`, `media/audio_engine.py`, `core/show_model.py`):** Added a scrollable `Sends & Routing` tab inside the Audio DSP Inspector featuring per-cue **Mix Sends** (enable toggles and `-60..+12 dB` sliders routed post-FX via GStreamer `tee` + `volume` + `pipewiresink target-object=...`) and an **Output Device Patching** panel using `Gst.DeviceMonitor` (`Audio/Sink`) + `pactl` sink discovery with `Scan Devices`, `+ Bus`, and `- Bus` controls for USB headphones, external interfaces, and USB mixers.
+
 ## [1.5.3] - 2026-12-06
 ### Fixed & Improved
 - **Video EOS Crash & Audio Pad Error (`media/video_gl.py`):** Replaced `new-sample` + `set_state(NULL)` lock inversion with lock-free `try-pull-sample` polling (`emit-signals=false`), explicit Python `decodebin` `pad-added` filtering (linking `video/` pads only and ignoring `audio/` pads), and `Gst.Bus` EOS/ERROR cleanup outside the mutex so short videos finish cleanly without crashing.

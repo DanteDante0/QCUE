@@ -9,11 +9,13 @@ import unittest
 import wave
 from pathlib import Path
 
-from core.show_model import AudioCue, FadeCurve
+from core.show_model import AudioCue, FadeCurve, Show
 from media.audio_engine import (
     AudioEngine,
     build_gst_pipeline_string,
     db_to_linear,
+    discover_audio_output_devices,
+    interpolate_pan,
     interpolate_volume_db,
 )
 from media.waveform import extract_peaks, peaks_cache_path
@@ -209,11 +211,99 @@ class AudioAndWaveformTests(unittest.TestCase):
         insp.loop_inf_chk.setChecked(True)
         self.assertEqual(cue.loop_count, -1)
 
-        # Verify dedicated audio effect tabs (HPF/LPF integrated directly inside EQ tab)
+        # Verify dedicated audio effect tabs (HPF/LPF integrated directly inside EQ tab + Sends & Routing)
         tab_names = [insp.dsp_tabs.tabText(i) for i in range(insp.dsp_tabs.count())]
-        self.assertEqual(tab_names, ["EQ", "Pitch", "Comp", "Delay", "Reverb"])
+        self.assertEqual(tab_names, ["EQ", "Pitch", "Comp", "Delay", "Reverb", "Sends & Routing"])
         self.assertTrue(insp.dsp_tabs.widget(0).isAncestorOf(insp.hpf_chk))
         self.assertTrue(insp.dsp_tabs.widget(0).isAncestorOf(insp.lpf_chk))
+
+    def test_pan_interpolation_pipeline_and_yellow_pan_dots(self) -> None:
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        from ui.waveform_widget import AudioInspectorWidget
+
+        _app = QApplication.instance() or QApplication([])
+        cue = AudioCue(
+            name="PanCue",
+            file_path="/tmp/test.wav",
+            duration_ms=4000,
+            end_time_ms=4000,
+            pan_points=[{"time_ms": 0, "pan": -1.0}, {"time_ms": 4000, "pan": 1.0}],
+        )
+        self.assertAlmostEqual(interpolate_pan(cue.pan_points, 0.0), -1.0)
+        self.assertAlmostEqual(interpolate_pan(cue.pan_points, 2000.0), 0.0)
+        self.assertAlmostEqual(interpolate_pan(cue.pan_points, 4000.0), 1.0)
+
+        pstr = build_gst_pipeline_string(cue, "/tmp/test.wav")
+        self.assertIn("audiopanorama name=cue_pan", pstr)
+
+        insp = AudioInspectorWidget(AudioEngine())
+        insp.resize(900, 320)
+        insp.bind_cue(cue)
+
+        insp.edit_vol_chk.setChecked(True)
+        insp.edit_pan_chk.setChecked(True)
+        self.assertFalse(insp.edit_vol_chk.isChecked())
+        self.assertTrue(insp.waveform._edit_pan_mode)
+
+        pan_before = len(cue.pan_points)
+        top_pt = QPointF(insp.waveform.width() * 0.25, 16.0)
+        ev = QMouseEvent(QMouseEvent.MouseButtonPress, top_pt, top_pt, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        insp.waveform.mousePressEvent(ev)
+        self.assertEqual(len(cue.pan_points), pan_before + 1)
+        self.assertGreater(cue.pan_points[1]["pan"], 0.8)
+
+    def test_mix_sends_tee_pipeline_and_output_device_routing_panel(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from ui.waveform_widget import AudioInspectorWidget
+
+        _app = QApplication.instance() or QApplication([])
+        devs = discover_audio_output_devices()
+        self.assertGreaterEqual(len(devs), 1)
+        self.assertEqual(devs[0][0], "default")
+
+        show = Show()
+        show.settings.audio_buses["Aux 1 (USB/HP)"] = "alsa_output.usb-headset"
+        cue = AudioCue(
+            name="RoutedCue",
+            file_path="/tmp/test.wav",
+            output_bus="Main L/R",
+            mix_sends=[{"bus": "Aux 1 (USB/HP)", "enabled": True, "gain_db": -6.0}],
+        )
+        show.cues.append(cue)
+
+        pstr = build_gst_pipeline_string(cue, "/tmp/test.wav", bus_devices=show.settings.audio_buses)
+        self.assertIn("tee name=cue_tee", pstr)
+        self.assertIn("volume name=cue_send_0", pstr)
+
+        from unittest.mock import MagicMock, patch
+        import media.audio_engine as ae
+
+        fake_gst = MagicMock()
+        fake_gst.ElementFactory.find.return_value = object()
+        with patch.object(ae, "GST_AVAILABLE", True), patch.object(ae, "Gst", fake_gst, create=True):
+            pw_str = build_gst_pipeline_string(cue, "/tmp/test.wav", bus_devices=show.settings.audio_buses)
+            self.assertIn('pipewiresink target-object="alsa_output.usb-headset"', pw_str)
+
+        insp = AudioInspectorWidget(AudioEngine(show))
+        insp.bind_show(show)
+        insp.bind_cue(cue)
+        self.assertIn("Aux 1 (USB/HP)", insp._send_rows)
+        self.assertIn("Aux 1 (USB/HP)", insp._bus_device_combos)
+
+        chk, slider, lbl = insp._send_rows["Aux 1 (USB/HP)"]
+        self.assertTrue(chk.isChecked())
+        slider.setValue(3)
+        self.assertEqual(lbl.text(), "+3 dB")
+        aux_entries = [s for s in cue.mix_sends if s["bus"] == "Aux 1 (USB/HP)"]
+        self.assertEqual(aux_entries[0]["gain_db"], 3.0)
+
+        combo = insp._bus_device_combos["Stage Monitor"]
+        combo.addItem("USB Mixer 1", "usb-mixer-1")
+        idx = combo.findData("usb-mixer-1")
+        combo.setCurrentIndex(idx)
+        self.assertEqual(show.settings.audio_buses["Stage Monitor"], "usb-mixer-1")
 
     def test_scrub_before_play_preserves_offset_without_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -16,8 +16,11 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -26,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.show_model import AudioCue, Show, make_relative_media_path, resolve_media_path
-from media.audio_engine import AudioEngine, interpolate_volume_db
+from media.audio_engine import AudioEngine, discover_audio_output_devices, interpolate_pan, interpolate_volume_db
 from media.waveform import WaveformData, extract_peaks_async
 
 
@@ -240,9 +243,10 @@ class ParametricEQWidget(QWidget):
 
 
 class WaveformWidget(QWidget):
-    """5-layer QPainter waveform with big Start/End trim handles, track scrub, and gated volume dots."""
+    """5-layer QPainter waveform with big Start/End trim handles, scrub, volume dots, and pan dots."""
 
     volume_points_changed = Signal()
+    pan_points_changed = Signal()
     trim_changed = Signal(int, int)
     scrub_requested = Signal(float)  # position_ms
 
@@ -258,12 +262,18 @@ class WaveformWidget(QWidget):
         self._waveform: WaveformData | None = None
         self._playhead_ms: float = 0.0
         self._edit_volume_mode: bool = False
+        self._edit_pan_mode: bool = False
         self._drag_dot_idx: int | None = None
+        self._drag_pan_idx: int | None = None
         self._drag_trim: str | None = None  # "start" | "end"
         self._scrubbing: bool = False
 
     def set_edit_volume_mode(self, enabled: bool) -> None:
         self._edit_volume_mode = bool(enabled)
+        self.update()
+
+    def set_edit_pan_mode(self, enabled: bool) -> None:
+        self._edit_pan_mode = bool(enabled)
         self.update()
 
     def set_cue(self, cue: AudioCue | None, waveform: WaveformData | None) -> None:
@@ -305,6 +315,17 @@ class WaveformWidget(QWidget):
         h = max(10.0, self.height() - 32.0)
         norm = max(0.0, min(1.0, (y - 16.0) / h))
         return round(12.0 - norm * 72.0, 1)
+
+    def _pan_to_y(self, pan: float) -> float:
+        """Map -1.0 (Left) to bottom, 0.0 (Center) to mid, +1.0 (Right) to top."""
+        clamped = max(-1.0, min(1.0, float(pan)))
+        norm = (1.0 - clamped) / 2.0
+        return 16.0 + norm * max(10.0, self.height() - 32.0)
+
+    def _y_to_pan(self, y: float) -> float:
+        h = max(10.0, self.height() - 32.0)
+        norm = max(0.0, min(1.0, (y - 16.0) / h))
+        return round(max(-1.0, min(1.0, 1.0 - norm * 2.0)), 2)
 
     def trim_handle_rects(self) -> tuple[QRectF, QRectF]:
         """Return (start_top_rect, end_top_rect) for big grab handles."""
@@ -410,6 +431,31 @@ class WaveformWidget(QWidget):
                     painter.setPen(QPen(QColor("#000000"), 1.5))
                     painter.drawEllipse(QPointF(dx, dy), 5.5, 5.5)
 
+        # Layer 5b: Anti-aliased yellow panning curve + dots (-1.0 Left .. +1.0 Right)
+        pan_pts = sorted(self._cue.pan_points, key=lambda p: float(p.get("time_ms", 0)))
+        if pan_pts:
+            pan_path = QPainterPath()
+            steps = max(40, w // 4)
+            for i in range(steps + 1):
+                ms = (i / steps) * dur
+                x = self._ms_to_x(ms)
+                y = self._pan_to_y(interpolate_pan(pan_pts, ms))
+                if i == 0:
+                    pan_path.moveTo(x, y)
+                else:
+                    pan_path.lineTo(x, y)
+            pan_color = QColor("#FFD166") if self._edit_pan_mode else QColor(255, 209, 102, 130)
+            painter.setPen(QPen(pan_color, 2, Qt.SolidLine if self._edit_pan_mode else Qt.DashDotLine))
+            painter.drawPath(pan_path)
+
+            if self._edit_pan_mode:
+                for p in pan_pts:
+                    dx = self._ms_to_x(float(p.get("time_ms", 0)))
+                    dy = self._pan_to_y(float(p.get("pan", 0.0)))
+                    painter.setBrush(QColor("#FFD166"))
+                    painter.setPen(QPen(QColor("#000000"), 1.5))
+                    painter.drawEllipse(QPointF(dx, dy), 5.5, 5.5)
+
         play_x = int(self._ms_to_x(self._playhead_ms))
         painter.setPen(QPen(QColor("#E6ECE8"), 2))
         painter.drawLine(play_x, 0, play_x, h)
@@ -470,6 +516,32 @@ class WaveformWidget(QWidget):
                 self.update()
             return
 
+        if self._edit_pan_mode:
+            for idx, pt in enumerate(self._cue.pan_points):
+                px = self._ms_to_x(float(pt.get("time_ms", 0)))
+                py = self._pan_to_y(float(pt.get("pan", 0.0)))
+                if abs(pos.x() - px) <= 9 and abs(pos.y() - py) <= 9:
+                    if event.button() == Qt.RightButton and len(self._cue.pan_points) > 1:
+                        self._cue.pan_points.pop(idx)
+                        self.pan_points_changed.emit()
+                        self.update()
+                        return
+                    self._drag_pan_idx = idx
+                    return
+
+            if event.button() == Qt.LeftButton:
+                self._cue.pan_points.append(
+                    {
+                        "time_ms": self._x_to_ms(pos.x()),
+                        "pan": self._y_to_pan(pos.y()),
+                        "curve": "linear",
+                    }
+                )
+                self._cue.pan_points.sort(key=lambda p: p["time_ms"])
+                self.pan_points_changed.emit()
+                self.update()
+            return
+
         # Default mode: Scrub / seek playhead cleanly
         if event.button() == Qt.LeftButton:
             self._scrubbing = True
@@ -482,7 +554,12 @@ class WaveformWidget(QWidget):
         if self._cue is None:
             return
         pos = event.position()
-        if self._drag_trim is None and self._drag_dot_idx is None and not self._scrubbing:
+        if (
+            self._drag_trim is None
+            and self._drag_dot_idx is None
+            and self._drag_pan_idx is None
+            and not self._scrubbing
+        ):
             self.setCursor(Qt.SizeHorCursor if self._hit_trim_handle(pos) else Qt.ArrowCursor)
 
         ms = self._x_to_ms(pos.x())
@@ -501,6 +578,11 @@ class WaveformWidget(QWidget):
             self._cue.volume_points[self._drag_dot_idx]["db_value"] = self._y_to_db(pos.y())
             self.volume_points_changed.emit()
             self.update()
+        elif self._drag_pan_idx is not None and 0 <= self._drag_pan_idx < len(self._cue.pan_points):
+            self._cue.pan_points[self._drag_pan_idx]["time_ms"] = ms
+            self._cue.pan_points[self._drag_pan_idx]["pan"] = self._y_to_pan(pos.y())
+            self.pan_points_changed.emit()
+            self.update()
         elif self._scrubbing:
             self._playhead_ms = float(ms)
             self.scrub_requested.emit(float(ms))
@@ -508,6 +590,7 @@ class WaveformWidget(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         self._drag_dot_idx = None
+        self._drag_pan_idx = None
         self._drag_trim = None
         self._scrubbing = False
 
@@ -524,6 +607,9 @@ class AudioInspectorWidget(QWidget):
         self._project_root: Path | None = None
         self._cue: AudioCue | None = None
         self._updating = False
+        self._available_devices: list[tuple[str, str]] = discover_audio_output_devices()
+        self._send_rows: dict[str, tuple[QCheckBox, QSlider, QLabel]] = {}
+        self._bus_device_combos: dict[str, QComboBox] = {}
 
         root = QHBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -550,14 +636,23 @@ class AudioInspectorWidget(QWidget):
         self.loop_count_spin.setPrefix("x")
 
         self.edit_vol_chk = QCheckBox("Edit Volume Dots")
-        self.edit_vol_chk.setToolTip("Unchecked: click/drag waveform to scrub. Checked: add/drag volume dots.")
+        self.edit_vol_chk.setToolTip("Unchecked: click/drag waveform to scrub. Checked: add/drag green volume dots.")
+        self.edit_pan_chk = QCheckBox("Edit Pan Dots")
+        self.edit_pan_chk.setToolTip("Unchecked: click/drag waveform to scrub. Checked: add/drag yellow panning dots.")
         self.add_slice_btn = QPushButton("+ Slice")
 
         for w in (self.browse_btn, QLabel("Bus:"), self.bus_combo, QLabel("Speed:"), self.rate_spin, self.preserve_pitch_chk):
             top_bar1.addWidget(w)
         top_bar1.addStretch(1)
 
-        for w in (self.loop_chk, self.loop_inf_chk, self.loop_count_spin, self.edit_vol_chk, self.add_slice_btn):
+        for w in (
+            self.loop_chk,
+            self.loop_inf_chk,
+            self.loop_count_spin,
+            self.edit_vol_chk,
+            self.edit_pan_chk,
+            self.add_slice_btn,
+        ):
             top_bar2.addWidget(w)
         top_bar2.addStretch(1)
 
@@ -660,6 +755,43 @@ class AudioInspectorWidget(QWidget):
         rev_form.addRow("Wet / Dry:", self._pair(self.rev_wet_slider, self.rev_wet_lbl))
         self.dsp_tabs.addTab(rev_tab, "Reverb")
 
+        # Tab 7: Mix Sends & Output Device Patching / Routing
+        routing_scroll = QScrollArea()
+        routing_scroll.setWidgetResizable(True)
+        routing_scroll.setMinimumWidth(240)
+        routing_inner = QWidget()
+        routing_main = QVBoxLayout(routing_inner)
+        routing_main.setContentsMargins(6, 6, 6, 6)
+        routing_main.setSpacing(6)
+
+        self.sends_group = QGroupBox("Cue Mix Sends (Post-FX)")
+        self.sends_layout = QVBoxLayout(self.sends_group)
+        self.sends_layout.setContentsMargins(6, 6, 6, 6)
+        self.sends_layout.setSpacing(4)
+        routing_main.addWidget(self.sends_group)
+
+        self.routing_group = QGroupBox("Output Device Patching")
+        routing_box_l = QVBoxLayout(self.routing_group)
+        routing_box_l.setContentsMargins(6, 6, 6, 6)
+        routing_box_l.setSpacing(4)
+        routing_btns = QHBoxLayout()
+        self.scan_devices_btn = QPushButton("Scan Devices")
+        self.add_bus_btn = QPushButton("+ Bus")
+        self.remove_bus_btn = QPushButton("- Bus")
+        routing_btns.addWidget(self.scan_devices_btn)
+        routing_btns.addWidget(self.add_bus_btn)
+        routing_btns.addWidget(self.remove_bus_btn)
+        routing_btns.addStretch(1)
+        routing_box_l.addLayout(routing_btns)
+
+        self.routing_layout = QFormLayout()
+        self.routing_layout.setContentsMargins(2, 2, 2, 2)
+        routing_box_l.addLayout(self.routing_layout)
+        routing_main.addWidget(self.routing_group)
+        routing_main.addStretch(1)
+        routing_scroll.setWidget(routing_inner)
+        self.dsp_tabs.addTab(routing_scroll, "Sends & Routing")
+
         root.addWidget(self.dsp_tabs, 2)
 
         # Wire signals
@@ -670,12 +802,18 @@ class AudioInspectorWidget(QWidget):
         self.loop_chk.toggled.connect(self._apply_settings)
         self.loop_inf_chk.toggled.connect(self._apply_settings)
         self.loop_count_spin.valueChanged.connect(self._apply_settings)
-        self.edit_vol_chk.toggled.connect(self.waveform.set_edit_volume_mode)
+        self.edit_vol_chk.toggled.connect(self._on_edit_vol_toggled)
+        self.edit_pan_chk.toggled.connect(self._on_edit_pan_toggled)
         self.add_slice_btn.clicked.connect(self._add_slice_at_playhead)
 
         self.waveform.volume_points_changed.connect(self._on_volume_edited)
+        self.waveform.pan_points_changed.connect(self._on_pan_edited)
         self.waveform.trim_changed.connect(lambda _s, _e: self.cue_modified.emit())
         self.waveform.scrub_requested.connect(self._on_scrub_requested)
+
+        self.scan_devices_btn.clicked.connect(self._scan_output_devices)
+        self.add_bus_btn.clicked.connect(self._add_audio_bus)
+        self.remove_bus_btn.clicked.connect(self._remove_audio_bus)
 
         self.eq_widget.eq_changed.connect(self._on_eq_changed)
         self.eq_width_slider.valueChanged.connect(self._on_eq_width_slider)
@@ -715,8 +853,140 @@ class AudioInspectorWidget(QWidget):
     def bind_show(self, show: Show, project_root: Path | None = None) -> None:
         self._show = show
         self._project_root = project_root
+        self._refresh_bus_combo()
+        self._rebuild_sends_and_routing_ui()
+
+    def _refresh_bus_combo(self) -> None:
+        if self._show is None:
+            return
+        cur = self._cue.output_bus if self._cue else self.bus_combo.currentText()
+        self.bus_combo.blockSignals(True)
         self.bus_combo.clear()
-        self.bus_combo.addItems(list(show.settings.audio_buses.keys()))
+        self.bus_combo.addItems(list(self._show.settings.audio_buses.keys()))
+        idx = self.bus_combo.findText(cur)
+        if idx >= 0:
+            self.bus_combo.setCurrentIndex(idx)
+        self.bus_combo.blockSignals(False)
+
+    def _clear_layout(self, layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+            elif item.layout() is not None:
+                self._clear_layout(item.layout())
+
+    def _scan_output_devices(self) -> None:
+        self._available_devices = discover_audio_output_devices()
+        self._rebuild_sends_and_routing_ui()
+
+    def _add_audio_bus(self) -> None:
+        if self._show is None:
+            return
+        name, ok = QInputDialog.getText(self, "Add Audio Output Bus", "Bus / Aux / Mixer Name:")
+        bus_name = name.strip()
+        if not ok or not bus_name:
+            return
+        if bus_name in self._show.settings.audio_buses:
+            QMessageBox.warning(self, "Duplicate Bus", f"Bus '{bus_name}' already exists.")
+            return
+        self._show.settings.audio_buses[bus_name] = "default"
+        self._refresh_bus_combo()
+        self._rebuild_sends_and_routing_ui()
+        self.cue_modified.emit()
+
+    def _remove_audio_bus(self) -> None:
+        if self._show is None or len(self._show.settings.audio_buses) <= 1:
+            return
+        removable = [b for b in self._show.settings.audio_buses.keys() if b != "Main L/R"]
+        if not removable:
+            return
+        bus_name, ok = QInputDialog.getItem(self, "Remove Audio Bus", "Select bus to remove:", removable, 0, False)
+        if not ok or bus_name not in self._show.settings.audio_buses:
+            return
+        del self._show.settings.audio_buses[bus_name]
+        if self._cue:
+            self._cue.mix_sends = [s for s in self._cue.mix_sends if s.get("bus") != bus_name]
+            if self._cue.output_bus == bus_name:
+                self._cue.output_bus = "Main L/R"
+        self._refresh_bus_combo()
+        self._rebuild_sends_and_routing_ui()
+        self.cue_modified.emit()
+
+    def _rebuild_sends_and_routing_ui(self) -> None:
+        self._clear_layout(self.sends_layout)
+        self._clear_layout(self.routing_layout)
+        self._send_rows.clear()
+        self._bus_device_combos.clear()
+        if self._show is None:
+            return
+
+        # 1. Per-cue Mix Sends sliders (excludes nothing or excludes main bus? Show secondary buses cleanly)
+        sends_by_bus = {str(s.get("bus", "")): s for s in (self._cue.mix_sends if self._cue else [])}
+        primary_bus = self._cue.output_bus if self._cue else "Main L/R"
+        send_buses = [b for b in self._show.settings.audio_buses.keys() if b != primary_bus]
+        if not send_buses:
+            self.sends_layout.addWidget(QLabel("Add an extra Bus below to enable mix sends."))
+        else:
+            for bname in send_buses:
+                entry = sends_by_bus.get(bname, {"bus": bname, "enabled": False, "gain_db": -6.0})
+                row = QHBoxLayout()
+                chk = QCheckBox(bname)
+                chk.setChecked(bool(entry.get("enabled", False)))
+                chk.setEnabled(self._cue is not None)
+                slider = self._make_slider(-60, 12, int(round(float(entry.get("gain_db", -6.0)))))
+                slider.setEnabled(self._cue is not None)
+                lbl = QLabel(f"{slider.value():+d} dB")
+                lbl.setMinimumWidth(46)
+                row.addWidget(chk)
+                row.addWidget(slider, 1)
+                row.addWidget(lbl)
+                self.sends_layout.addLayout(row)
+                self._send_rows[bname] = (chk, slider, lbl)
+                chk.toggled.connect(self._on_send_changed)
+                slider.valueChanged.connect(self._on_send_changed)
+
+        # 2. Output Device Patching (maps each Bus -> discovered PipeWire/USB/Mixer hardware sink)
+        dev_ids = {d[0] for d in self._available_devices}
+        for bname, assigned_dev in self._show.settings.audio_buses.items():
+            combo = QComboBox()
+            combo.setMinimumWidth(140)
+            for dev_id, label in self._available_devices:
+                combo.addItem(label, dev_id)
+            if assigned_dev and assigned_dev not in dev_ids:
+                combo.addItem(f"{assigned_dev} (Saved)", assigned_dev)
+            idx = combo.findData(assigned_dev or "default")
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+            combo.currentIndexChanged.connect(
+                lambda _i, bn=bname, cb=combo: self._on_bus_device_changed(bn, str(cb.currentData() or "default"))
+            )
+            self._bus_device_combos[bname] = combo
+            self.routing_layout.addRow(f"{bname}:", combo)
+
+    def _on_send_changed(self) -> None:
+        if self._updating or self._cue is None:
+            return
+        new_sends: list[dict[str, Any]] = []
+        for bname, (chk, slider, lbl) in self._send_rows.items():
+            db_val = slider.value()
+            lbl.setText(f"{db_val:+d} dB")
+            new_sends.append(
+                {
+                    "bus": bname,
+                    "enabled": chk.isChecked(),
+                    "gain_db": float(db_val),
+                }
+            )
+        self._cue.mix_sends = new_sends
+        self._audio.update_live_sends(self._cue.id)
+        self.cue_modified.emit()
+
+    def _on_bus_device_changed(self, bus_name: str, device_id: str) -> None:
+        if self._updating or self._show is None:
+            return
+        self._show.settings.audio_buses[bus_name] = device_id or "default"
+        self.cue_modified.emit()
 
     def bind_cue(self, cue: AudioCue | None) -> None:
         self._cue = cue
@@ -787,6 +1057,7 @@ class AudioInspectorWidget(QWidget):
             self.rev_wet_lbl.setText(f"{r_wet}%")
 
             self.waveform.set_cue(cue, None)
+            self._rebuild_sends_and_routing_ui()
             resolved = resolve_media_path(cue.file_path, self._project_root)
             if resolved and resolved.exists():
                 extract_peaks_async(
@@ -831,7 +1102,22 @@ class AudioInspectorWidget(QWidget):
         if self._cue:
             self._audio.seek_ms(self._cue.id, pos_ms)
 
+    def _on_edit_vol_toggled(self, checked: bool) -> None:
+        if checked and self.edit_pan_chk.isChecked():
+            self.edit_pan_chk.setChecked(False)
+        self.waveform.set_edit_volume_mode(checked)
+
+    def _on_edit_pan_toggled(self, checked: bool) -> None:
+        if checked and self.edit_vol_chk.isChecked():
+            self.edit_vol_chk.setChecked(False)
+        self.waveform.set_edit_pan_mode(checked)
+
     def _on_volume_edited(self) -> None:
+        if self._cue:
+            self._audio.update_live_envelope(self._cue.id)
+            self.cue_modified.emit()
+
+    def _on_pan_edited(self) -> None:
         if self._cue:
             self._audio.update_live_envelope(self._cue.id)
             self.cue_modified.emit()
@@ -874,7 +1160,10 @@ class AudioInspectorWidget(QWidget):
     def _apply_settings(self) -> None:
         if self._updating or self._cue is None:
             return
+        prev_bus = self._cue.output_bus
         self._cue.output_bus = self.bus_combo.currentText() or "Main L/R"
+        if self._cue.output_bus != prev_bus:
+            self._rebuild_sends_and_routing_ui()
         self._cue.playback_rate = self.rate_spin.value()
         self._cue.preserve_pitch = self.preserve_pitch_chk.isChecked()
         self._cue.loop_enabled = self.loop_chk.isChecked()

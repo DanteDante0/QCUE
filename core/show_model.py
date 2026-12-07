@@ -133,15 +133,19 @@ class MediaCue(BaseCue):
     volume_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "db_value": 0.0, "curve": "linear"}]
     )
+    pan_points: list[dict[str, Any]] = field(
+        default_factory=lambda: [{"time_ms": 0, "pan": 0.0, "curve": "linear"}]
+    )
 
 
 @dataclass
 class AudioCue(MediaCue):
-    """Multi-channel audio cue with PipeWire bus routing and real-time DSP."""
+    """Multi-channel audio cue with PipeWire bus routing, mix sends, and real-time DSP."""
 
     type: str = "audio"
     color: str = "#1E5631"
     output_bus: str = "Main L/R"
+    mix_sends: list[dict[str, Any]] = field(default_factory=list)
     channel_map: list[list[float]] = field(default_factory=lambda: [[1.0, 0.0], [0.0, 1.0]])
     fx: dict[str, Any] = field(default_factory=default_audio_fx)
 
@@ -393,7 +397,12 @@ class ShowSettings:
     autosave_interval_s: int = 60
     artnet_targets: dict[str, str] = field(default_factory=lambda: {"0": "2.255.255.255"})
     audio_buses: dict[str, str] = field(
-        default_factory=lambda: {"Main L/R": "default", "Stage Monitor": "default"}
+        default_factory=lambda: {
+            "Main L/R": "default",
+            "Stage Monitor": "default",
+            "Aux 1 (USB/HP)": "default",
+            "Aux 2 (Mixer)": "default",
+        }
     )
 
 
