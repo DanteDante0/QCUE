@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -45,6 +46,7 @@ from core.show_model import (
     FadeCue,
     GotoCue,
     GroupCue,
+    ImageCue,
     LightCue,
     LoadCue,
     MemoCue,
@@ -57,10 +59,14 @@ from core.show_model import (
     autosave_path,
     create_default_show,
     load_show,
+    make_relative_media_path,
+    resolve_media_path,
     save_show,
 )
 from media.audio_engine import AudioEngine
+from media.transcoder import classify_media_extension, probe_media, transcode_to_h264_async
 from media.video_gl import StageOutputWindow, VideoStageManager
+from media.waveform import extract_peaks_async
 from ui.cue_table import CueTableModel, CueTableView
 from ui.light_inspector import LightInspectorWidget
 from ui.surface_editor import SurfaceEditorWidget
@@ -135,6 +141,33 @@ class DeleteCueCommand(QUndoCommand):
         self._model.refresh_all()
 
 
+class ReorderCueCommand(QUndoCommand):
+    """QUndoCommand for drag-reordering cues in the Cue Table."""
+
+    def __init__(self, model: CueTableModel, engine: CueEngine, from_row: int, to_row: int) -> None:
+        super().__init__("Reorder cue")
+        self._model = model
+        self._engine = engine
+        self._from = from_row
+        self._to = to_row
+
+    def redo(self) -> None:
+        cues = self._engine.show.cues
+        if 0 <= self._from < len(cues):
+            cue = cues.pop(self._from)
+            dest = min(self._to, len(cues))
+            cues.insert(dest, cue)
+            self._model.refresh_all()
+
+    def undo(self) -> None:
+        cues = self._engine.show.cues
+        src = min(self._to, len(cues) - 1)
+        if 0 <= src < len(cues):
+            cue = cues.pop(src)
+            cues.insert(min(self._from, len(cues)), cue)
+            self._model.refresh_all()
+
+
 class ShowSettingsDialog(QDialog):
     """Show Settings dialog for Art-Net, Audio Buses, GO debounce, and Panic fade."""
 
@@ -180,6 +213,8 @@ class ShowSettingsDialog(QDialog):
 
 class ShowCueMainWindow(QMainWindow):
     """Main ShowCue booth control window."""
+
+    _transcode_finished = Signal(bool, str, str, object)  # ok, out_path, msg, target_cue
 
     def __init__(
         self,
@@ -238,6 +273,8 @@ class ShowCueMainWindow(QMainWindow):
             on_state_change=lambda cid: self.cue_model.refresh_cue(cid),
             on_notice=self._show_notice,
         )
+        self._active_progress_dlg: QProgressDialog | None = None
+        self._transcode_finished.connect(self._on_transcode_finished)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -276,6 +313,7 @@ class ShowCueMainWindow(QMainWindow):
         for label, ctype in (
             ("Audio Cue", "audio"),
             ("Video Cue", "video"),
+            ("Image Cue", "image"),
             ("Text Cue", "text"),
             ("Light Cue", "light"),
             ("Group Cue", "group"),
@@ -328,6 +366,8 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_table = CueTableView(self.engine, self)
         self.cue_table.setModel(self.cue_model)
         self.cue_table.editor_active_changed.connect(self._on_editor_active_changed)
+        self.cue_table.move_cue_requested.connect(self._on_move_cue_requested)
+        self.cue_table.files_dropped.connect(self.import_dropped_files)
         self.cue_table.selectionModel().currentRowChanged.connect(self._on_table_row_changed)
 
         sidebar = QFrame()
@@ -405,6 +445,8 @@ class ShowCueMainWindow(QMainWindow):
         self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
         self.audio_inspector.cue_modified.connect(lambda: self.cue_model.refresh_all())
         self.surface_editor.show_modified.connect(lambda: self.cue_model.refresh_all())
+        self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
+        self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
 
         self.statusBar().showMessage("ShowCue ready")
 
@@ -514,12 +556,12 @@ class ShowCueMainWindow(QMainWindow):
         self.b_target.setCurrentIndex(max(0, t_idx))
 
         self.audio_inspector.bind_cue(cue if isinstance(cue, AudioCue) else None)
-        self.surface_editor.bind_cue(cue if isinstance(cue, (VideoCue, TextCue)) else None)
+        self.surface_editor.bind_cue(cue if isinstance(cue, (VideoCue, ImageCue, TextCue)) else None)
         self.light_inspector.bind_cue(cue if isinstance(cue, LightCue) else None)
 
         if isinstance(cue, AudioCue):
             self.inspector_tabs.setCurrentWidget(self.audio_inspector)
-        elif isinstance(cue, (VideoCue, TextCue)):
+        elif isinstance(cue, (VideoCue, ImageCue, TextCue)):
             self.inspector_tabs.setCurrentWidget(self.surface_editor)
         elif isinstance(cue, LightCue):
             self.inspector_tabs.setCurrentWidget(self.light_inspector)
@@ -618,8 +660,171 @@ class ShowCueMainWindow(QMainWindow):
     def _set_show_locked(self, locked: bool) -> None:
         self.engine.show.settings.show_locked = bool(locked)
         self.cue_model.set_locked(locked)
+        self.cue_table.set_locked(locked)
         self.light_inspector.set_locked(locked)
         self.add_cue_btn.setEnabled(not locked)
+
+    def _on_move_cue_requested(self, from_row: int, to_row: int) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        self.undo_stack.push(ReorderCueCommand(self.cue_model, self.engine, from_row, to_row))
+
+    def _stored_media_path(self, abs_path: str | Path) -> str:
+        if self._show_path is not None:
+            return make_relative_media_path(abs_path, self._show_path.parent)
+        return str(abs_path)
+
+    def import_dropped_files(self, paths: list[str], insert_row: int | None = None) -> int:
+        """Create Audio/Video/Image cues from dropped desktop files, prompting to re-encode incompatible video."""
+        if self.engine.show.settings.show_locked:
+            return 0
+        row = len(self.engine.show.cues) if insert_row is None else max(0, min(len(self.engine.show.cues), insert_row))
+        added = 0
+        project_root = self._show_path.parent if self._show_path else None
+        default_surf = self.engine.show.surfaces[0].id if self.engine.show.surfaces else "s-main-scrim"
+
+        for raw_path in paths:
+            p = Path(raw_path)
+            kind = classify_media_extension(p)
+            if kind is None:
+                continue
+            num = self.engine.show.next_cue_number()
+            stem = p.stem
+
+            if kind == "audio":
+                cue = AudioCue(
+                    number=num,
+                    name=stem,
+                    file_path=self._stored_media_path(p),
+                )
+                extract_peaks_async(p, lambda wf, c=cue: self._on_dropped_audio_peaks(c, wf), project_root=project_root)
+            elif kind == "image":
+                cue = ImageCue(
+                    number=num,
+                    name=stem,
+                    file_path=self._stored_media_path(p),
+                    surface_id=default_surf,
+                )
+            elif kind == "video":
+                probe = probe_media(p)
+                if not probe.compatible:
+                    choice = self._prompt_incompatible_codec(p.name, probe.reason)
+                    if choice == "cancel":
+                        continue
+                    cue = VideoCue(
+                        number=num,
+                        name=stem,
+                        file_path=self._stored_media_path(p),
+                        duration_ms=probe.duration_ms,
+                        end_time_ms=probe.duration_ms,
+                        surface_id=default_surf,
+                    )
+                    self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, row))
+                    row += 1
+                    added += 1
+                    if choice == "reencode":
+                        self._reencode_video_cue(cue, source_override=p)
+                    continue
+                cue = VideoCue(
+                    number=num,
+                    name=stem,
+                    file_path=self._stored_media_path(p),
+                    duration_ms=probe.duration_ms,
+                    end_time_ms=probe.duration_ms,
+                    surface_id=default_surf,
+                )
+            else:
+                continue
+
+            self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, row))
+            row += 1
+            added += 1
+
+        if added:
+            self.cue_table.selectRow(max(0, row - 1))
+            self.statusBar().showMessage(f"Imported {added} cue(s) via drag-and-drop", 4000)
+        return added
+
+    def _on_dropped_audio_peaks(self, cue: AudioCue, wf) -> None:
+        if cue.duration_ms == 0 and wf.duration_ms > 0:
+            cue.duration_ms = wf.duration_ms
+            cue.end_time_ms = wf.duration_ms
+            self.cue_model.refresh_cue(cue.id)
+
+    def _on_video_file_chosen(self, cue: VideoCue, path_str: str) -> None:
+        p = Path(path_str)
+        probe = probe_media(p)
+        if not probe.compatible:
+            choice = self._prompt_incompatible_codec(p.name, probe.reason)
+            if choice == "cancel":
+                return
+            cue.file_path = self._stored_media_path(p)
+            cue.name = p.stem
+            cue.duration_ms = probe.duration_ms
+            self.cue_model.refresh_cue(cue.id)
+            if choice == "reencode":
+                self._reencode_video_cue(cue, source_override=p)
+            return
+        cue.file_path = self._stored_media_path(p)
+        cue.name = p.stem
+        if probe.duration_ms > 0:
+            cue.duration_ms = probe.duration_ms
+            cue.end_time_ms = probe.duration_ms
+        self.cue_model.refresh_cue(cue.id)
+
+    def _prompt_incompatible_codec(self, filename: str, reason: str) -> str:
+        box = QMessageBox(self)
+        box.setWindowTitle("Hardware Codec Compatibility Warning")
+        box.setIcon(QMessageBox.Warning)
+        box.setText(f"'{filename}' may not play smoothly on 2012 Mac mini (Intel HD 4000).")
+        box.setInformativeText(f"{reason}\n\nWould you like ShowCue to re-encode it to 8-bit H.264 MP4 now?")
+        reencode_btn = box.addButton("Re-encode to H.264 MP4", QMessageBox.AcceptRole)
+        keep_btn = box.addButton("Import Anyway", QMessageBox.ActionRole)
+        cancel_btn = box.addButton("Skip", QMessageBox.RejectRole)
+        box.setDefaultButton(reencode_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == reencode_btn:
+            return "reencode"
+        if clicked == keep_btn:
+            return "keep"
+        return "cancel"
+
+    def _reencode_video_cue(self, cue: VideoCue, source_override: Path | None = None) -> None:
+        project_root = self._show_path.parent if self._show_path else None
+        src = source_override or resolve_media_path(cue.file_path, project_root)
+        if src is None or not src.exists():
+            QMessageBox.warning(self, "Missing File", "Cannot locate source video file to re-encode.")
+            return
+
+        dlg = QProgressDialog(f"Re-encoding {src.name} to 8-bit H.264 MP4...", None, 0, 0, self)
+        dlg.setWindowTitle("FFmpeg H.264 Transcode")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.show()
+        self._active_progress_dlg = dlg
+
+        def _done(ok: bool, out_path: Path | None, msg: str) -> None:
+            self._transcode_finished.emit(ok, str(out_path) if out_path else "", msg, cue)
+
+        transcode_to_h264_async(src, on_done=_done, project_root=project_root)
+
+    def _on_transcode_finished(self, ok: bool, out_path_str: str, msg: str, cue: VideoCue) -> None:
+        if self._active_progress_dlg is not None:
+            self._active_progress_dlg.close()
+            self._active_progress_dlg = None
+        if ok and out_path_str:
+            out_p = Path(out_path_str)
+            cue.file_path = self._stored_media_path(out_p)
+            probe = probe_media(out_p)
+            if probe.duration_ms > 0:
+                cue.duration_ms = probe.duration_ms
+                cue.end_time_ms = probe.duration_ms
+            self.cue_model.refresh_cue(cue.id)
+            self.surface_editor.bind_cue(cue)
+            self.statusBar().showMessage(f"Re-encoded {out_p.name} for HD 4000 VA-API", 5000)
+        else:
+            QMessageBox.critical(self, "Re-encode Failed", msg)
 
     def _add_cue(self, cue_type: str) -> None:
         if self.engine.show.settings.show_locked:
@@ -629,6 +834,7 @@ class ShowCueMainWindow(QMainWindow):
             "light": lambda: LightCue(number=num, name=f"Light Cue {num}"),
             "audio": lambda: AudioCue(number=num, name=f"Audio Cue {num}"),
             "video": lambda: VideoCue(number=num, name=f"Video Cue {num}"),
+            "image": lambda: ImageCue(number=num, name=f"Image Cue {num}"),
             "text": lambda: TextCue(number=num, name=f"Text Cue {num}"),
             "group": lambda: GroupCue(number=num, name=f"Group {num}"),
             "start": lambda: StartCue(number=num, name=f"Start Cue {num}"),

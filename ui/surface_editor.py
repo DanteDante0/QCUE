@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.show_model import (
+    ImageCue,
     ProjectionSurface,
     Show,
     TextCue,
@@ -122,16 +123,18 @@ class MeshCanvas(QWidget):
 
 
 class SurfaceEditorWidget(QWidget):
-    """Tab 3: N x M surface mapper, edge blending, operator preview, VideoCue & TextCue editor."""
+    """Tab 3: N x M surface mapper, edge blending, operator preview, Video/Image/TextCue editor."""
 
     show_modified = Signal()
+    reencode_requested = Signal(object)  # VideoCue
+    video_file_chosen = Signal(object, str)  # VideoCue, chosen_path
 
     def __init__(self, stage_manager: VideoStageManager, parent=None) -> None:
         super().__init__(parent)
         self._manager = stage_manager
         self._show: Show | None = None
         self._project_root: Path | None = None
-        self._cue: VideoCue | TextCue | None = None
+        self._cue: VideoCue | ImageCue | TextCue | None = None
         self._updating = False
 
         root = QHBoxLayout(self)
@@ -185,10 +188,11 @@ class SurfaceEditorWidget(QWidget):
         prev_layout.addWidget(self.preview_widget, 1)
         root.addWidget(prev_box, 2)
 
-        # Right: VideoCue / TextCue Properties
-        cue_box = QGroupBox("Video / Text Cue Properties")
+        # Right: VideoCue / ImageCue / TextCue Properties
+        cue_box = QGroupBox("Video / Image / Text Cue Properties")
         cue_layout = QFormLayout(cue_box)
-        self.browse_video_btn = QPushButton("Select Video (H.264 / HAP)...")
+        self.browse_video_btn = QPushButton("Select Video / Image...")
+        self.reencode_btn = QPushButton("Re-encode Video to H.264 MP4...")
         self.opacity_spin = QDoubleSpinBox()
         self.opacity_spin.setRange(0.0, 1.0)
         self.opacity_spin.setSingleStep(0.05)
@@ -205,6 +209,7 @@ class SurfaceEditorWidget(QWidget):
         self.align_combo.addItems(["center", "left", "right"])
 
         cue_layout.addRow(self.browse_video_btn)
+        cue_layout.addRow(self.reencode_btn)
         cue_layout.addRow("Opacity:", self.opacity_spin)
         cue_layout.addRow("Blend Mode:", self.blend_combo)
         cue_layout.addRow("Text Content:", self.text_edit)
@@ -224,6 +229,7 @@ class SurfaceEditorWidget(QWidget):
         for sp in self.blend_spins.values():
             sp.valueChanged.connect(self._on_surface_props_changed)
         self.browse_video_btn.clicked.connect(self._browse_video)
+        self.reencode_btn.clicked.connect(self._request_reencode)
         self.opacity_spin.valueChanged.connect(self._on_cue_props_changed)
         self.blend_combo.currentTextChanged.connect(self._on_cue_props_changed)
         self.text_edit.textChanged.connect(self._on_cue_props_changed)
@@ -240,13 +246,16 @@ class SurfaceEditorWidget(QWidget):
             self.surface_combo.addItem(f"{s.name} ({s.grid_rows}x{s.grid_cols})", s.id)
         self._on_surface_selected()
 
-    def bind_cue(self, cue: VideoCue | TextCue | None) -> None:
+    def bind_cue(self, cue: VideoCue | ImageCue | TextCue | None) -> None:
         self._cue = cue
         self._updating = True
         try:
             is_video = isinstance(cue, VideoCue)
+            is_image = isinstance(cue, ImageCue)
             is_text = isinstance(cue, TextCue)
-            self.browse_video_btn.setEnabled(is_video)
+            self.browse_video_btn.setEnabled(is_video or is_image)
+            self.browse_video_btn.setText("Select Image..." if is_image else "Select Video (H.264 / HAP)...")
+            self.reencode_btn.setEnabled(is_video and bool(cue and cue.file_path))
             self.text_edit.setEnabled(is_text)
             self.font_size_spin.setEnabled(is_text)
             self.text_color_edit.setEnabled(is_text)
@@ -320,16 +329,30 @@ class SurfaceEditorWidget(QWidget):
         self.show_modified.emit()
 
     def _browse_video(self) -> None:
+        if isinstance(self._cue, ImageCue):
+            path, _ = QFileDialog.getOpenFileName(
+                self, "Select Image File", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)"
+            )
+            if path:
+                if self._project_root:
+                    self._cue.file_path = make_relative_media_path(path, self._project_root)
+                else:
+                    self._cue.file_path = path
+                self._cue.name = Path(path).stem
+                self.show_modified.emit()
+            return
+
         if not isinstance(self._cue, VideoCue):
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Select Video File", "", "Video (*.mp4 *.mov *.mkv *.avi)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Video File", "", "Video (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.hevc *.h265)"
+        )
         if path:
-            if self._project_root:
-                self._cue.file_path = make_relative_media_path(path, self._project_root)
-            else:
-                self._cue.file_path = path
-            self._cue.name = Path(path).stem
-            self.show_modified.emit()
+            self.video_file_chosen.emit(self._cue, path)
+
+    def _request_reencode(self) -> None:
+        if isinstance(self._cue, VideoCue):
+            self.reencode_requested.emit(self._cue)
 
     def _on_cue_props_changed(self) -> None:
         if self._updating or self._cue is None:

@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.2.0] - 2026-12-06
+### Added
+- **Desktop Drag-and-Drop & Row Reorder (`ui/cue_table.py`, `ui/main_window.py`):** Dragging audio (`.wav`, `.mp3`, `.flac`, `.ogg`, `.m4a`, `.aac`), video (`.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.hevc`), or image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`) files straight from the Desktop/file manager onto the Cue Table creates undoable cues at the drop position (automatically generating `.peaks` caches for audio and storing relative paths when saved). Internal drag-and-drop reorders cues (disabled under `Show Lock`).
+- **`ImageCue` Support (`core/show_model.py`, `media/video_gl.py`, `ui/surface_editor.py`):** Static image cues map directly onto any `ProjectionSurface` (N×M warp mesh) with `FadeCue` opacity and blend-mode support without GStreamer overhead.
+- **Hardware Codec Guard & FFmpeg H.264 Re-encoder (`media/transcoder.py`):** Probes video files via `ffprobe` for 2012 Mac mini (Intel HD 4000 VA-API) compatibility—flagging H.265/HEVC, VP9, AV1, and 10-bit H.264—and offers one-click background re-encoding to 8-bit `yuv420p` H.264 MP4 (`libx264` High@L4.1) on drop, file browse, or via the Video Surfaces inspector.
+
 ## [1.1.0] - 2026-12-06
 ### Added
 - **Custom Fixture Profile Editor (`ui/light_inspector.py`, `core/artnet.py`):** Create/edit custom DMX fixture personalities with channel-by-channel assignment (`dimmer`, `red`, `green`, `blue`, `white`, `amber`, `uv`, `strobe`, `shutter`, `sound_mode`, `auto_mode`, `program_speed`, `color_macro`, `gobo`, `prism`, `focus`, `zoom`, 16-bit pan/tilt, `control_reset`, `raw`), quick starter templates, software Virtual Dimmer toggle for RGB fixtures without hardware dimmers, and `.cueshow` `custom_profiles` portability.

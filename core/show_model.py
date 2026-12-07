@@ -160,6 +160,21 @@ class VideoCue(MediaCue):
 
 
 @dataclass
+class ImageCue(BaseCue):
+    """Static image cue (PNG/JPG/WebP) mapped onto a ProjectionSurface."""
+
+    type: str = "image"
+    color: str = "#6B4C11"
+    duration_ms: int = 5000
+    surface_id: str = "s-main-scrim"
+    opacity: float = 1.0
+    blend_mode: str = "normal"
+    opacity_points: list[dict[str, Any]] = field(
+        default_factory=lambda: [{"time_ms": 0, "opacity": 1.0, "curve": "linear"}]
+    )
+
+
+@dataclass
 class TextCue(BaseCue):
     """Live anti-aliased multi-line typography rendered onto a ProjectionSurface."""
 
@@ -288,6 +303,7 @@ class MemoCue(BaseCue):
 CUE_CLASS_BY_TYPE: dict[str, type[BaseCue]] = {
     "audio": AudioCue,
     "video": VideoCue,
+    "image": ImageCue,
     "text": TextCue,
     "light": LightCue,
     "group": GroupCue,

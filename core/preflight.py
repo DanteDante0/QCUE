@@ -10,6 +10,7 @@ import subprocess
 from typing import Iterable
 
 from core.show_model import Show, resolve_media_path
+from media.transcoder import probe_media
 
 
 UNSUPPORTED_VIDEO_EXTS = frozenset({".hevc", ".h265", ".265"})
@@ -77,7 +78,7 @@ def run_preflight(
     cache_dir = Path(project_root) / ".showcue_cache" if project_root else None
 
     for cue in show.cues:
-        if cue.type in ("audio", "video"):
+        if cue.type in ("audio", "video", "image"):
             if not cue.file_path:
                 issues.append(
                     PreflightIssue(
@@ -108,14 +109,14 @@ def run_preflight(
                             message="H.265/HEVC is unsupported on Ivy Bridge HD 4000; transcode to H.264.",
                         )
                     )
-                elif ffprobe_bin:
-                    codec = _probe_video_codec(ffprobe_bin, resolved)
-                    if codec in ("hevc", "h265"):
+                elif probe_codecs:
+                    res = probe_media(resolved)
+                    if not res.compatible:
                         issues.append(
                             PreflightIssue(
                                 severity="error",
                                 cue_number=cue.number or cue.name,
-                                message=f"Unsupported codec '{codec}' in {resolved.name}; transcode to H.264.",
+                                message=res.reason,
                             )
                         )
 

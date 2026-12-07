@@ -7,12 +7,13 @@ from typing import Callable
 
 from PySide6.QtCore import (
     QAbstractTableModel,
+    QMimeData,
     QModelIndex,
     QRect,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QDrag, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from core.engine import CueEngine
 from core.show_model import BaseCue, CueState, Show
+from media.transcoder import classify_media_extension
 
 
 COL_ARMED = 0
@@ -254,14 +256,18 @@ class CueRowDelegate(QStyledItemDelegate):
 
 
 class CueTableView(QTableView):
-    """Cue list view with strict focus-return after inline editing (F2)."""
+    """Cue list view with external file drag-and-drop, row reorder, and strict focus-return."""
 
     editor_active_changed = Signal(bool)
     move_cue_requested = Signal(int, int)
+    files_dropped = Signal(list, int)  # list[str], target_row
+
+    INTERNAL_ROW_MIME = "application/x-showcue-row"
 
     def __init__(self, engine: CueEngine, parent=None) -> None:
         super().__init__(parent)
         self._engine = engine
+        self._locked = False
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -271,6 +277,85 @@ class CueTableView(QTableView):
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.setItemDelegate(CueRowDelegate(engine, self))
+
+        self.setAcceptDrops(True)
+        self.setDragEnabled(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+
+    def set_locked(self, locked: bool) -> None:
+        self._locked = bool(locked)
+        self.setAcceptDrops(not self._locked)
+        self.setDragEnabled(not self._locked)
+
+    def startDrag(self, supported_actions) -> None:
+        if self._locked:
+            return
+        idx = self.currentIndex()
+        if not idx.isValid():
+            return
+        mime = QMimeData()
+        mime.setData(self.INTERNAL_ROW_MIME, str(idx.row()).encode("utf-8"))
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.MoveAction)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._locked:
+            event.ignore()
+            return
+        mime = event.mimeData()
+        if mime.hasFormat(self.INTERNAL_ROW_MIME) or self._extract_supported_urls(mime):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._locked:
+            event.ignore()
+            return
+        mime = event.mimeData()
+        if mime.hasFormat(self.INTERNAL_ROW_MIME) or self._extract_supported_urls(mime):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dropEvent(self, event) -> None:
+        if self._locked:
+            event.ignore()
+            return
+        mime = event.mimeData()
+        target_idx = self.indexAt(event.position().toPoint())
+        target_row = target_idx.row() if target_idx.isValid() else self.model().rowCount()
+
+        if mime.hasFormat(self.INTERNAL_ROW_MIME):
+            try:
+                from_row = int(bytes(mime.data(self.INTERNAL_ROW_MIME)).decode("utf-8"))
+            except ValueError:
+                event.ignore()
+                return
+            if 0 <= from_row < self.model().rowCount() and from_row != target_row:
+                self.move_cue_requested.emit(from_row, target_row)
+            event.acceptProposedAction()
+            return
+
+        paths = self._extract_supported_urls(mime)
+        if paths:
+            self.files_dropped.emit(paths, target_row)
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def _extract_supported_urls(self, mime: QMimeData) -> list[str]:
+        if not mime.hasUrls():
+            return []
+        accepted: list[str] = []
+        for url in mime.urls():
+            if url.isLocalFile():
+                local = url.toLocalFile()
+                if classify_media_extension(local) is not None:
+                    accepted.append(local)
+        return accepted
 
     def edit(self, index: QModelIndex, trigger: QAbstractItemView.EditTrigger, event) -> bool:
         started = super().edit(index, trigger, event)

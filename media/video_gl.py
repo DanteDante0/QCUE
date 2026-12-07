@@ -16,7 +16,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from core.artnet import smoothstep
-from core.show_model import FadeCurve, ProjectionSurface, Show, TextCue, VideoCue, resolve_media_path
+from core.show_model import FadeCurve, ImageCue, ProjectionSurface, Show, TextCue, VideoCue, resolve_media_path
 
 try:
     import gi
@@ -374,6 +374,31 @@ class VideoStageManager:
                 cue_ref=cue,
             )
 
+    def start_image_cue(self, cue: ImageCue, audition: bool = False) -> bool:
+        resolved = resolve_media_path(cue.file_path, self._project_root)
+        img: QImage | None = None
+        if resolved and resolved.exists():
+            loaded = QImage(str(resolved))
+            if not loaded.isNull():
+                img = loaded.convertToFormat(QImage.Format_RGBA8888)
+        op = interpolate_opacity(cue.opacity_points, 0.0, cue.opacity)
+        with self._lock:
+            self._panic_active = False
+            self._master_opacity = 1.0
+            self._layers[cue.id] = _ActiveVisualLayer(
+                cue_id=cue.id,
+                kind="image",
+                surface_id=cue.surface_id,
+                blend_mode=cue.blend_mode,
+                base_opacity=cue.opacity,
+                current_opacity=op,
+                started_ns=time.monotonic_ns(),
+                audition=audition,
+                image=img,
+                cue_ref=cue,
+            )
+        return img is not None
+
     def start_video_cue(self, cue: VideoCue, audition: bool = False) -> bool:
         resolved = resolve_media_path(cue.file_path, self._project_root)
         with self._lock:
@@ -512,7 +537,7 @@ class VideoStageManager:
                         if f.stop_when_done:
                             self.stop_cue(cid)
                             continue
-                elif layer.kind == "text" and isinstance(layer.cue_ref, TextCue):
+                elif layer.kind in ("text", "image") and isinstance(layer.cue_ref, (TextCue, ImageCue)):
                     layer.current_opacity = interpolate_opacity(
                         layer.cue_ref.opacity_points, pos_ms, layer.base_opacity
                     )

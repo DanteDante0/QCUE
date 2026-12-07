@@ -18,6 +18,7 @@ from core.show_model import (
     FollowMode,
     GroupCue,
     GroupMode,
+    ImageCue,
     LightCue,
     Show,
     TextCue,
@@ -450,6 +451,9 @@ class CueEngine:
         elif isinstance(cue, VideoCue):
             if self._video is not None:
                 self._video.start_video_cue(cue, audition=rt.audition)
+        elif isinstance(cue, ImageCue):
+            if self._video is not None:
+                self._video.start_image_cue(cue, audition=rt.audition)
         elif isinstance(cue, TextCue):
             if self._video is not None:
                 self._video.start_text_cue(cue, audition=rt.audition)
@@ -506,7 +510,7 @@ class CueEngine:
                 relative=cue.audio_relative,
                 stop_when_done=cue.stop_target_when_done,
             )
-        if isinstance(target, (VideoCue, TextCue)) and self._video is not None and cue.video_opacity is not None:
+        if isinstance(target, (VideoCue, ImageCue, TextCue)) and self._video is not None and cue.video_opacity is not None:
             self._video.start_fade(
                 target.id,
                 target_opacity=float(cue.video_opacity),
@@ -549,7 +553,7 @@ class CueEngine:
 
     def _complete_cue(self, cue: BaseCue, rt: CueRuntime, now_ns: int) -> None:
         rt.state = CueState.COMPLETED
-        if isinstance(cue, (VideoCue, TextCue)) and self._video is not None:
+        if isinstance(cue, (VideoCue, ImageCue, TextCue)) and self._video is not None:
             self._video.stop_cue(cue.id)
         self._emit_state(cue.id)
 
