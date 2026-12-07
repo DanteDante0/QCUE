@@ -42,6 +42,7 @@ from core.preflight import run_preflight, summarize_issues
 from core.show_model import (
     AudioCue,
     BaseCue,
+    CueState,
     DevampCue,
     FadeCue,
     GotoCue,
@@ -908,7 +909,7 @@ class ShowCueMainWindow(QMainWindow):
         self._refresh_active_sidebar()
 
         sel = self._selected_cue()
-        if isinstance(sel, AudioCue):
+        if isinstance(sel, AudioCue) and self.engine.get_state(sel.id) == CueState.RUNNING:
             self.audio_inspector.waveform.set_playhead_ms(self.audio.query_position_ms(sel.id))
         self.surface_editor.preview_widget.update()
         if self.stage_window is not None and self.stage_window.isVisible():

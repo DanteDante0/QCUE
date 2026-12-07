@@ -85,14 +85,16 @@ def build_gst_pipeline_string(
     ]
     fx = cue.fx or {}
 
-    # Pitch / Playback rate
+    # Pitch / Playback rate (GStreamer SoundTouch 'pitch' element:
+    # 'tempo' changes speed without pitch; 'rate' changes speed+pitch together; 'pitch' shifts pitch only)
     pitch_semi = float(fx.get("pitch_semitones", 0.0))
-    rate = float(cue.playback_rate or 1.0)
+    rate = max(0.1, float(cue.playback_rate or 1.0))
     if abs(pitch_semi) > 1e-3 or abs(rate - 1.0) > 1e-3:
         pitch_ratio = math.pow(2.0, pitch_semi / 12.0)
-        tempo = rate if cue.preserve_pitch else 1.0
-        effective_pitch = pitch_ratio if cue.preserve_pitch else (pitch_ratio * rate)
-        parts.append(f"pitch name=cue_pitch pitch={effective_pitch:.4f} tempo={tempo:.4f}")
+        if cue.preserve_pitch:
+            parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo={rate:.4f} rate=1.0000")
+        else:
+            parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo=1.0000 rate={rate:.4f}")
 
     # High-pass & Low-pass Chebyshev filters
     hpf = fx.get("hpf") or {}
@@ -242,7 +244,13 @@ class AudioEngine:
             self._handles[cue.id] = handle
         return True
 
-    def start_cue(self, cue: AudioCue, audition: bool = False, start_offset_ms: int = 0) -> bool:
+    def start_cue(
+        self,
+        cue: AudioCue,
+        audition: bool = False,
+        start_offset_ms: int = 0,
+        _is_loop_restart: bool = False,
+    ) -> bool:
         """Transition pre-rolled AudioCue to PLAYING (or load + play)."""
         with self._lock:
             self._panic_active = False
@@ -253,6 +261,8 @@ class AudioEngine:
                     return False
                 handle = self._handles[cue.id]
 
+            if not _is_loop_restart:
+                handle.loops_completed = 0
             start_ms = max(float(cue.start_time_ms), float(start_offset_ms))
             handle.paused_pos_ms = start_ms
             handle.started_ns = time.monotonic_ns() - int((start_ms / max(0.1, cue.playback_rate)) * 1_000_000)
@@ -280,6 +290,25 @@ class AudioEngine:
                 h.state = "PAUSED"
                 if h.pipeline is not None and GST_AVAILABLE:
                     h.pipeline.set_state(Gst.State.PAUSED)
+
+    def seek_ms(self, cue_id: str, pos_ms: float) -> None:
+        """Scrub / seek a loaded, playing, or paused AudioCue to pos_ms."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h:
+                return
+            clamped = max(0.0, float(pos_ms))
+            rate = max(0.1, float(h.cue.playback_rate or 1.0))
+            h.paused_pos_ms = clamped
+            h.started_ns = time.monotonic_ns() - int((clamped / rate) * 1_000_000)
+            if h.pipeline is not None and GST_AVAILABLE:
+                h.pipeline.seek_simple(
+                    Gst.Format.TIME,
+                    Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                    int(clamped * Gst.MSECOND),
+                )
+            h.current_db = interpolate_volume_db(h.cue.volume_points, clamped)
+            self._apply_handle_gain(h)
 
     def resume_cue(self, cue_id: str) -> None:
         with self._lock:
@@ -384,6 +413,59 @@ class AudioEngine:
                 h.current_db = interpolate_volume_db(h.cue.volume_points, pos)
                 self._apply_handle_gain(h)
 
+    def update_live_dsp(self, cue_id: str) -> None:
+        """Update running GStreamer EQ, filters, pitch/rate, compressor, delay, and reverb live."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h or h.pipeline is None or not GST_AVAILABLE:
+                return
+            cue = h.cue
+            fx = cue.fx or {}
+            self._apply_eq_bands(h.pipeline, cue)
+
+            pitch_el = h.pipeline.get_by_name("cue_pitch")
+            if pitch_el is not None:
+                pitch_ratio = math.pow(2.0, float(fx.get("pitch_semitones", 0.0)) / 12.0)
+                rate = max(0.1, float(cue.playback_rate or 1.0))
+                if cue.preserve_pitch:
+                    pitch_el.set_property("pitch", pitch_ratio)
+                    pitch_el.set_property("tempo", rate)
+                    pitch_el.set_property("rate", 1.0)
+                else:
+                    pitch_el.set_property("pitch", pitch_ratio)
+                    pitch_el.set_property("tempo", 1.0)
+                    pitch_el.set_property("rate", rate)
+
+            hpf_el = h.pipeline.get_by_name("cue_hpf")
+            hpf = fx.get("hpf") or {}
+            if hpf_el is not None:
+                hpf_el.set_property("cutoff", float(hpf.get("freq_hz", 35.0)) if hpf.get("enabled") else 5.0)
+
+            lpf_el = h.pipeline.get_by_name("cue_lpf")
+            lpf = fx.get("lpf") or {}
+            if lpf_el is not None:
+                lpf_el.set_property("cutoff", float(lpf.get("freq_hz", 20000.0)) if lpf.get("enabled") else 22000.0)
+
+            comp_el = h.pipeline.get_by_name("cue_comp")
+            comp = fx.get("compressor") or {}
+            if comp_el is not None and comp.get("enabled"):
+                comp_el.set_property("threshold", max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0))))))
+                comp_el.set_property("ratio", max(1.0, float(comp.get("ratio", 3.0))))
+
+            delay_el = h.pipeline.get_by_name("cue_delay")
+            delay = fx.get("delay") or {}
+            if delay_el is not None and delay.get("enabled"):
+                delay_el.set_property("delay", int(max(1, float(delay.get("delay_ms", 250))) * 1_000_000))
+                delay_el.set_property("feedback", max(0.0, min(0.95, float(delay.get("feedback", 0.3)))))
+                delay_el.set_property("intensity", max(0.0, min(1.0, float(delay.get("mix", 0.2)))))
+
+            rev_el = h.pipeline.get_by_name("cue_reverb")
+            rev = fx.get("reverb") or {}
+            if rev_el is not None and rev.get("enabled"):
+                rev_el.set_property("room-size", max(0.0, min(1.0, float(rev.get("room_size", 0.5)))))
+                rev_el.set_property("damping", max(0.0, min(1.0, float(rev.get("damping", 0.5)))))
+                rev_el.set_property("level", max(0.0, min(1.0, float(rev.get("wet_dry", 0.3)))))
+
     def tick_50hz(self, now_ns: int | None = None) -> list[str]:
         """50Hz envelope, FadeCue, trim/slice devamp, and Panic fade tick. Returns devamp-exited cue IDs."""
         now = time.monotonic_ns() if now_ns is None else now_ns
@@ -437,7 +519,12 @@ class AudioEngine:
                         h.cue.loop_count < 0 or h.loops_completed < h.cue.loop_count
                     ):
                         h.loops_completed += 1
-                        self.start_cue(h.cue, audition=h.audition, start_offset_ms=h.cue.start_time_ms)
+                        self.start_cue(
+                            h.cue,
+                            audition=h.audition,
+                            start_offset_ms=h.cue.start_time_ms,
+                            _is_loop_restart=True,
+                        )
                     else:
                         self.stop_cue(cid)
                         if self._on_eos:

@@ -107,6 +107,107 @@ class AudioAndWaveformTests(unittest.TestCase):
             exited = eng.tick_50hz()
             self.assertIn(cue.id, exited)
 
+    def test_playback_rate_tempo_vs_pitch_and_finite_loops(self) -> None:
+        # preserve_pitch=True -> tempo=1.5000, rate=1.0000
+        cue_tp = AudioCue(name="Speed Keep Pitch", file_path="tone.wav", playback_rate=1.5, preserve_pitch=True)
+        s_tp = build_gst_pipeline_string(cue_tp, "/tmp/tone.wav")
+        self.assertIn("tempo=1.5000", s_tp)
+        self.assertIn("rate=1.0000", s_tp)
+        self.assertIn("pitch=1.0000", s_tp)
+
+        # preserve_pitch=False -> rate=1.5000, tempo=1.0000, pitch=1.0000 (varispeed)
+        cue_vs = AudioCue(name="Varispeed", file_path="tone.wav", playback_rate=1.5, preserve_pitch=False)
+        s_vs = build_gst_pipeline_string(cue_vs, "/tmp/tone.wav")
+        self.assertIn("rate=1.5000", s_vs)
+        self.assertIn("tempo=1.0000", s_vs)
+        self.assertIn("pitch=1.0000", s_vs)
+
+        # Finite loop count (loop_count=2) vs infinite (-1)
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "short.wav"
+            _write_test_wav(wav, duration_s=0.2)
+            cue_loop = AudioCue(
+                name="FiniteLoop",
+                file_path="short.wav",
+                duration_ms=200,
+                end_time_ms=200,
+                loop_enabled=True,
+                loop_count=2,
+            )
+            from core.show_model import Show
+
+            eos_calls: list[str] = []
+            eng = AudioEngine(Show(cues=[cue_loop]))
+            eng.configure(Show(cues=[cue_loop]), project_root=tmp)
+            eng.set_callbacks(on_eos=lambda cid: eos_calls.append(cid))
+            eng.start_cue(cue_loop)
+            h = eng._handles[cue_loop.id]
+            for _ in range(2):
+                h.started_ns -= 250_000_000
+                eng.tick_50hz()
+                self.assertEqual(h.state, "PLAYING")
+            h.started_ns -= 250_000_000
+            eng.tick_50hz()
+            self.assertEqual(h.state, "STOPPED")
+            self.assertEqual(eos_calls, [cue_loop.id])
+
+            # Scrubbing / seek_ms updates paused_pos_ms
+            eng.start_cue(cue_loop)
+            eng.seek_ms(cue_loop.id, 125.0)
+            self.assertAlmostEqual(eng.query_position_ms(cue_loop.id), 125.0, delta=25.0)
+
+    def test_parametric_eq_big_trim_handles_and_scrub_mode(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        from ui.waveform_widget import AudioInspectorWidget, evaluate_eq_response_db
+
+        _app = QApplication.instance() or QApplication([])
+        cue = AudioCue(name="EQ UI", file_path="tone.wav", duration_ms=10000, end_time_ms=10000)
+        cue.fx["eq_bands"][2]["enabled"] = True
+        cue.fx["eq_bands"][2]["freq_hz"] = 1000.0
+        cue.fx["eq_bands"][2]["gain_db"] = 9.0
+        cue.fx["hpf"]["enabled"] = True
+        cue.fx["hpf"]["freq_hz"] = 100.0
+
+        self.assertGreater(evaluate_eq_response_db(cue.fx, 1000.0), 8.0)
+        self.assertLess(evaluate_eq_response_db(cue.fx, 25.0), -10.0)
+
+        eng = AudioEngine()
+        insp = AudioInspectorWidget(eng)
+        insp.resize(900, 320)
+        insp.bind_cue(cue)
+
+        # Verify big trim handles have usable dimensions (>=16x22)
+        sr, er = insp.waveform.trim_handle_rects()
+        self.assertGreaterEqual(sr.width(), 16)
+        self.assertGreaterEqual(sr.height(), 22)
+        self.assertGreaterEqual(er.width(), 16)
+
+        # In default mode (edit_vol_chk unchecked), clicking middle of waveform scrubs without adding volume dots
+        dots_before = len(cue.volume_points)
+        scrub_hits: list[float] = []
+        insp.waveform.scrub_requested.connect(lambda ms: scrub_hits.append(ms))
+        mid = QPointF(insp.waveform.width() * 0.5, insp.waveform.height() * 0.5)
+        ev = QMouseEvent(QMouseEvent.MouseButtonPress, mid, mid, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        insp.waveform.mousePressEvent(ev)
+        self.assertEqual(len(cue.volume_points), dots_before)
+        self.assertEqual(len(scrub_hits), 1)
+
+        # Enabling Edit Volume Dots allows adding a volume dot on click
+        insp.edit_vol_chk.setChecked(True)
+        insp.waveform.mousePressEvent(ev)
+        self.assertEqual(len(cue.volume_points), dots_before + 1)
+
+        # Loop Infinite vs finite count sync
+        insp.loop_chk.setChecked(True)
+        insp.loop_inf_chk.setChecked(False)
+        insp.loop_count_spin.setValue(4)
+        self.assertEqual(cue.loop_count, 4)
+        insp.loop_inf_chk.setChecked(True)
+        self.assertEqual(cue.loop_count, -1)
+
 
 if __name__ == "__main__":
     unittest.main()

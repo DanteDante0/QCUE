@@ -2,6 +2,13 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.3.0] - 2026-12-06
+### Changed & Added
+- **Interactive Parametric EQ Graph (`ui/waveform_widget.py`):** Replaced the tall 5-slider EQ stack with a compact 20 Hz–20 kHz logarithmic EQ curve editor (`ParametricEQWidget`) showing live combined HPF/5-band/LPF response, draggable frequency/gain nodes, mouse-wheel + slider bandwidth (Q) control, and double-click band toggle.
+- **Big Trim Handles, Track Scrubbing & Gated Volume Editing (`ui/waveform_widget.py`, `media/audio_engine.py`):** Enlarged Start/End trim handles (`16×22 px` flag tabs with `14 px` grab zone), added click/drag playhead scrubbing (`AudioEngine.seek_ms`) by default, and gated volume-dot creation behind the `Edit Volume Dots` checkbox.
+- **Playback Speed vs. Pitch Fix (`media/audio_engine.py`):** Fixed GStreamer `pitch` element property mapping (`tempo` for speed-preserving time-stretch vs. `rate` for varispeed) so `Speed` changes actual playback rate instead of pitch only, plus live `update_live_dsp()` updates.
+- **Dialed Audio FX & Loop Count/Infinite (`ui/waveform_widget.py`):** Added full parameter sliders/spinboxes for Pitch (`-12..+12 st`), HPF/LPF cutoffs, Compressor (threshold/ratio), Delay (time/feedback/mix), and Reverb (room/damping/wet-dry), plus `∞ Inf` and finite `Count (1–999)` loop controls.
+
 ## [1.2.0] - 2026-12-06
 ### Added
 - **Desktop Drag-and-Drop & Row Reorder (`ui/cue_table.py`, `ui/main_window.py`):** Dragging audio (`.wav`, `.mp3`, `.flac`, `.ogg`, `.m4a`, `.aac`), video (`.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.hevc`), or image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`) files straight from the Desktop/file manager onto the Cue Table creates undoable cues at the drop position (automatically generating `.peaks` caches for audio and storing relative paths when saved). Internal drag-and-drop reorders cues (disabled under `Show Lock`).

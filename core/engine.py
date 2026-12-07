@@ -395,7 +395,7 @@ class CueEngine:
                 if cue.follow_mode == FollowMode.AUTO_CONTINUE.value and not rt.follow_fired:
                     rt.follow_fired = True
                     self._trigger_follow_after(cue, now)
-                is_looping_audio = isinstance(cue, AudioCue) and cue.loop_enabled and cue.loop_count < 0
+                is_looping_audio = isinstance(cue, AudioCue) and cue.loop_enabled
                 if cue.duration_ms > 0 and elapsed_ms >= cue.duration_ms and not is_looping_audio:
                     if cue.post_wait_ms > 0:
                         rt.state = CueState.POST_WAIT

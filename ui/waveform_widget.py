@@ -1,12 +1,13 @@
-"""5-layer QPainter WaveformWidget + Audio & 5-Band DSP Inspector (Tab 2)."""
+"""Interactive Parametric EQ curve, big-handle Waveform scrubber, and dialed Audio FX Inspector (Tab 2)."""
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -28,20 +30,241 @@ from media.audio_engine import AudioEngine, interpolate_volume_db
 from media.waveform import WaveformData, extract_peaks_async
 
 
-class WaveformWidget(QWidget):
-    """5-layer QPainter waveform: ruler, emerald peaks, trim mask, devamp slices, cubic volume curve."""
+BAND_COLORS = ["#50C878", "#4DA3FF", "#E5A00D", "#D97BFF", "#FF6B6B"]
 
-    volume_points_changed = Signal()
-    trim_changed = Signal(int, int)
+
+def evaluate_eq_response_db(fx: dict[str, Any], freq_hz: float) -> float:
+    """Compute combined HPF + 5-band parametric EQ + LPF magnitude response in dB."""
+    f = max(10.0, float(freq_hz))
+    total_db = 0.0
+
+    hpf = fx.get("hpf") or {}
+    if hpf.get("enabled"):
+        fc = max(10.0, float(hpf.get("freq_hz", 35.0)))
+        if f < fc:
+            # 12 dB/oct rolloff below HPF cutoff
+            octaves = math.log2(fc / f)
+            total_db -= min(36.0, octaves * 12.0)
+
+    lpf = fx.get("lpf") or {}
+    if lpf.get("enabled"):
+        fc = max(100.0, float(lpf.get("freq_hz", 20000.0)))
+        if f > fc:
+            octaves = math.log2(f / fc)
+            total_db -= min(36.0, octaves * 12.0)
+
+    for band in fx.get("eq_bands") or []:
+        if not band.get("enabled"):
+            continue
+        f0 = max(20.0, float(band.get("freq_hz", 1000.0)))
+        bw_hz = max(10.0, float(band.get("bandwidth_hz", 200.0)))
+        gain = float(band.get("gain_db", 0.0))
+        if abs(gain) < 1e-3:
+            continue
+        # Convert Hz bandwidth to octave sigma around center frequency f0
+        bw_oct = max(0.15, math.log2((f0 + bw_hz * 0.5) / max(10.0, f0 - bw_hz * 0.45)))
+        dist_oct = math.log2(f / f0)
+        total_db += gain * math.exp(-0.5 * (dist_oct / (bw_oct * 0.55)) ** 2)
+
+    return max(-24.0, min(24.0, total_db))
+
+
+class ParametricEQWidget(QWidget):
+    """Compact interactive 20Hz-20kHz logarithmic Parametric EQ curve editor."""
+
+    eq_changed = Signal()
+
+    MIN_FREQ = 20.0
+    MAX_FREQ = 20000.0
+    MAX_DB = 18.0
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(170)
+        self.setMinimumHeight(135)
+        self._fx: dict[str, Any] | None = None
+        self._selected_band: int = 0
+        self._drag_band: int | None = None
+
+    def set_fx(self, fx: dict[str, Any] | None) -> None:
+        self._fx = fx
+        self.update()
+
+    @property
+    def selected_band(self) -> int:
+        return self._selected_band
+
+    def _freq_to_x(self, freq: float) -> float:
+        f = max(self.MIN_FREQ, min(self.MAX_FREQ, freq))
+        frac = math.log10(f / self.MIN_FREQ) / math.log10(self.MAX_FREQ / self.MIN_FREQ)
+        return 10.0 + frac * max(10.0, self.width() - 20.0)
+
+    def _x_to_freq(self, x: float) -> float:
+        w = max(10.0, self.width() - 20.0)
+        frac = max(0.0, min(1.0, (x - 10.0) / w))
+        return round(self.MIN_FREQ * math.pow(self.MAX_FREQ / self.MIN_FREQ, frac), 1)
+
+    def _db_to_y(self, db: float) -> float:
+        clamped = max(-self.MAX_DB, min(self.MAX_DB, db))
+        norm = (self.MAX_DB - clamped) / (2.0 * self.MAX_DB)
+        return 10.0 + norm * max(10.0, self.height() - 24.0)
+
+    def _y_to_db(self, y: float) -> float:
+        h = max(10.0, self.height() - 24.0)
+        norm = max(0.0, min(1.0, (y - 10.0) / h))
+        return round(self.MAX_DB - norm * (2.0 * self.MAX_DB), 1)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        painter.fillRect(self.rect(), QColor("#040605"))
+
+        # Log frequency grid
+        for gf, lbl in ((50, "50"), (100, "100"), (250, "250"), (500, "500"), (1000, "1k"), (2500, "2.5k"), (5000, "5k"), (10000, "10k")):
+            gx = int(self._freq_to_x(gf))
+            painter.setPen(QPen(QColor("#141C17"), 1))
+            painter.drawLine(gx, 4, gx, h - 14)
+            painter.setPen(QPen(QColor("#4D5E53"), 1))
+            painter.drawText(gx - 8, h - 2, lbl)
+
+        # 0 dB centerline & +/-9 dB lines
+        y0 = int(self._db_to_y(0.0))
+        painter.setPen(QPen(QColor("#26352B"), 1))
+        painter.drawLine(6, y0, w - 6, y0)
+        painter.setPen(QPen(QColor("#121A15"), 1, Qt.DotLine))
+        painter.drawLine(6, int(self._db_to_y(9.0)), w - 6, int(self._db_to_y(9.0)))
+        painter.drawLine(6, int(self._db_to_y(-9.0)), w - 6, int(self._db_to_y(-9.0)))
+
+        if not self._fx:
+            return
+
+        # Live combined curve path + emerald fill
+        steps = max(60, w // 3)
+        curve_path = QPainterPath()
+        fill_path = QPainterPath()
+        first_x = self._freq_to_x(self.MIN_FREQ)
+        fill_path.moveTo(first_x, y0)
+
+        for i in range(steps + 1):
+            frac = i / steps
+            freq = self.MIN_FREQ * math.pow(self.MAX_FREQ / self.MIN_FREQ, frac)
+            x = self._freq_to_x(freq)
+            y = self._db_to_y(evaluate_eq_response_db(self._fx, freq))
+            if i == 0:
+                curve_path.moveTo(x, y)
+            else:
+                curve_path.lineTo(x, y)
+            fill_path.lineTo(x, y)
+
+        fill_path.lineTo(self._freq_to_x(self.MAX_FREQ), y0)
+        fill_path.closeSubpath()
+        painter.fillPath(fill_path, QColor(30, 86, 49, 85))
+        painter.setPen(QPen(QColor("#50C878"), 2))
+        painter.drawPath(curve_path)
+
+        # 5 draggable parametric nodes
+        bands = self._fx.get("eq_bands") or []
+        for idx, band in enumerate(bands[:5]):
+            bx = self._freq_to_x(float(band.get("freq_hz", 1000.0)))
+            by = self._db_to_y(float(band.get("gain_db", 0.0)))
+            color = QColor(BAND_COLORS[idx % len(BAND_COLORS)])
+            if not band.get("enabled"):
+                color.setAlpha(110)
+            radius = 7 if idx == self._selected_band else 5.5
+            painter.setBrush(color)
+            painter.setPen(QPen(QColor("#FFFFFF" if idx == self._selected_band else "#000000"), 1.5))
+            painter.drawEllipse(QPointF(bx, by), radius, radius)
+            painter.setPen(QPen(QColor("#E6ECE8"), 1))
+            painter.drawText(int(bx + 7), int(by - 4), str(idx + 1))
+
+    def mousePressEvent(self, event) -> None:
+        if not self._fx:
+            return
+        pos = event.position()
+        bands = self._fx.get("eq_bands") or []
+        best_idx = None
+        best_dist = 18.0
+        for idx, band in enumerate(bands[:5]):
+            bx = self._freq_to_x(float(band.get("freq_hz", 1000.0)))
+            by = self._db_to_y(float(band.get("gain_db", 0.0)))
+            d = math.hypot(pos.x() - bx, pos.y() - by)
+            if d < best_dist:
+                best_dist = d
+                best_idx = idx
+        if best_idx is not None:
+            self._selected_band = best_idx
+            self._drag_band = best_idx
+            self.eq_changed.emit()
+            self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self._fx or self._drag_band is None:
+            return
+        bands = self._fx.get("eq_bands") or []
+        if 0 <= self._drag_band < len(bands):
+            pos = event.position()
+            bands[self._drag_band]["enabled"] = True
+            bands[self._drag_band]["freq_hz"] = self._x_to_freq(pos.x())
+            bands[self._drag_band]["gain_db"] = self._y_to_db(pos.y())
+            self.eq_changed.emit()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_band = None
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if not self._fx:
+            return
+        bands = self._fx.get("eq_bands") or []
+        if 0 <= self._selected_band < len(bands):
+            b = bands[self._selected_band]
+            b["enabled"] = not bool(b.get("enabled", False))
+            if not b["enabled"]:
+                b["gain_db"] = 0.0
+            self.eq_changed.emit()
+            self.update()
+
+    def wheelEvent(self, event) -> None:
+        if not self._fx:
+            return
+        bands = self._fx.get("eq_bands") or []
+        if 0 <= self._selected_band < len(bands):
+            delta = event.angleDelta().y()
+            b = bands[self._selected_band]
+            bw = float(b.get("bandwidth_hz", 200.0))
+            factor = 1.12 if delta > 0 else 0.89
+            b["bandwidth_hz"] = round(max(15.0, min(5000.0, bw * factor)), 1)
+            b["enabled"] = True
+            self.eq_changed.emit()
+            self.update()
+
+
+class WaveformWidget(QWidget):
+    """5-layer QPainter waveform with big Start/End trim handles, track scrub, and gated volume dots."""
+
+    volume_points_changed = Signal()
+    trim_changed = Signal(int, int)
+    scrub_requested = Signal(float)  # position_ms
+
+    TRIM_HIT_PX = 14
+    HANDLE_W = 16
+    HANDLE_H = 22
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(180)
+        self.setMouseTracking(True)
         self._cue: AudioCue | None = None
         self._waveform: WaveformData | None = None
         self._playhead_ms: float = 0.0
+        self._edit_volume_mode: bool = False
         self._drag_dot_idx: int | None = None
         self._drag_trim: str | None = None  # "start" | "end"
+        self._scrubbing: bool = False
+
+    def set_edit_volume_mode(self, enabled: bool) -> None:
+        self._edit_volume_mode = bool(enabled)
+        self.update()
 
     def set_cue(self, cue: AudioCue | None, waveform: WaveformData | None) -> None:
         self._cue = cue
@@ -74,22 +297,31 @@ class WaveformWidget(QWidget):
         return int(round(frac * dur))
 
     def _db_to_y(self, db: float) -> float:
-        # Map [+12 dB .. -60 dB] -> [12 px .. height-12 px]
         clamped = max(-60.0, min(12.0, db))
         norm = (12.0 - clamped) / 72.0
-        return 14.0 + norm * max(10.0, self.height() - 28.0)
+        return 16.0 + norm * max(10.0, self.height() - 32.0)
 
     def _y_to_db(self, y: float) -> float:
-        h = max(10.0, self.height() - 28.0)
-        norm = max(0.0, min(1.0, (y - 14.0) / h))
+        h = max(10.0, self.height() - 32.0)
+        norm = max(0.0, min(1.0, (y - 16.0) / h))
         return round(12.0 - norm * 72.0, 1)
+
+    def trim_handle_rects(self) -> tuple[QRectF, QRectF]:
+        """Return (start_top_rect, end_top_rect) for big grab handles."""
+        if self._cue is None:
+            return QRectF(), QRectF()
+        dur = self._duration_ms()
+        sx = self._ms_to_x(self._cue.start_time_ms)
+        ex = self._ms_to_x(self._cue.end_time_ms if self._cue.end_time_ms > 0 else dur)
+        start_rect = QRectF(max(0.0, sx), 0.0, self.HANDLE_W, self.HANDLE_H)
+        end_rect = QRectF(max(0.0, ex - self.HANDLE_W), 0.0, self.HANDLE_W, self.HANDLE_H)
+        return start_rect, end_rect
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
         painter.fillRect(self.rect(), QColor("#040605"))
-
         dur = self._duration_ms()
 
         # Layer 1: Subtle grid markings & millisecond ruler
@@ -106,7 +338,7 @@ class WaveformWidget(QWidget):
         if self._waveform is not None and self._waveform.bins > 0:
             painter.setPen(QPen(QColor("#1E5631"), 1))
             bins = self._waveform.bins
-            amp_h = (h - 24) / 2.0
+            amp_h = (h - 28) / 2.0
             for px in range(w):
                 b_idx = min(bins - 1, int((px / max(1, w)) * bins))
                 y_top = mid_y - float(self._waveform.maxs[b_idx]) * amp_h
@@ -116,7 +348,7 @@ class WaveformWidget(QWidget):
         if self._cue is None:
             return
 
-        # Layer 3: Semi-transparent dark overlay outside Start/End trim flags
+        # Layer 3: Semi-transparent dark overlay + BIG Start/End trim handles
         start_x = self._ms_to_x(self._cue.start_time_ms)
         end_ms = self._cue.end_time_ms if self._cue.end_time_ms > 0 else dur
         end_x = self._ms_to_x(end_ms)
@@ -125,21 +357,35 @@ class WaveformWidget(QWidget):
             painter.fillRect(0, 0, int(start_x), h, shade)
         if end_x < w:
             painter.fillRect(int(end_x), 0, int(w - end_x), h, shade)
-        painter.setPen(QPen(QColor("#50C878"), 2))
+
+        painter.setPen(QPen(QColor("#50C878"), 2.5))
         painter.drawLine(int(start_x), 0, int(start_x), h)
-        painter.setPen(QPen(QColor("#FF3B30"), 2))
+        painter.setPen(QPen(QColor("#FF3B30"), 2.5))
         painter.drawLine(int(end_x), 0, int(end_x), h)
+
+        start_top, end_top = self.trim_handle_rects()
+        start_bot = QRectF(start_top.left(), h - self.HANDLE_H, self.HANDLE_W, self.HANDLE_H)
+        end_bot = QRectF(end_top.left(), h - self.HANDLE_H, self.HANDLE_W, self.HANDLE_H)
+
+        for r in (start_top, start_bot):
+            painter.fillRect(r, QColor("#50C878"))
+            painter.setPen(QPen(QColor("#000000"), 1.5))
+            painter.drawText(r, Qt.AlignCenter, "▶")
+        for r in (end_top, end_bot):
+            painter.fillRect(r, QColor("#FF3B30"))
+            painter.setPen(QPen(QColor("#FFFFFF"), 1.5))
+            painter.drawText(r, Qt.AlignCenter, "◀")
 
         # Layer 4: Vertical devamp slice markers with label flags
         for sl in self._cue.slices:
             sx = int(self._ms_to_x(float(sl.get("time_ms", 0))))
             painter.setPen(QPen(QColor("#E5A00D"), 1.5, Qt.DashLine))
             painter.drawLine(sx, 0, sx, h)
-            painter.fillRect(sx, 14, 52, 16, QColor("#6B4C11"))
+            painter.fillRect(sx, 24, 52, 16, QColor("#6B4C11"))
             painter.setPen(QPen(QColor("#E6ECE8"), 1))
-            painter.drawText(sx + 3, 26, str(sl.get("label", "Slice"))[:7])
+            painter.drawText(sx + 3, 36, str(sl.get("label", "Slice"))[:7])
 
-        # Layer 5: Anti-aliased volume curve with draggable control dots & 60Hz playhead
+        # Layer 5: Anti-aliased volume curve + dots + 60Hz playhead
         pts = sorted(self._cue.volume_points, key=lambda p: float(p.get("time_ms", 0)))
         if pts:
             path = QPainterPath()
@@ -152,66 +398,98 @@ class WaveformWidget(QWidget):
                     path.moveTo(x, y)
                 else:
                     path.lineTo(x, y)
-            painter.setPen(QPen(QColor("#50C878"), 2))
+            pen_color = QColor("#50C878") if self._edit_volume_mode else QColor(80, 200, 120, 140)
+            painter.setPen(QPen(pen_color, 2))
             painter.drawPath(path)
 
-            for p in pts:
-                dx = self._ms_to_x(float(p.get("time_ms", 0)))
-                dy = self._db_to_y(float(p.get("db_value", 0.0)))
-                painter.setBrush(QColor("#50C878"))
-                painter.setPen(QPen(QColor("#000000"), 1.5))
-                painter.drawEllipse(QPointF(dx, dy), 5, 5)
+            if self._edit_volume_mode:
+                for p in pts:
+                    dx = self._ms_to_x(float(p.get("time_ms", 0)))
+                    dy = self._db_to_y(float(p.get("db_value", 0.0)))
+                    painter.setBrush(QColor("#50C878"))
+                    painter.setPen(QPen(QColor("#000000"), 1.5))
+                    painter.drawEllipse(QPointF(dx, dy), 5.5, 5.5)
 
         play_x = int(self._ms_to_x(self._playhead_ms))
         painter.setPen(QPen(QColor("#E6ECE8"), 2))
         painter.drawLine(play_x, 0, play_x, h)
+        tri = QPolygonF([QPointF(play_x - 6, 0), QPointF(play_x + 6, 0), QPointF(play_x, 10)])
+        painter.setBrush(QBrush(QColor("#E6ECE8")))
+        painter.setPen(Qt.NoPen)
+        painter.drawPolygon(tri)
+
+    def _hit_trim_handle(self, pos: QPointF) -> str | None:
+        if self._cue is None:
+            return None
+        dur = self._duration_ms()
+        start_x = self._ms_to_x(self._cue.start_time_ms)
+        end_x = self._ms_to_x(self._cue.end_time_ms if self._cue.end_time_ms > 0 else dur)
+        start_top, end_top = self.trim_handle_rects()
+        h = self.height()
+        start_bot = QRectF(start_top.left(), h - self.HANDLE_H, self.HANDLE_W, self.HANDLE_H)
+        end_bot = QRectF(end_top.left(), h - self.HANDLE_H, self.HANDLE_W, self.HANDLE_H)
+
+        if start_top.contains(pos) or start_bot.contains(pos) or abs(pos.x() - start_x) <= self.TRIM_HIT_PX:
+            return "start"
+        if end_top.contains(pos) or end_bot.contains(pos) or abs(pos.x() - end_x) <= self.TRIM_HIT_PX:
+            return "end"
+        return None
 
     def mousePressEvent(self, event) -> None:
         if self._cue is None:
             return
         pos = event.position()
-        dur = self._duration_ms()
-        start_x = self._ms_to_x(self._cue.start_time_ms)
-        end_x = self._ms_to_x(self._cue.end_time_ms if self._cue.end_time_ms > 0 else dur)
-
-        if abs(pos.x() - start_x) < 7:
-            self._drag_trim = "start"
-            return
-        if abs(pos.x() - end_x) < 7:
-            self._drag_trim = "end"
+        trim_hit = self._hit_trim_handle(pos)
+        if trim_hit is not None:
+            self._drag_trim = trim_hit
             return
 
-        for idx, pt in enumerate(self._cue.volume_points):
-            px = self._ms_to_x(float(pt.get("time_ms", 0)))
-            py = self._db_to_y(float(pt.get("db_value", 0.0)))
-            if abs(pos.x() - px) <= 8 and abs(pos.y() - py) <= 8:
-                if event.button() == Qt.RightButton and len(self._cue.volume_points) > 1:
-                    self._cue.volume_points.pop(idx)
-                    self.volume_points_changed.emit()
-                    self.update()
+        if self._edit_volume_mode:
+            for idx, pt in enumerate(self._cue.volume_points):
+                px = self._ms_to_x(float(pt.get("time_ms", 0)))
+                py = self._db_to_y(float(pt.get("db_value", 0.0)))
+                if abs(pos.x() - px) <= 9 and abs(pos.y() - py) <= 9:
+                    if event.button() == Qt.RightButton and len(self._cue.volume_points) > 1:
+                        self._cue.volume_points.pop(idx)
+                        self.volume_points_changed.emit()
+                        self.update()
+                        return
+                    self._drag_dot_idx = idx
                     return
-                self._drag_dot_idx = idx
-                return
 
+            if event.button() == Qt.LeftButton:
+                self._cue.volume_points.append(
+                    {
+                        "time_ms": self._x_to_ms(pos.x()),
+                        "db_value": self._y_to_db(pos.y()),
+                        "curve": "s_curve",
+                    }
+                )
+                self._cue.volume_points.sort(key=lambda p: p["time_ms"])
+                self.volume_points_changed.emit()
+                self.update()
+            return
+
+        # Default mode: Scrub / seek playhead cleanly
         if event.button() == Qt.LeftButton:
-            self._cue.volume_points.append(
-                {
-                    "time_ms": self._x_to_ms(pos.x()),
-                    "db_value": self._y_to_db(pos.y()),
-                    "curve": "s_curve",
-                }
-            )
-            self._cue.volume_points.sort(key=lambda p: p["time_ms"])
-            self.volume_points_changed.emit()
+            self._scrubbing = True
+            ms = float(self._x_to_ms(pos.x()))
+            self._playhead_ms = ms
+            self.scrub_requested.emit(ms)
             self.update()
 
     def mouseMoveEvent(self, event) -> None:
         if self._cue is None:
             return
         pos = event.position()
+        if self._drag_trim is None and self._drag_dot_idx is None and not self._scrubbing:
+            self.setCursor(Qt.SizeHorCursor if self._hit_trim_handle(pos) else Qt.ArrowCursor)
+
         ms = self._x_to_ms(pos.x())
         if self._drag_trim == "start":
-            self._cue.start_time_ms = max(0, ms)
+            dur = self._duration_ms()
+            max_start = (self._cue.end_time_ms if self._cue.end_time_ms > 0 else dur) - 50
+            self._cue.start_time_ms = max(0, min(max_start, ms))
             self.trim_changed.emit(self._cue.start_time_ms, self._cue.end_time_ms)
             self.update()
         elif self._drag_trim == "end":
@@ -223,14 +501,19 @@ class WaveformWidget(QWidget):
             self._cue.volume_points[self._drag_dot_idx]["db_value"] = self._y_to_db(pos.y())
             self.volume_points_changed.emit()
             self.update()
+        elif self._scrubbing:
+            self._playhead_ms = float(ms)
+            self.scrub_requested.emit(float(ms))
+            self.update()
 
     def mouseReleaseEvent(self, event) -> None:
         self._drag_dot_idx = None
         self._drag_trim = None
+        self._scrubbing = False
 
 
 class AudioInspectorWidget(QWidget):
-    """Tab 2: Waveform view, media picker, bus routing, pitch/rate, and 5-band EQ/DSP."""
+    """Tab 2: Waveform scrubber, loop count/infinite, compact Parametric EQ curve, and dialed FX."""
 
     cue_modified = Signal()
 
@@ -246,26 +529,43 @@ class AudioInspectorWidget(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(8)
 
+        # Left (60%): Compact controls + large WaveformWidget
         left = QVBoxLayout()
         top_bar = QHBoxLayout()
-        self.browse_btn = QPushButton("Load Audio File...")
+        self.browse_btn = QPushButton("Load Audio...")
         self.bus_combo = QComboBox()
         self.rate_spin = QDoubleSpinBox()
         self.rate_spin.setRange(0.25, 4.0)
         self.rate_spin.setSingleStep(0.05)
         self.rate_spin.setValue(1.0)
+        self.rate_spin.setSuffix("x")
         self.preserve_pitch_chk = QCheckBox("Preserve Pitch")
-        self.loop_chk = QCheckBox("Loop")
-        self.add_slice_btn = QPushButton("+ Slice @ Playhead")
 
-        top_bar.addWidget(self.browse_btn)
-        top_bar.addWidget(QLabel("Bus:"))
-        top_bar.addWidget(self.bus_combo)
-        top_bar.addWidget(QLabel("Rate:"))
-        top_bar.addWidget(self.rate_spin)
-        top_bar.addWidget(self.preserve_pitch_chk)
-        top_bar.addWidget(self.loop_chk)
-        top_bar.addWidget(self.add_slice_btn)
+        self.loop_chk = QCheckBox("Loop")
+        self.loop_inf_chk = QCheckBox("∞ Inf")
+        self.loop_count_spin = QSpinBox()
+        self.loop_count_spin.setRange(1, 999)
+        self.loop_count_spin.setValue(1)
+        self.loop_count_spin.setPrefix("x")
+
+        self.edit_vol_chk = QCheckBox("Edit Volume Dots")
+        self.edit_vol_chk.setToolTip("Unchecked: click/drag waveform to scrub. Checked: add/drag volume dots.")
+        self.add_slice_btn = QPushButton("+ Slice")
+
+        for w in (
+            self.browse_btn,
+            QLabel("Bus:"),
+            self.bus_combo,
+            QLabel("Speed:"),
+            self.rate_spin,
+            self.preserve_pitch_chk,
+            self.loop_chk,
+            self.loop_inf_chk,
+            self.loop_count_spin,
+            self.edit_vol_chk,
+            self.add_slice_btn,
+        ):
+            top_bar.addWidget(w)
         top_bar.addStretch(1)
         left.addLayout(top_bar)
 
@@ -273,49 +573,138 @@ class AudioInspectorWidget(QWidget):
         left.addWidget(self.waveform, 1)
         root.addLayout(left, 3)
 
-        # Right: 5-Band EQ + HPF/LPF/Comp/Delay/Reverb toggles
-        dsp_box = QGroupBox("5-Band EQ & DSP")
-        dsp_layout = QVBoxLayout(dsp_box)
-        eq_row = QHBoxLayout()
-        self._eq_sliders: list[QSlider] = []
-        self._eq_chks: list[QCheckBox] = []
-        for label in ("100Hz", "350Hz", "1kHz", "3.5k", "10k"):
-            col = QVBoxLayout()
-            chk = QCheckBox(label)
-            sl = QSlider(Qt.Vertical)
-            sl.setRange(-18, 18)
-            sl.setValue(0)
-            col.addWidget(chk)
-            col.addWidget(sl, 1)
-            eq_row.addLayout(col)
-            self._eq_chks.append(chk)
-            self._eq_sliders.append(sl)
-        dsp_layout.addLayout(eq_row, 1)
+        # Right (40%): Compact Sub-Tabbed DSP Box (Parametric EQ Curve | Pitch & Comp | Delay & Reverb)
+        dsp_tabs = QTabWidget()
 
-        fx_form = QFormLayout()
-        self.hpf_chk = QCheckBox("HPF 35Hz")
-        self.lpf_chk = QCheckBox("LPF 12kHz")
-        self.comp_chk = QCheckBox("Compressor (-12dB)")
-        self.delay_chk = QCheckBox("Delay (250ms)")
-        self.reverb_chk = QCheckBox("Reverb")
-        fx_form.addRow(self.hpf_chk, self.lpf_chk)
-        fx_form.addRow(self.comp_chk, self.delay_chk)
+        # Sub-Tab 1: Interactive Parametric EQ + Band Width + HPF/LPF
+        eq_tab = QWidget()
+        eq_l = QVBoxLayout(eq_tab)
+        eq_l.setContentsMargins(4, 4, 4, 4)
+        self.eq_widget = ParametricEQWidget()
+        eq_l.addWidget(self.eq_widget, 1)
+
+        band_row = QHBoxLayout()
+        self.eq_readout = QLabel("Band 1: 100 Hz | 0.0 dB | W: 60 Hz")
+        self.eq_width_slider = QSlider(Qt.Horizontal)
+        self.eq_width_slider.setRange(15, 4000)
+        self.eq_width_slider.setValue(60)
+        band_row.addWidget(self.eq_readout, 1)
+        band_row.addWidget(QLabel("Width:"))
+        band_row.addWidget(self.eq_width_slider, 1)
+        eq_l.addLayout(band_row)
+
+        filt_row = QHBoxLayout()
+        self.hpf_chk = QCheckBox("HPF")
+        self.hpf_freq_spin = QSpinBox()
+        self.hpf_freq_spin.setRange(20, 2000)
+        self.hpf_freq_spin.setSuffix(" Hz")
+        self.lpf_chk = QCheckBox("LPF")
+        self.lpf_freq_spin = QSpinBox()
+        self.lpf_freq_spin.setRange(1000, 20000)
+        self.lpf_freq_spin.setSingleStep(500)
+        self.lpf_freq_spin.setSuffix(" Hz")
+        for w in (self.hpf_chk, self.hpf_freq_spin, self.lpf_chk, self.lpf_freq_spin):
+            filt_row.addWidget(w)
+        eq_l.addLayout(filt_row)
+        dsp_tabs.addTab(eq_tab, "Parametric EQ")
+
+        # Sub-Tab 2: Pitch & Compressor Dials
+        dyn_tab = QWidget()
+        dyn_form = QFormLayout(dyn_tab)
+        self.pitch_slider = self._make_slider(-120, 120, 0)  # tenths of semitone
+        self.pitch_lbl = QLabel("0.0 st")
+        self.comp_chk = QCheckBox("Enable Compressor")
+        self.comp_thresh_slider = self._make_slider(-40, 0, -12)
+        self.comp_thresh_lbl = QLabel("-12 dB")
+        self.comp_ratio_slider = self._make_slider(10, 120, 30)  # tenths
+        self.comp_ratio_lbl = QLabel("3.0:1")
+
+        dyn_form.addRow("Pitch Shift:", self._pair(self.pitch_slider, self.pitch_lbl))
+        dyn_form.addRow(self.comp_chk)
+        dyn_form.addRow("Comp Thresh:", self._pair(self.comp_thresh_slider, self.comp_thresh_lbl))
+        dyn_form.addRow("Comp Ratio:", self._pair(self.comp_ratio_slider, self.comp_ratio_lbl))
+        dsp_tabs.addTab(dyn_tab, "Pitch & Comp")
+
+        # Sub-Tab 3: Delay & Reverb Dials
+        fx_tab = QWidget()
+        fx_form = QFormLayout(fx_tab)
+        self.delay_chk = QCheckBox("Enable Delay / Echo")
+        self.delay_ms_slider = self._make_slider(10, 2000, 250)
+        self.delay_ms_lbl = QLabel("250 ms")
+        self.delay_fb_slider = self._make_slider(0, 95, 30)
+        self.delay_fb_lbl = QLabel("30%")
+        self.delay_mix_slider = self._make_slider(0, 100, 20)
+        self.delay_mix_lbl = QLabel("20%")
+
+        self.reverb_chk = QCheckBox("Enable Reverb")
+        self.rev_room_slider = self._make_slider(0, 100, 50)
+        self.rev_room_lbl = QLabel("50%")
+        self.rev_damp_slider = self._make_slider(0, 100, 50)
+        self.rev_damp_lbl = QLabel("50%")
+        self.rev_wet_slider = self._make_slider(0, 100, 30)
+        self.rev_wet_lbl = QLabel("30%")
+
+        fx_form.addRow(self.delay_chk)
+        fx_form.addRow("Delay Time:", self._pair(self.delay_ms_slider, self.delay_ms_lbl))
+        fx_form.addRow("Feedback:", self._pair(self.delay_fb_slider, self.delay_fb_lbl))
+        fx_form.addRow("Delay Mix:", self._pair(self.delay_mix_slider, self.delay_mix_lbl))
         fx_form.addRow(self.reverb_chk)
-        dsp_layout.addLayout(fx_form)
-        root.addWidget(dsp_box, 2)
+        fx_form.addRow("Room Size:", self._pair(self.rev_room_slider, self.rev_room_lbl))
+        fx_form.addRow("Damping:", self._pair(self.rev_damp_slider, self.rev_damp_lbl))
+        fx_form.addRow("Wet / Dry:", self._pair(self.rev_wet_slider, self.rev_wet_lbl))
+        dsp_tabs.addTab(fx_tab, "Delay & Reverb")
 
+        root.addWidget(dsp_tabs, 2)
+
+        # Wire signals
         self.browse_btn.clicked.connect(self._browse_file)
         self.bus_combo.currentTextChanged.connect(self._apply_settings)
         self.rate_spin.valueChanged.connect(self._apply_settings)
         self.preserve_pitch_chk.toggled.connect(self._apply_settings)
         self.loop_chk.toggled.connect(self._apply_settings)
+        self.loop_inf_chk.toggled.connect(self._apply_settings)
+        self.loop_count_spin.valueChanged.connect(self._apply_settings)
+        self.edit_vol_chk.toggled.connect(self.waveform.set_edit_volume_mode)
         self.add_slice_btn.clicked.connect(self._add_slice_at_playhead)
+
         self.waveform.volume_points_changed.connect(self._on_volume_edited)
         self.waveform.trim_changed.connect(lambda _s, _e: self.cue_modified.emit())
-        for chk in (*self._eq_chks, self.hpf_chk, self.lpf_chk, self.comp_chk, self.delay_chk, self.reverb_chk):
-            chk.toggled.connect(self._apply_settings)
-        for sl in self._eq_sliders:
+        self.waveform.scrub_requested.connect(self._on_scrub_requested)
+
+        self.eq_widget.eq_changed.connect(self._on_eq_changed)
+        self.eq_width_slider.valueChanged.connect(self._on_eq_width_slider)
+
+        for w in (self.hpf_chk, self.lpf_chk, self.comp_chk, self.delay_chk, self.reverb_chk):
+            w.toggled.connect(self._apply_settings)
+        for sp in (self.hpf_freq_spin, self.lpf_freq_spin):
+            sp.valueChanged.connect(self._apply_settings)
+        for sl in (
+            self.pitch_slider,
+            self.comp_thresh_slider,
+            self.comp_ratio_slider,
+            self.delay_ms_slider,
+            self.delay_fb_slider,
+            self.delay_mix_slider,
+            self.rev_room_slider,
+            self.rev_damp_slider,
+            self.rev_wet_slider,
+        ):
             sl.valueChanged.connect(self._apply_settings)
+
+    def _make_slider(self, lo: int, hi: int, val: int) -> QSlider:
+        s = QSlider(Qt.Horizontal)
+        s.setRange(lo, hi)
+        s.setValue(val)
+        return s
+
+    def _pair(self, slider: QSlider, lbl: QLabel) -> QWidget:
+        w = QWidget()
+        l = QHBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        lbl.setMinimumWidth(52)
+        l.addWidget(slider, 1)
+        l.addWidget(lbl)
+        return w
 
     def bind_show(self, show: Show, project_root: Path | None = None) -> None:
         self._show = show
@@ -329,6 +718,7 @@ class AudioInspectorWidget(QWidget):
         try:
             if cue is None:
                 self.waveform.set_cue(None, None)
+                self.eq_widget.set_fx(None)
                 return
             idx = self.bus_combo.findText(cue.output_bus)
             if idx >= 0:
@@ -336,15 +726,59 @@ class AudioInspectorWidget(QWidget):
             self.rate_spin.setValue(cue.playback_rate)
             self.preserve_pitch_chk.setChecked(cue.preserve_pitch)
             self.loop_chk.setChecked(cue.loop_enabled)
+            is_inf = cue.loop_count < 0
+            self.loop_inf_chk.setChecked(is_inf)
+            self.loop_count_spin.setValue(1 if is_inf or cue.loop_count < 1 else cue.loop_count)
+            self.loop_count_spin.setEnabled(cue.loop_enabled and not is_inf)
+            self.loop_inf_chk.setEnabled(cue.loop_enabled)
+
             fx = cue.fx or {}
-            self.hpf_chk.setChecked(bool((fx.get("hpf") or {}).get("enabled", False)))
-            self.lpf_chk.setChecked(bool((fx.get("lpf") or {}).get("enabled", False)))
-            self.comp_chk.setChecked(bool((fx.get("compressor") or {}).get("enabled", False)))
-            self.delay_chk.setChecked(bool((fx.get("delay") or {}).get("enabled", False)))
-            self.reverb_chk.setChecked(bool((fx.get("reverb") or {}).get("enabled", False)))
-            for i, band in enumerate((fx.get("eq_bands") or [])[:5]):
-                self._eq_chks[i].setChecked(bool(band.get("enabled", False)))
-                self._eq_sliders[i].setValue(int(round(float(band.get("gain_db", 0.0)))))
+            self.eq_widget.set_fx(fx)
+            self._sync_eq_readout()
+
+            hpf = fx.get("hpf") or {}
+            self.hpf_chk.setChecked(bool(hpf.get("enabled", False)))
+            self.hpf_freq_spin.setValue(int(round(float(hpf.get("freq_hz", 35.0)))))
+            lpf = fx.get("lpf") or {}
+            self.lpf_chk.setChecked(bool(lpf.get("enabled", False)))
+            self.lpf_freq_spin.setValue(int(round(float(lpf.get("freq_hz", 20000.0)))))
+
+            pitch_st = float(fx.get("pitch_semitones", 0.0))
+            self.pitch_slider.setValue(int(round(pitch_st * 10)))
+            self.pitch_lbl.setText(f"{pitch_st:+.1f} st")
+
+            comp = fx.get("compressor") or {}
+            self.comp_chk.setChecked(bool(comp.get("enabled", False)))
+            t_db = int(round(float(comp.get("threshold_db", -12.0))))
+            ratio = float(comp.get("ratio", 3.0))
+            self.comp_thresh_slider.setValue(t_db)
+            self.comp_thresh_lbl.setText(f"{t_db} dB")
+            self.comp_ratio_slider.setValue(int(round(ratio * 10)))
+            self.comp_ratio_lbl.setText(f"{ratio:.1f}:1")
+
+            delay = fx.get("delay") or {}
+            self.delay_chk.setChecked(bool(delay.get("enabled", False)))
+            d_ms = int(round(float(delay.get("delay_ms", 250))))
+            d_fb = int(round(float(delay.get("feedback", 0.3)) * 100))
+            d_mix = int(round(float(delay.get("mix", 0.2)) * 100))
+            self.delay_ms_slider.setValue(d_ms)
+            self.delay_ms_lbl.setText(f"{d_ms} ms")
+            self.delay_fb_slider.setValue(d_fb)
+            self.delay_fb_lbl.setText(f"{d_fb}%")
+            self.delay_mix_slider.setValue(d_mix)
+            self.delay_mix_lbl.setText(f"{d_mix}%")
+
+            rev = fx.get("reverb") or {}
+            self.reverb_chk.setChecked(bool(rev.get("enabled", False)))
+            r_room = int(round(float(rev.get("room_size", 0.5)) * 100))
+            r_damp = int(round(float(rev.get("damping", 0.5)) * 100))
+            r_wet = int(round(float(rev.get("wet_dry", 0.3)) * 100))
+            self.rev_room_slider.setValue(r_room)
+            self.rev_room_lbl.setText(f"{r_room}%")
+            self.rev_damp_slider.setValue(r_damp)
+            self.rev_damp_lbl.setText(f"{r_damp}%")
+            self.rev_wet_slider.setValue(r_wet)
+            self.rev_wet_lbl.setText(f"{r_wet}%")
 
             self.waveform.set_cue(cue, None)
             resolved = resolve_media_path(cue.file_path, self._project_root)
@@ -387,9 +821,48 @@ class AudioInspectorWidget(QWidget):
         self.waveform.update()
         self.cue_modified.emit()
 
+    def _on_scrub_requested(self, pos_ms: float) -> None:
+        if self._cue:
+            self._audio.seek_ms(self._cue.id, pos_ms)
+
     def _on_volume_edited(self) -> None:
         if self._cue:
             self._audio.update_live_envelope(self._cue.id)
+            self.cue_modified.emit()
+
+    def _sync_eq_readout(self) -> None:
+        if self._cue is None:
+            return
+        bands = (self._cue.fx or {}).get("eq_bands") or []
+        idx = self.eq_widget.selected_band
+        if 0 <= idx < len(bands):
+            b = bands[idx]
+            f = float(b.get("freq_hz", 1000.0))
+            g = float(b.get("gain_db", 0.0))
+            bw = float(b.get("bandwidth_hz", 200.0))
+            self.eq_readout.setText(f"B{idx + 1}: {f:.0f} Hz | {g:+.1f} dB | W: {bw:.0f} Hz")
+            self.eq_width_slider.blockSignals(True)
+            self.eq_width_slider.setValue(int(round(max(15, min(4000, bw)))))
+            self.eq_width_slider.blockSignals(False)
+
+    def _on_eq_changed(self) -> None:
+        if self._cue is None:
+            return
+        self._sync_eq_readout()
+        self._audio.update_live_dsp(self._cue.id)
+        self.cue_modified.emit()
+
+    def _on_eq_width_slider(self, width_hz: int) -> None:
+        if self._updating or self._cue is None:
+            return
+        bands = (self._cue.fx or {}).get("eq_bands") or []
+        idx = self.eq_widget.selected_band
+        if 0 <= idx < len(bands):
+            bands[idx]["bandwidth_hz"] = float(width_hz)
+            bands[idx]["enabled"] = True
+            self._sync_eq_readout()
+            self.eq_widget.update()
+            self._audio.update_live_dsp(self._cue.id)
             self.cue_modified.emit()
 
     def _apply_settings(self) -> None:
@@ -399,13 +872,42 @@ class AudioInspectorWidget(QWidget):
         self._cue.playback_rate = self.rate_spin.value()
         self._cue.preserve_pitch = self.preserve_pitch_chk.isChecked()
         self._cue.loop_enabled = self.loop_chk.isChecked()
+        is_inf = self.loop_inf_chk.isChecked()
+        self.loop_inf_chk.setEnabled(self._cue.loop_enabled)
+        self.loop_count_spin.setEnabled(self._cue.loop_enabled and not is_inf)
+        self._cue.loop_count = -1 if is_inf else self.loop_count_spin.value()
+
         fx = self._cue.fx
+        fx["pitch_semitones"] = self.pitch_slider.value() / 10.0
+        self.pitch_lbl.setText(f"{fx['pitch_semitones']:+.1f} st")
+
         fx["hpf"]["enabled"] = self.hpf_chk.isChecked()
+        fx["hpf"]["freq_hz"] = float(self.hpf_freq_spin.value())
         fx["lpf"]["enabled"] = self.lpf_chk.isChecked()
+        fx["lpf"]["freq_hz"] = float(self.lpf_freq_spin.value())
+
         fx["compressor"]["enabled"] = self.comp_chk.isChecked()
+        fx["compressor"]["threshold_db"] = float(self.comp_thresh_slider.value())
+        fx["compressor"]["ratio"] = self.comp_ratio_slider.value() / 10.0
+        self.comp_thresh_lbl.setText(f"{self.comp_thresh_slider.value()} dB")
+        self.comp_ratio_lbl.setText(f"{fx['compressor']['ratio']:.1f}:1")
+
         fx["delay"]["enabled"] = self.delay_chk.isChecked()
+        fx["delay"]["delay_ms"] = self.delay_ms_slider.value()
+        fx["delay"]["feedback"] = self.delay_fb_slider.value() / 100.0
+        fx["delay"]["mix"] = self.delay_mix_slider.value() / 100.0
+        self.delay_ms_lbl.setText(f"{self.delay_ms_slider.value()} ms")
+        self.delay_fb_lbl.setText(f"{self.delay_fb_slider.value()}%")
+        self.delay_mix_lbl.setText(f"{self.delay_mix_slider.value()}%")
+
         fx["reverb"]["enabled"] = self.reverb_chk.isChecked()
-        for i in range(5):
-            fx["eq_bands"][i]["enabled"] = self._eq_chks[i].isChecked()
-            fx["eq_bands"][i]["gain_db"] = float(self._eq_sliders[i].value())
+        fx["reverb"]["room_size"] = self.rev_room_slider.value() / 100.0
+        fx["reverb"]["damping"] = self.rev_damp_slider.value() / 100.0
+        fx["reverb"]["wet_dry"] = self.rev_wet_slider.value() / 100.0
+        self.rev_room_lbl.setText(f"{self.rev_room_slider.value()}%")
+        self.rev_damp_lbl.setText(f"{self.rev_damp_slider.value()}%")
+        self.rev_wet_lbl.setText(f"{self.rev_wet_slider.value()}%")
+
+        self.eq_widget.update()
+        self._audio.update_live_dsp(self._cue.id)
         self.cue_modified.emit()
