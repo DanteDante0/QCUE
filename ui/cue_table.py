@@ -1,0 +1,284 @@
+"""High-performance Cue Table model, custom status/color delegates, and focus safety."""
+
+from __future__ import annotations
+
+import time
+from typing import Callable
+
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QModelIndex,
+    QRect,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTableView,
+)
+
+from core.engine import CueEngine
+from core.show_model import BaseCue, CueState, Show
+
+
+COL_ARMED = 0
+COL_NUMBER = 1
+COL_NAME = 2
+COL_NOTES = 3
+COL_TARGET = 4
+COL_PRE_WAIT = 5
+COL_DURATION = 6
+COL_POST_WAIT = 7
+COL_FOLLOW = 8
+COL_HOTKEY = 9
+COL_STATUS = 10
+
+COLUMNS = [
+    "Armed",
+    "Cue #",
+    "Name",
+    "Notes",
+    "Target / Path",
+    "Pre-Wait",
+    "Duration",
+    "Post-Wait",
+    "Follow",
+    "Hotkey",
+    "Status",
+]
+
+
+def _fmt_ms(ms: int) -> str:
+    if ms <= 0:
+        return "0.0s"
+    return f"{ms / 1000.0:.2f}s"
+
+
+class CueTableModel(QAbstractTableModel):
+    """Qt table model wrapping Show.cues and CueEngine live runtime states."""
+
+    cue_edited = Signal(str, str, object, object)  # cue_id, field, old_val, new_val
+
+    def __init__(self, engine: CueEngine, parent=None) -> None:
+        super().__init__(parent)
+        self._engine = engine
+        self._locked = False
+
+    def set_locked(self, locked: bool) -> None:
+        self._locked = bool(locked)
+
+    def refresh_all(self) -> None:
+        self.beginResetModel()
+        self.endResetModel()
+
+    def refresh_cue(self, cue_id: str) -> None:
+        idx = self._engine.show.cue_index(cue_id)
+        if idx >= 0:
+            top_left = self.index(idx, 0)
+            bottom_right = self.index(idx, len(COLUMNS) - 1)
+            self.dataChanged.emit(top_left, bottom_right)
+
+    def refresh_status_column(self) -> None:
+        rows = len(self._engine.show.cues)
+        if rows > 0:
+            self.dataChanged.emit(
+                self.index(0, COL_STATUS),
+                self.index(rows - 1, COL_STATUS),
+            )
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._engine.show.cues)
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        if parent.isValid():
+            return 0
+        return len(COLUMNS)
+
+    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return COLUMNS[section]
+        return None
+
+    def cue_at(self, row: int) -> BaseCue | None:
+        cues = self._engine.show.cues
+        if 0 <= row < len(cues):
+            return cues[row]
+        return None
+
+    def flags(self, index: QModelIndex) -> Qt.ItemFlags:
+        if not index.isValid():
+            return Qt.NoItemFlags
+        base = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        if self._locked:
+            return base
+        col = index.column()
+        if col == COL_ARMED:
+            return base | Qt.ItemIsUserCheckable
+        if col in (COL_NUMBER, COL_NAME, COL_NOTES, COL_HOTKEY):
+            return base | Qt.ItemIsEditable
+        return base
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        cue = self.cue_at(index.row())
+        if cue is None:
+            return None
+        col = index.column()
+        rt = self._engine.get_runtime(cue.id)
+        is_standby = cue.id == self._engine.standby_cue_id
+
+        if role == Qt.UserRole:
+            return cue
+
+        if role == Qt.CheckStateRole and col == COL_ARMED:
+            return Qt.Checked if cue.armed else Qt.Unchecked
+
+        if role == Qt.BackgroundRole:
+            if rt.state == CueState.RUNNING:
+                return QColor("#1E5631")
+            if rt.state == CueState.PAUSED:
+                return QColor("#4A3A10")
+            if is_standby:
+                return QColor("#132A1B")
+            return None
+
+        if role == Qt.ForegroundRole:
+            if not cue.armed:
+                return QColor("#5D6B62")
+            if rt.state == CueState.ERROR:
+                return QColor("#FF3B30")
+            return QColor("#E6ECE8")
+
+        if role == Qt.DisplayRole or role == Qt.EditRole:
+            if col == COL_NUMBER:
+                return cue.number
+            if col == COL_NAME:
+                return cue.name
+            if col == COL_NOTES:
+                return cue.notes
+            if col == COL_TARGET:
+                if cue.file_path:
+                    return cue.file_path
+                if cue.target_cue_id:
+                    tgt = self._engine.show.get_cue(cue.target_cue_id)
+                    return f"-> {tgt.number}: {tgt.name}" if tgt else f"-> {cue.target_cue_id[:8]}"
+                return cue.type.upper()
+            if col == COL_PRE_WAIT:
+                return _fmt_ms(cue.pre_wait_ms)
+            if col == COL_DURATION:
+                return _fmt_ms(cue.duration_ms)
+            if col == COL_POST_WAIT:
+                return _fmt_ms(cue.post_wait_ms)
+            if col == COL_FOLLOW:
+                return cue.follow_mode
+            if col == COL_HOTKEY:
+                return cue.hotkey or ""
+            if col == COL_STATUS:
+                return rt.state.value
+        return None
+
+    def setData(self, index: QModelIndex, value, role: int = Qt.EditRole) -> bool:
+        if self._locked or not index.isValid():
+            return False
+        cue = self.cue_at(index.row())
+        if cue is None:
+            return False
+        col = index.column()
+        if col == COL_ARMED and role == Qt.CheckStateRole:
+            new_val = Qt.CheckState(value) == Qt.Checked
+            if cue.armed != new_val:
+                self.cue_edited.emit(cue.id, "armed", cue.armed, new_val)
+            return True
+        if role == Qt.EditRole:
+            text = str(value).strip()
+            field_map = {
+                COL_NUMBER: "number",
+                COL_NAME: "name",
+                COL_NOTES: "notes",
+                COL_HOTKEY: "hotkey",
+            }
+            field_name = field_map.get(col)
+            if field_name:
+                old_val = getattr(cue, field_name)
+                new_val = (text or None) if field_name == "hotkey" else text
+                if old_val != new_val:
+                    self.cue_edited.emit(cue.id, field_name, old_val, new_val)
+                return True
+        return False
+
+
+class CueRowDelegate(QStyledItemDelegate):
+    """Paints cue color indicator bars, standby playhead markers, and live status progress."""
+
+    def __init__(self, engine: CueEngine, parent=None) -> None:
+        super().__init__(parent)
+        self._engine = engine
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        super().paint(painter, option, index)
+        cue: BaseCue | None = index.data(Qt.UserRole)
+        if cue is None:
+            return
+
+        col = index.column()
+        if col == COL_ARMED:
+            # Left color tag stripe + standby chevron
+            bar_rect = QRect(option.rect.left(), option.rect.top() + 1, 5, option.rect.height() - 2)
+            painter.fillRect(bar_rect, QColor(cue.color or "#3A3A3C"))
+            if cue.id == self._engine.standby_cue_id:
+                painter.save()
+                painter.setPen(QPen(QColor("#50C878"), 2))
+                x = option.rect.left() + 7
+                cy = option.rect.center().y()
+                painter.drawLine(x, cy - 4, x + 5, cy)
+                painter.drawLine(x + 5, cy, x, cy + 4)
+                painter.restore()
+
+        elif col == COL_STATUS:
+            rt = self._engine.get_runtime(cue.id)
+            if rt.state in (CueState.RUNNING, CueState.PAUSED) and cue.duration_ms > 0:
+                now = time.monotonic_ns()
+                pct = min(1.0, rt.elapsed_ms(now) / max(1, cue.duration_ms))
+                bar_w = int((option.rect.width() - 8) * pct)
+                bar_rect = QRect(option.rect.left() + 4, option.rect.bottom() - 5, bar_w, 3)
+                color = "#E5A00D" if rt.state == CueState.PAUSED else "#50C878"
+                painter.fillRect(bar_rect, QColor(color))
+
+
+class CueTableView(QTableView):
+    """Cue list view with strict focus-return after inline editing (F2)."""
+
+    editor_active_changed = Signal(bool)
+    move_cue_requested = Signal(int, int)
+
+    def __init__(self, engine: CueEngine, parent=None) -> None:
+        super().__init__(parent)
+        self._engine = engine
+        self.setAlternatingRowColors(True)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(28)
+        self.horizontalHeader().setStretchLastSection(True)
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.setItemDelegate(CueRowDelegate(engine, self))
+
+    def edit(self, index: QModelIndex, trigger: QAbstractItemView.EditTrigger, event) -> bool:
+        started = super().edit(index, trigger, event)
+        if started:
+            self.editor_active_changed.emit(True)
+        return started
+
+    def closeEditor(self, editor, hint) -> None:
+        super().closeEditor(editor, hint)
+        self.editor_active_changed.emit(False)
+        self.setFocus(Qt.OtherFocusReason)

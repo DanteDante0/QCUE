@@ -1,0 +1,484 @@
+"""Deterministic CueEngine state machine, Arming/Skip truth table, and GO sequencer."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import dataclass
+import time
+from typing import Any, Callable
+
+from core.artnet import ArtNetEngine
+from core.show_model import (
+    BaseCue,
+    CueState,
+    FollowMode,
+    GroupCue,
+    GroupMode,
+    LightCue,
+    Show,
+)
+
+
+DEFAULT_PRELOAD_CAP = 12
+DOUBLE_PANIC_WINDOW_NS = 500_000_000  # 500 ms
+
+
+@dataclass
+class CueRuntime:
+    """Live runtime tracking for a single cue."""
+
+    cue_id: str
+    state: CueState = CueState.UNLOADED
+    started_ns: int = 0
+    phase_start_ns: int = 0
+    paused_elapsed_ns: int = 0
+    audition: bool = False
+    follow_fired: bool = False
+    error_message: str | None = None
+
+    def elapsed_ms(self, now_ns: int) -> int:
+        if self.state == CueState.PAUSED:
+            return int(self.paused_elapsed_ns // 1_000_000)
+        if self.state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.POST_WAIT):
+            return max(0, int((now_ns - self.phase_start_ns) // 1_000_000))
+        return 0
+
+
+class CueEngine:
+    """Thread-safe cue sequencer driven by a single time.monotonic_ns() clock."""
+
+    def __init__(
+        self,
+        show: Show | None = None,
+        artnet: ArtNetEngine | None = None,
+        preload_cap: int = DEFAULT_PRELOAD_CAP,
+        clock_ns: Callable[[], int] = time.monotonic_ns,
+    ) -> None:
+        self._show = show if show is not None else Show()
+        self._artnet = artnet
+        self._preload_cap = max(2, int(preload_cap))
+        self._clock_ns = clock_ns
+
+        self._runtimes: dict[str, CueRuntime] = {}
+        self._preload_lru: OrderedDict[str, None] = OrderedDict()
+        self._standby_cue_id: str | None = self._first_cue_id()
+
+        self._last_go_ns: int = 0
+        self._last_panic_ns: int = 0
+        self._audition_mode: bool = False
+        self._stage_blackout: bool = False
+
+        self._status_notices: list[str] = []
+        self._on_state_change: Callable[[str], None] | None = None
+        self._on_notice: Callable[[str], None] | None = None
+
+        if self._standby_cue_id:
+            self.load_cue(self._standby_cue_id)
+
+    @property
+    def show(self) -> Show:
+        return self._show
+
+    def set_show(self, show: Show) -> None:
+        """Bind a new Show model and reset standby to the first cue."""
+        self.hard_blackout()
+        self._show = show
+        self._runtimes.clear()
+        self._preload_lru.clear()
+        self._standby_cue_id = self._first_cue_id()
+        if self._artnet is not None:
+            self._artnet.configure_from_show(show)
+        if self._standby_cue_id:
+            self.load_cue(self._standby_cue_id)
+
+    def set_callbacks(
+        self,
+        on_state_change: Callable[[str], None] | None = None,
+        on_notice: Callable[[str], None] | None = None,
+    ) -> None:
+        self._on_state_change = on_state_change
+        self._on_notice = on_notice
+
+    @property
+    def standby_cue_id(self) -> str | None:
+        return self._standby_cue_id
+
+    @property
+    def audition_mode(self) -> bool:
+        return self._audition_mode
+
+    def set_audition_mode(self, enabled: bool) -> None:
+        self._audition_mode = bool(enabled)
+        self._emit_notice(f"Audition / Blind mode {'ON' if enabled else 'OFF'}")
+
+    @property
+    def stage_blackout(self) -> bool:
+        return self._stage_blackout
+
+    def toggle_blackout(self) -> bool:
+        self._stage_blackout = not self._stage_blackout
+        if self._artnet is not None:
+            self._artnet.set_stage_blackout(self._stage_blackout)
+        self._emit_notice(f"Stage Blackout {'ACTIVE' if self._stage_blackout else 'CLEARED'}")
+        return self._stage_blackout
+
+    def get_runtime(self, cue_id: str) -> CueRuntime:
+        rt = self._runtimes.get(cue_id)
+        if rt is None:
+            rt = CueRuntime(cue_id=cue_id)
+            self._runtimes[cue_id] = rt
+        return rt
+
+    def get_state(self, cue_id: str) -> CueState:
+        return self.get_runtime(cue_id).state
+
+    def active_cue_ids(self) -> list[str]:
+        """Return cue IDs currently in PRE_WAIT, RUNNING, PAUSED, or POST_WAIT."""
+        active_states = {CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT}
+        return [cid for cid, rt in self._runtimes.items() if rt.state in active_states]
+
+    def set_standby(self, cue_id: str | None) -> None:
+        """Move the standby cursor without firing and background pre-arm the cue."""
+        if cue_id is None or self._show.get_cue(cue_id) is None:
+            self._standby_cue_id = None
+            return
+        self._standby_cue_id = cue_id
+        self.load_cue(cue_id)
+        self._emit_state(cue_id)
+
+    def move_standby(self, delta: int) -> str | None:
+        """Move standby cursor up (-1) or down (+1) in the cue list."""
+        if not self._show.cues:
+            self._standby_cue_id = None
+            return None
+        idx = self._show.cue_index(self._standby_cue_id)
+        if idx < 0:
+            idx = 0
+        else:
+            idx = max(0, min(len(self._show.cues) - 1, idx + delta))
+        target = self._show.cues[idx].id
+        self.set_standby(target)
+        return target
+
+    def jump_to_cue_number(self, number: str) -> str | None:
+        """Jump standby cursor directly to the matching cue number without firing."""
+        target_num = number.strip()
+        for cue in self._show.cues:
+            if cue.number.strip() == target_num:
+                self.set_standby(cue.id)
+                return cue.id
+        self._emit_notice(f"Cue '{target_num}' not found")
+        return None
+
+    def load_cue(self, cue_id: str) -> CueState:
+        """Pre-arm a cue into memory, enforcing the LRU preload cap for 8GB hardware."""
+        cue = self._show.get_cue(cue_id)
+        if cue is None:
+            return CueState.ERROR
+        rt = self.get_runtime(cue_id)
+        if rt.state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT):
+            return rt.state
+
+        rt.state = CueState.LOADING
+        self._touch_preload_lru(cue_id)
+        rt.state = CueState.LOADED
+        self._emit_state(cue_id)
+        return rt.state
+
+    def unload_cue(self, cue_id: str) -> None:
+        rt = self.get_runtime(cue_id)
+        if rt.state in (CueState.LOADED, CueState.COMPLETED, CueState.STOPPED):
+            rt.state = CueState.UNLOADED
+            self._preload_lru.pop(cue_id, None)
+            self._emit_state(cue_id)
+
+    def _touch_preload_lru(self, cue_id: str) -> None:
+        if cue_id in self._preload_lru:
+            self._preload_lru.move_to_end(cue_id)
+        else:
+            self._preload_lru[cue_id] = None
+
+        while len(self._preload_lru) > self._preload_cap:
+            evict_id, _ = next(iter(self._preload_lru.items()))
+            if evict_id == self._standby_cue_id:
+                self._preload_lru.move_to_end(evict_id)
+                if len(self._preload_lru) <= 1:
+                    break
+                continue
+            cue = self._show.get_cue(evict_id)
+            rt = self.get_runtime(evict_id)
+            if cue and cue.hotkey:
+                self._preload_lru.move_to_end(evict_id)
+                break
+            if rt.state in (CueState.LOADED, CueState.COMPLETED, CueState.STOPPED):
+                rt.state = CueState.UNLOADED
+                self._preload_lru.pop(evict_id, None)
+            else:
+                self._preload_lru.pop(evict_id, None)
+
+    def go(self) -> str | None:
+        """Execute GO (Spacebar) on the standby cue with double-tap debounce and truth-table rules."""
+        now = self._clock_ns()
+        debounce_ns = max(0, int(self._show.settings.go_debounce_ms)) * 1_000_000
+        if self._last_go_ns and (now - self._last_go_ns) < debounce_ns:
+            self._emit_notice("GO debounced (double-tap guard)")
+            return None
+        self._last_go_ns = now
+
+        if not self._standby_cue_id:
+            return None
+
+        cue = self._show.get_cue(self._standby_cue_id)
+        if cue is None:
+            return None
+
+        if not cue.armed:
+            if cue.skip_if_disarmed:
+                # Skip disarmed cues and fire the next armed cue (if any)
+                next_armed = self._find_next_cue(cue.id, require_armed=True)
+                if next_armed is None:
+                    self._standby_cue_id = None
+                    return None
+                cue = next_armed
+            else:
+                # Safety hold: execute no output and step standby forward
+                next_cue = self._find_next_cue(cue.id, require_armed=False)
+                self._standby_cue_id = next_cue.id if next_cue else None
+                if self._standby_cue_id:
+                    self.load_cue(self._standby_cue_id)
+                self._emit_notice(f"Safety hold on disarmed cue {cue.number}; stepped standby")
+                return None
+
+        fired_id = self._trigger_cue(cue, source="go", audition=self._audition_mode, now_ns=now)
+        self._advance_standby_after_go(cue)
+        return fired_id
+
+    def trigger_out_of_band(self, cue_id: str, source: str = "hotkey", audition: bool | None = None) -> str | None:
+        """Fire a cue via Hotkey, OSC, MIDI, or StartCue without moving standby."""
+        cue = self._show.get_cue(cue_id)
+        if cue is None:
+            return None
+        if not cue.armed:
+            self._emit_notice(f"Ignored {source} trigger on disarmed cue {cue.number}")
+            return None
+        use_audition = self._audition_mode if audition is None else audition
+        return self._trigger_cue(cue, source=source, audition=use_audition, now_ns=self._clock_ns())
+
+    def preview_cue(self, cue_id: str) -> str | None:
+        """Preview / Audition cue (V) locally without Stage Output or Art-Net."""
+        cue = self._show.get_cue(cue_id)
+        if cue is None:
+            return None
+        return self._trigger_cue(cue, source="preview", audition=True, now_ns=self._clock_ns())
+
+    def stop_cue(self, cue_id: str) -> None:
+        """Immediately halt playback of the given cue (S)."""
+        rt = self.get_runtime(cue_id)
+        rt.state = CueState.STOPPED
+        if self._artnet is not None:
+            self._artnet.stop_cue(cue_id)
+        self._emit_state(cue_id)
+
+    def pause_resume_cue(self, cue_id: str) -> CueState:
+        """Toggle PAUSED / RUNNING state on a cue (P)."""
+        now = self._clock_ns()
+        rt = self.get_runtime(cue_id)
+        if rt.state == CueState.RUNNING:
+            rt.paused_elapsed_ns = max(0, now - rt.phase_start_ns)
+            rt.state = CueState.PAUSED
+            if self._artnet is not None and not rt.audition:
+                self._artnet.pause_cue(cue_id, now)
+            self._emit_state(cue_id)
+        elif rt.state == CueState.PAUSED:
+            rt.phase_start_ns = now - rt.paused_elapsed_ns
+            rt.state = CueState.RUNNING
+            if self._artnet is not None and not rt.audition:
+                self._artnet.resume_cue(cue_id, now)
+            self._emit_state(cue_id)
+        return rt.state
+
+    def panic(self) -> str:
+        """Handle Escape: single-press smooth fade-out; double-press <500ms hard blackout."""
+        now = self._clock_ns()
+        is_double = self._last_panic_ns and (now - self._last_panic_ns) <= DOUBLE_PANIC_WINDOW_NS
+        self._last_panic_ns = now
+
+        if is_double:
+            self.hard_blackout()
+            self._emit_notice("EMERGENCY HARD BLACKOUT (Double-Escape)")
+            return "hard_blackout"
+
+        fade_ms = max(0, int(self._show.settings.panic_fade_ms))
+        if self._artnet is not None:
+            self._artnet.panic_fade(fade_ms, now)
+        for cid in list(self.active_cue_ids()):
+            rt = self.get_runtime(cid)
+            rt.state = CueState.STOPPED
+            self._emit_state(cid)
+        self._emit_notice(f"PANIC fade-out ({fade_ms} ms)")
+        return "fade_out"
+
+    def hard_blackout(self) -> None:
+        """Kill all active cues and zero all DMX dimmers immediately."""
+        for cid in list(self.active_cue_ids()):
+            rt = self.get_runtime(cid)
+            rt.state = CueState.STOPPED
+            self._emit_state(cid)
+        if self._artnet is not None:
+            self._artnet.hard_blackout()
+
+    def tick(self, now_ns: int | None = None) -> None:
+        """Advance timers for PRE_WAIT, RUNNING, POST_WAIT, and auto-continue chains."""
+        now = self._clock_ns() if now_ns is None else now_ns
+        for cid in list(self._runtimes.keys()):
+            rt = self._runtimes[cid]
+            cue = self._show.get_cue(cid)
+            if cue is None:
+                continue
+
+            if rt.state == CueState.PRE_WAIT:
+                elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
+                if elapsed_ms >= cue.pre_wait_ms:
+                    self._enter_running(cue, rt, now)
+
+            elif rt.state == CueState.RUNNING:
+                elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
+                if cue.follow_mode == FollowMode.AUTO_CONTINUE.value and not rt.follow_fired:
+                    rt.follow_fired = True
+                    self._trigger_follow_after(cue, now)
+                if cue.duration_ms >= 0 and elapsed_ms >= cue.duration_ms:
+                    if cue.post_wait_ms > 0:
+                        rt.state = CueState.POST_WAIT
+                        rt.phase_start_ns = now
+                        self._emit_state(cid)
+                    else:
+                        self._complete_cue(cue, rt, now)
+
+            elif rt.state == CueState.POST_WAIT:
+                elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
+                if elapsed_ms >= cue.post_wait_ms:
+                    self._complete_cue(cue, rt, now)
+
+    def _trigger_cue(self, cue: BaseCue, source: str, audition: bool, now_ns: int) -> str:
+        rt = self.get_runtime(cue.id)
+        rt.started_ns = now_ns
+        rt.audition = audition
+        rt.follow_fired = False
+        rt.error_message = None
+
+        if cue.pre_wait_ms > 0:
+            rt.state = CueState.PRE_WAIT
+            rt.phase_start_ns = now_ns
+            self._emit_state(cue.id)
+            return cue.id
+
+        self._enter_running(cue, rt, now_ns)
+        if (
+            cue.follow_mode == FollowMode.AUTO_CONTINUE.value
+            and source in ("go", "follow")
+            and not rt.follow_fired
+        ):
+            rt.follow_fired = True
+            self._trigger_follow_after(cue, now_ns)
+        return cue.id
+
+    def _enter_running(self, cue: BaseCue, rt: CueRuntime, now_ns: int) -> None:
+        rt.state = CueState.RUNNING
+        rt.phase_start_ns = now_ns
+
+        if cue.type == "light" and isinstance(cue, LightCue):
+            if self._artnet is not None and not rt.audition:
+                self._artnet.trigger_light_cue(
+                    cue.id,
+                    cue.fixture_states,
+                    fade_time_ms=cue.fade_time_ms,
+                    fade_curve=cue.fade_curve,
+                    now_ns=now_ns,
+                )
+        elif cue.type == "start" and cue.target_cue_id:
+            self.trigger_out_of_band(cue.target_cue_id, source="start_cue", audition=rt.audition)
+            if getattr(cue, "advance_standby", False):
+                nxt = self._find_next_cue(cue.target_cue_id, require_armed=False)
+                if nxt:
+                    self.set_standby(nxt.id)
+        elif cue.type == "load" and cue.target_cue_id:
+            self.load_cue(cue.target_cue_id)
+        elif cue.type == "stop" and cue.target_cue_id:
+            self.stop_cue(cue.target_cue_id)
+        elif cue.type == "goto" and cue.target_cue_id:
+            self.set_standby(cue.target_cue_id)
+        elif cue.type == "group" and isinstance(cue, GroupCue):
+            self._execute_group(cue, rt.audition, now_ns)
+
+        self._emit_state(cue.id)
+        if cue.duration_ms == 0 and cue.post_wait_ms == 0 and cue.type in ("start", "load", "stop", "goto", "memo"):
+            self._complete_cue(cue, rt, now_ns)
+
+    def _execute_group(self, group: GroupCue, audition: bool, now_ns: int) -> None:
+        if not group.children:
+            return
+        if group.mode == GroupMode.FIRE_ALL_SIMULTANEOUSLY.value:
+            for child_id in group.children:
+                child = self._show.get_cue(child_id)
+                if child and child.armed:
+                    self._trigger_cue(child, source="group", audition=audition, now_ns=now_ns)
+        elif group.mode == GroupMode.FIRE_FIRST_AND_ENTER.value:
+            first = self._show.get_cue(group.children[0])
+            if first and first.armed:
+                self._trigger_cue(first, source="group", audition=audition, now_ns=now_ns)
+            if len(group.children) > 1:
+                self.set_standby(group.children[1])
+        elif group.mode == GroupMode.PLAYLIST_SEQUENTIAL.value:
+            for child_id in group.children:
+                child = self._show.get_cue(child_id)
+                if child and child.armed:
+                    self._trigger_cue(child, source="group", audition=audition, now_ns=now_ns)
+                    break
+
+    def _complete_cue(self, cue: BaseCue, rt: CueRuntime, now_ns: int) -> None:
+        rt.state = CueState.COMPLETED
+        self._emit_state(cue.id)
+        if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
+            self._trigger_follow_after(cue, now_ns)
+
+    def _trigger_follow_after(self, cue: BaseCue, now_ns: int) -> None:
+        idx = self._show.cue_index(cue.id)
+        if idx < 0:
+            return
+        for candidate in self._show.cues[idx + 1 :]:
+            if candidate.armed:
+                self._trigger_cue(candidate, source="follow", audition=self._audition_mode, now_ns=now_ns)
+                return
+            if not candidate.skip_if_disarmed:
+                # Chain terminates and parks standby cursor on disarmed cue
+                self.set_standby(candidate.id)
+                return
+
+    def _advance_standby_after_go(self, fired_cue: BaseCue) -> None:
+        nxt = self._find_next_cue(fired_cue.id, require_armed=False)
+        while nxt is not None and not nxt.armed and nxt.skip_if_disarmed:
+            nxt = self._find_next_cue(nxt.id, require_armed=False)
+        self._standby_cue_id = nxt.id if nxt else None
+        if self._standby_cue_id:
+            self.load_cue(self._standby_cue_id)
+
+    def _find_next_cue(self, after_cue_id: str, require_armed: bool) -> BaseCue | None:
+        idx = self._show.cue_index(after_cue_id)
+        if idx < 0:
+            return None
+        for cue in self._show.cues[idx + 1 :]:
+            if not require_armed or cue.armed:
+                return cue
+        return None
+
+    def _first_cue_id(self) -> str | None:
+        return self._show.cues[0].id if self._show.cues else None
+
+    def _emit_state(self, cue_id: str) -> None:
+        if self._on_state_change:
+            self._on_state_change(cue_id)
+
+    def _emit_notice(self, message: str) -> None:
+        self._status_notices.append(message)
+        if self._on_notice:
+            self._on_notice(message)

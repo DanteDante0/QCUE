@@ -1,0 +1,591 @@
+"""40Hz multi-universe Art-Net DMX512 engine with HTP/LTP merging and virtual dimmers."""
+
+from __future__ import annotations
+
+import colorsys
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import socket
+import struct
+import threading
+import time
+from typing import Any, Callable
+
+from core.show_model import FadeCurve, PatchedFixture, Show
+
+
+ARTNET_PORT = 6454
+ARTNET_HEADER = b"Art-Net\x00"
+ARTNET_OPCODE_DMX = 0x5000
+ARTNET_PROT_VER = 14
+TICK_PERIOD_NS = 25_000_000  # 40 Hz (25.0 ms)
+HEARTBEAT_NS = 1_000_000_000  # 1 Hz static heartbeat
+
+DIMMER_ROLES = frozenset({"dimmer", "intensity"})
+COLOR_ROLES = frozenset({"red", "green", "blue", "white", "amber", "uv"})
+COLOR_INDEX_BY_ROLE = {"red": 0, "green": 1, "blue": 2, "white": 3, "amber": 4, "uv": 5}
+
+
+def smoothstep(p: float) -> float:
+    """S-curve easing function for smooth theatrical fades."""
+    p = max(0.0, min(1.0, p))
+    return p * p * (3.0 - 2.0 * p)
+
+
+def ease_value(start: float, target: float, progress: float, curve: str) -> float:
+    """Interpolate between start and target using linear or S-curve easing."""
+    p = max(0.0, min(1.0, progress))
+    if curve == FadeCurve.S_CURVE.value:
+        p = smoothstep(p)
+    return start + (target - start) * p
+
+
+def hsv_to_rgbwauv(h_deg: float, s: float, v: float = 1.0) -> list[int]:
+    """Convert HSV (hue 0-360, sat 0-1, val 0-1) into 6-channel [R, G, B, W, A, UV] 0-255."""
+    h = (h_deg % 360.0) / 360.0
+    s = max(0.0, min(1.0, s))
+    v = max(0.0, min(1.0, v))
+    r, g, b = colorsys.hsv_to_rgb(h, s, v)
+
+    # Extract neutral white from minimum RGB component; derive amber from warm red+green
+    white = min(r, g, b) * 0.65
+    amber = max(0.0, min(r, g * 1.4) - white) * 0.8 if (h_deg <= 70.0 or h_deg >= 330.0) else 0.0
+    uv = max(0.0, (b - max(r, g) * 0.5)) * 0.6 if 240.0 <= (h_deg % 360.0) <= 310.0 else 0.0
+
+    vals = [r, g, b, white, amber, uv]
+    return [max(0, min(255, int(round(x * 255.0)))) for x in vals]
+
+
+def split_16bit(value_16bit: int) -> tuple[int, int]:
+    """Split an unsigned 16-bit integer (0-65535) into (coarse, fine) DMX bytes."""
+    clamped = max(0, min(65535, int(value_16bit)))
+    return (clamped >> 8) & 0xFF, clamped & 0xFF
+
+
+def build_artdmx_packet(universe: int, sequence: int, dmx_data: bytes | bytearray) -> bytes:
+    """Build a spec-compliant 530-byte ArtDmx UDP packet."""
+    if len(dmx_data) != 512:
+        padded = bytearray(512)
+        n = min(512, len(dmx_data))
+        padded[:n] = dmx_data[:n]
+        payload = bytes(padded)
+    else:
+        payload = bytes(dmx_data)
+
+    seq_byte = sequence % 256
+    if seq_byte == 0:
+        seq_byte = 1
+
+    return (
+        struct.pack("<8sH", ARTNET_HEADER, ARTNET_OPCODE_DMX)
+        + struct.pack(">HBB", ARTNET_PROT_VER, seq_byte, 0)
+        + struct.pack("<H", universe & 0x7FFF)
+        + struct.pack(">H512s", 512, payload)
+    )
+
+
+def load_fixture_profiles(profiles_path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load fixture personality definitions keyed by profile id."""
+    if profiles_path is None:
+        profiles_path = Path(__file__).resolve().parent.parent / "fixtures" / "profiles.json"
+    raw = json.loads(Path(profiles_path).read_text(encoding="utf-8"))
+    return {p["id"]: p for p in raw.get("profiles", [])}
+
+
+@dataclass
+class _ActiveLightCue:
+    """Internal runtime state of a running or held LightCue."""
+
+    cue_id: str
+    started_ns: int
+    fade_time_ms: int
+    fade_curve: str
+    target_states: dict[str, dict[str, Any]]
+    start_channel_values: dict[tuple[int, int], int] = field(default_factory=dict)
+    order_seq: int = 0
+    paused: bool = False
+    paused_elapsed_ns: int = 0
+
+
+class ArtNetEngine:
+    """40Hz multi-universe Art-Net DMX output engine with HTP/LTP and virtual dimmers."""
+
+    def __init__(
+        self,
+        profiles: dict[str, dict[str, Any]] | None = None,
+        packet_sink: Callable[[int, bytes, str], None] | None = None,
+        enable_socket: bool = True,
+    ) -> None:
+        self._profiles = profiles if profiles is not None else load_fixture_profiles()
+        self._packet_sink = packet_sink
+        self._enable_socket = enable_socket
+        self._lock = threading.RLock()
+
+        self._show: Show | None = None
+        self._universes: dict[int, bytearray] = {0: bytearray(512)}
+        self._last_sent_universes: dict[int, bytes] = {}
+        self._sequences: dict[int, int] = {}
+        self._last_heartbeat_ns: dict[int, int] = {}
+
+        # Lighting arbitration layers
+        self._active_cues: dict[str, _ActiveLightCue] = {}
+        self._ltp_order_counter = 0
+        self._live_overrides: dict[str, dict[str, Any]] = {}
+        self._locate_channels: set[int] = set()
+        self._grand_master: float = 1.0
+        self._stage_blackout: bool = False
+
+        # Dimmer-only panic fade state
+        self._panic_active: bool = False
+        self._panic_start_ns: int = 0
+        self._panic_duration_ms: int = 1500
+        self._panic_dimmer_scale: float = 1.0
+
+        # Network & thread lifecycle
+        self._sock: socket.socket | None = None
+        self._interface_ip: str = "0.0.0.0"
+        self._targets: dict[int, str] = {0: "2.255.255.255"}
+        self._running = False
+        self._thread: threading.Thread | None = None
+        self._last_error: str | None = None
+        self._packets_sent: int = 0
+        self._on_status_change: Callable[[bool, str | None], None] | None = None
+
+    @property
+    def profiles(self) -> dict[str, dict[str, Any]]:
+        """Return loaded fixture personality definitions."""
+        return self._profiles
+
+    @property
+    def packets_sent(self) -> int:
+        """Total ArtDmx packets emitted since start."""
+        with self._lock:
+            return self._packets_sent
+
+    @property
+    def last_error(self) -> str | None:
+        """Most recent socket error string, or None when healthy."""
+        with self._lock:
+            return self._last_error
+
+    @property
+    def is_running(self) -> bool:
+        """True while the 40Hz background thread is active."""
+        return self._running
+
+    def set_status_callback(self, cb: Callable[[bool, str | None], None] | None) -> None:
+        """Register callback invoked when socket health changes."""
+        self._on_status_change = cb
+
+    def configure_from_show(self, show: Show) -> None:
+        """Bind patch, universes, and network settings from a Show model."""
+        with self._lock:
+            self._show = show
+            self._interface_ip = show.settings.artnet_interface_ip or "0.0.0.0"
+            parsed_targets: dict[int, str] = {}
+            for k, ip in (show.settings.artnet_targets or {"0": "2.255.255.255"}).items():
+                try:
+                    parsed_targets[int(k)] = str(ip)
+                except (TypeError, ValueError):
+                    continue
+            self._targets = parsed_targets or {0: "2.255.255.255"}
+
+            universes = {0}
+            for fx in show.patch:
+                universes.add(max(0, int(fx.universe)))
+            for u in parsed_targets:
+                universes.add(max(0, u))
+            for u in universes:
+                self._universes.setdefault(u, bytearray(512))
+
+    def start(self) -> None:
+        """Start the 40Hz Art-Net output worker thread."""
+        with self._lock:
+            if self._running:
+                return
+            self._open_socket()
+            self._running = True
+            self._thread = threading.Thread(
+                target=self._worker_loop, name="ShowCue-ArtNet40Hz", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the 40Hz worker thread and close UDP socket."""
+        with self._lock:
+            self._running = False
+            thread = self._thread
+            self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+        with self._lock:
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except OSError:
+                    pass
+                self._sock = None
+
+    def _open_socket(self) -> None:
+        if not self._enable_socket:
+            return
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if self._interface_ip and self._interface_ip not in ("0.0.0.0", "127.0.0.1"):
+                try:
+                    sock.bind((self._interface_ip, 0))
+                except OSError:
+                    # Fallback to ephemeral wildcard bind when dedicated NIC is offline
+                    sock.bind(("0.0.0.0", 0))
+            self._sock = sock
+            self._last_error = None
+        except OSError as exc:
+            self._sock = None
+            self._last_error = str(exc)
+
+    def set_grand_master(self, level: float) -> None:
+        """Set Grand Master dimmer scale (0.0 to 1.0)."""
+        with self._lock:
+            self._grand_master = max(0.0, min(1.0, float(level)))
+
+    def get_grand_master(self) -> float:
+        """Return current Grand Master dimmer scale (0.0 to 1.0)."""
+        with self._lock:
+            return self._grand_master
+
+    def set_stage_blackout(self, enabled: bool) -> None:
+        """Toggle non-destructive lighting blackout independently of cue state."""
+        with self._lock:
+            self._stage_blackout = bool(enabled)
+
+    def set_locate_channels(self, channel_nums: set[int]) -> None:
+        """Highlight selected fixtures at full white/center for stage calibration."""
+        with self._lock:
+            self._locate_channels = set(channel_nums)
+
+    def set_live_override(self, channel_num: int, state: dict[str, Any]) -> None:
+        """Apply immediate inspector values (slider/HSV/Stage Pad) over active cues."""
+        with self._lock:
+            self._panic_active = False
+            self._panic_dimmer_scale = 1.0
+            self._live_overrides[str(channel_num)] = dict(state)
+
+    def clear_live_overrides(self) -> None:
+        """Clear manual LightInspector overrides."""
+        with self._lock:
+            self._live_overrides.clear()
+
+    def trigger_light_cue(
+        self,
+        cue_id: str,
+        fixture_states: dict[str, dict[str, Any]],
+        fade_time_ms: int = 0,
+        fade_curve: str = FadeCurve.S_CURVE.value,
+        now_ns: int | None = None,
+    ) -> None:
+        """Start or update a LightCue fade into the 40Hz arbitration engine."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            self._panic_active = False
+            self._panic_dimmer_scale = 1.0
+            self._ltp_order_counter += 1
+            snapshot = self._snapshot_current_channels()
+            self._active_cues[cue_id] = _ActiveLightCue(
+                cue_id=cue_id,
+                started_ns=now,
+                fade_time_ms=max(0, int(fade_time_ms)),
+                fade_curve=fade_curve,
+                target_states={str(k): dict(v) for k, v in fixture_states.items()},
+                start_channel_values=snapshot,
+                order_seq=self._ltp_order_counter,
+            )
+
+    def pause_cue(self, cue_id: str, now_ns: int | None = None) -> None:
+        """Freeze an active LightCue fade at its current progress."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            cue = self._active_cues.get(cue_id)
+            if cue and not cue.paused:
+                cue.paused = True
+                cue.paused_elapsed_ns = max(0, now - cue.started_ns)
+
+    def resume_cue(self, cue_id: str, now_ns: int | None = None) -> None:
+        """Resume a paused LightCue fade from its held elapsed offset."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            cue = self._active_cues.get(cue_id)
+            if cue and cue.paused:
+                cue.started_ns = now - cue.paused_elapsed_ns
+                cue.paused = False
+
+    def stop_cue(self, cue_id: str) -> None:
+        """Remove a LightCue from active output arbitration."""
+        with self._lock:
+            self._active_cues.pop(cue_id, None)
+
+    def panic_fade(self, duration_ms: int = 1500, now_ns: int | None = None) -> None:
+        """Fade ONLY dimmer/intensity channels to 0 while holding Pan/Tilt/Color stationary."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            # Freeze all active cue fades so LTP attributes stay parked in place
+            for cue in self._active_cues.values():
+                if not cue.paused:
+                    cue.paused = True
+                    cue.paused_elapsed_ns = max(0, now - cue.started_ns)
+            if duration_ms <= 0:
+                self.hard_blackout()
+                return
+            self._panic_active = True
+            self._panic_start_ns = now
+            self._panic_duration_ms = int(duration_ms)
+
+    def hard_blackout(self) -> None:
+        """Instantaneous dimmer blackout while preserving last Pan/Tilt LTP positions."""
+        with self._lock:
+            self._panic_active = False
+            self._panic_dimmer_scale = 0.0
+            self._locate_channels.clear()
+            self._live_overrides.clear()
+            for cue in self._active_cues.values():
+                for st in cue.target_states.values():
+                    st["dimmer"] = 0
+            self.evaluate_frame()
+
+    def get_universe_snapshot(self, universe: int = 0) -> bytes:
+        """Return a copy of the current 512-byte DMX buffer for a universe."""
+        with self._lock:
+            return bytes(self._universes.get(universe, bytearray(512)))
+
+    def _snapshot_current_channels(self) -> dict[tuple[int, int], int]:
+        snap: dict[tuple[int, int], int] = {}
+        for uni, buf in self._universes.items():
+            for idx, val in enumerate(buf):
+                if val != 0:
+                    snap[(uni, idx)] = val
+        return snap
+
+    def _resolve_fixture_slots(self, fixture: PatchedFixture) -> list[tuple[int, int, str]]:
+        """Return [(universe, dmx_idx_0based, role), ...] for a PatchedFixture."""
+        profile = self._profiles.get(fixture.profile_id)
+        if not profile:
+            return []
+        base = max(0, int(fixture.dmx_address) - 1)
+        uni = max(0, int(fixture.universe))
+        slots: list[tuple[int, int, str]] = []
+        for ch in profile.get("channels", []):
+            idx = base + int(ch.get("offset", 0))
+            if 0 <= idx < 512:
+                slots.append((uni, idx, str(ch.get("role", "raw"))))
+        return slots
+
+    def _extract_target_role_value(
+        self, state: dict[str, Any], role: str, offset: int
+    ) -> int | None:
+        raw_channels = state.get("raw_channels") or {}
+        if str(offset) in raw_channels:
+            return max(0, min(255, int(raw_channels[str(offset)])))
+
+        if role in DIMMER_ROLES and state.get("dimmer") is not None:
+            return max(0, min(255, int(state["dimmer"])))
+
+        if role in COLOR_ROLES:
+            rgbwauv = state.get("rgbwauv") or []
+            c_idx = COLOR_INDEX_BY_ROLE[role]
+            if c_idx < len(rgbwauv):
+                return max(0, min(255, int(rgbwauv[c_idx])))
+            return None
+
+        if role == "pan_coarse" and state.get("pan_16bit") is not None:
+            return split_16bit(state["pan_16bit"])[0]
+        if role == "pan_fine" and state.get("pan_16bit") is not None:
+            return split_16bit(state["pan_16bit"])[1]
+        if role == "tilt_coarse" and state.get("tilt_16bit") is not None:
+            return split_16bit(state["tilt_16bit"])[0]
+        if role == "tilt_fine" and state.get("tilt_16bit") is not None:
+            return split_16bit(state["tilt_16bit"])[1]
+        return None
+
+    def evaluate_frame(self, now_ns: int | None = None) -> dict[int, bytearray]:
+        """Compute one complete DMX frame across all patched universes."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            if self._panic_active:
+                elapsed_ms = (now - self._panic_start_ns) / 1_000_000.0
+                if elapsed_ms >= self._panic_duration_ms:
+                    self._panic_active = False
+                    self._panic_dimmer_scale = 0.0
+                    for cue in self._active_cues.values():
+                        for st in cue.target_states.values():
+                            st["dimmer"] = 0
+                else:
+                    p = elapsed_ms / max(1, self._panic_duration_ms)
+                    self._panic_dimmer_scale = max(0.0, 1.0 - smoothstep(p))
+
+            master_dimmer = 0.0 if self._stage_blackout else (self._grand_master * self._panic_dimmer_scale)
+
+            for buf in self._universes.values():
+                buf[:] = b"\x00" * 512
+
+            if self._show is None:
+                return self._universes
+
+            ordered_cues = sorted(self._active_cues.values(), key=lambda c: c.order_seq)
+
+            for fixture in self._show.patch:
+                profile = self._profiles.get(fixture.profile_id)
+                if not profile:
+                    continue
+                is_virtual_dimmer = bool(profile.get("virtual_dimmer", False))
+                ch_key = str(fixture.channel_num)
+                uni = max(0, int(fixture.universe))
+                buf = self._universes.setdefault(uni, bytearray(512))
+                base = max(0, int(fixture.dmx_address) - 1)
+
+                # Step 1: HTP merge dimmer for this fixture (also feeds virtual dimmers)
+                htp_dimmer: int = 0
+                has_dimmer_value = False
+                for cue in ordered_cues:
+                    st = cue.target_states.get(ch_key)
+                    if not st or st.get("dimmer") is None:
+                        continue
+                    has_dimmer_value = True
+                    target_dim = max(0, min(255, int(st["dimmer"])))
+                    progress = self._cue_progress(cue, now)
+                    # Determine start dimmer
+                    dim_slot = next(
+                        (
+                            base + int(c.get("offset", 0))
+                            for c in profile.get("channels", [])
+                            if c.get("role") in DIMMER_ROLES
+                        ),
+                        None,
+                    )
+                    if dim_slot is not None:
+                        start_dim = cue.start_channel_values.get((uni, dim_slot), 0)
+                    else:
+                        start_dim = 0
+                    val = int(round(ease_value(start_dim, target_dim, progress, cue.fade_curve)))
+                    htp_dimmer = max(htp_dimmer, val)
+
+                if ch_key in self._live_overrides and self._live_overrides[ch_key].get("dimmer") is not None:
+                    htp_dimmer = max(htp_dimmer, max(0, min(255, int(self._live_overrides[ch_key]["dimmer"]))))
+
+                if fixture.channel_num in self._locate_channels:
+                    htp_dimmer = 255
+                    has_dimmer_value = True
+
+                # Step 2: Evaluate each DMX channel of the fixture
+                for ch_def in profile.get("channels", []):
+                    offset = int(ch_def.get("offset", 0))
+                    idx = base + offset
+                    if not (0 <= idx < 512):
+                        continue
+                    role = str(ch_def.get("role", "raw"))
+                    default_val = int(ch_def.get("default", 0))
+
+                    if role in DIMMER_ROLES:
+                        scaled = int(round(htp_dimmer * master_dimmer))
+                        buf[idx] = max(0, min(255, scaled))
+                        continue
+
+                    # LTP across active cues in chronological start order
+                    ltp_val: int | None = None
+                    for cue in ordered_cues:
+                        st = cue.target_states.get(ch_key)
+                        if not st:
+                            continue
+                        target_v = self._extract_target_role_value(st, role, offset)
+                        if target_v is None:
+                            continue
+                        progress = self._cue_progress(cue, now)
+                        start_v = cue.start_channel_values.get((uni, idx), default_val)
+                        ltp_val = int(round(ease_value(start_v, target_v, progress, cue.fade_curve)))
+
+                    if ch_key in self._live_overrides:
+                        ov = self._extract_target_role_value(self._live_overrides[ch_key], role, offset)
+                        if ov is not None:
+                            ltp_val = ov
+
+                    if fixture.channel_num in self._locate_channels:
+                        if role in COLOR_ROLES:
+                            ltp_val = 255 if role in ("red", "green", "blue", "white") else 0
+                        elif role in ("pan_coarse", "tilt_coarse"):
+                            ltp_val = 128
+                        elif role in ("pan_fine", "tilt_fine"):
+                            ltp_val = 0
+
+                    final_v = default_val if ltp_val is None else ltp_val
+                    if is_virtual_dimmer and role in COLOR_ROLES:
+                        # Virtual dimmer scales color channels when fixture lacks hardware dimmer
+                        dim_scale = (htp_dimmer / 255.0) if has_dimmer_value or ch_key in self._live_overrides else 0.0
+                        final_v = int(round(final_v * dim_scale * master_dimmer))
+
+                    buf[idx] = max(0, min(255, final_v))
+
+            return self._universes
+
+    def _cue_progress(self, cue: _ActiveLightCue, now_ns: int) -> float:
+        if cue.fade_time_ms <= 0:
+            return 1.0
+        elapsed_ns = cue.paused_elapsed_ns if cue.paused else max(0, now_ns - cue.started_ns)
+        return min(1.0, (elapsed_ns / 1_000_000.0) / cue.fade_time_ms)
+
+    def dispatch_once(self, now_ns: int | None = None) -> int:
+        """Evaluate one frame and transmit changed or heartbeat ArtDmx packets."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        sent_count = 0
+        with self._lock:
+            self.evaluate_frame(now)
+            for uni, buf in self._universes.items():
+                payload = bytes(buf)
+                changed = self._last_sent_universes.get(uni) != payload
+                last_hb = self._last_heartbeat_ns.get(uni, 0)
+                heartbeat_due = (now - last_hb) >= HEARTBEAT_NS
+                if not changed and not heartbeat_due:
+                    continue
+
+                seq = (self._sequences.get(uni, 0) % 255) + 1
+                self._sequences[uni] = seq
+                packet = build_artdmx_packet(uni, seq, payload)
+                target_ip = self._targets.get(uni, self._targets.get(0, "2.255.255.255"))
+
+                if self._packet_sink is not None:
+                    self._packet_sink(uni, packet, target_ip)
+                elif self._sock is not None:
+                    try:
+                        self._sock.sendto(packet, (target_ip, ARTNET_PORT))
+                        if self._last_error is not None:
+                            self._last_error = None
+                            if self._on_status_change:
+                                self._on_status_change(True, None)
+                    except OSError as exc:
+                        self._last_error = str(exc)
+                        if self._on_status_change:
+                            self._on_status_change(False, self._last_error)
+
+                self._last_sent_universes[uni] = payload
+                self._last_heartbeat_ns[uni] = now
+                self._packets_sent += 1
+                sent_count += 1
+        return sent_count
+
+    def _worker_loop(self) -> None:
+        next_tick = time.monotonic_ns()
+        while self._running:
+            now = time.monotonic_ns()
+            self.dispatch_once(now)
+            next_tick += TICK_PERIOD_NS
+            sleep_ns = next_tick - time.monotonic_ns()
+            if sleep_ns > 0:
+                time.sleep(sleep_ns / 1_000_000_000.0)
+            else:
+                # Resynchronize after OS scheduling stall rather than bursting
+                next_tick = time.monotonic_ns()

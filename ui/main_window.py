@@ -1,0 +1,644 @@
+"""Primary operator shell: Master GO/Panic bar, Cue Table, Active Cues sidebar, and Undo/Autosave."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QUndoCommand, QUndoStack
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QTabWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.artnet import ArtNetEngine
+from core.engine import CueEngine
+from core.preflight import run_preflight, summarize_issues
+from core.show_model import (
+    AudioCue,
+    BaseCue,
+    CueState,
+    FadeCue,
+    GroupCue,
+    LightCue,
+    MemoCue,
+    Show,
+    StartCue,
+    TextCue,
+    VideoCue,
+    WaitCue,
+    autosave_path,
+    create_default_show,
+    load_show,
+    save_show,
+)
+from ui.cue_table import CueTableModel, CueTableView
+from ui.light_inspector import LightInspectorWidget
+
+
+class EditCueFieldCommand(QUndoCommand):
+    """QUndoCommand for reversible single-field cue edits."""
+
+    def __init__(self, model: CueTableModel, show: Show, cue_id: str, field: str, old_val, new_val) -> None:
+        super().__init__(f"Edit {field}")
+        self._model = model
+        self._show = show
+        self._cue_id = cue_id
+        self._field = field
+        self._old = old_val
+        self._new = new_val
+
+    def redo(self) -> None:
+        cue = self._show.get_cue(self._cue_id)
+        if cue is not None:
+            setattr(cue, self._field, self._new)
+            self._model.refresh_cue(self._cue_id)
+
+    def undo(self) -> None:
+        cue = self._show.get_cue(self._cue_id)
+        if cue is not None:
+            setattr(cue, self._field, self._old)
+            self._model.refresh_cue(self._cue_id)
+
+
+class InsertCueCommand(QUndoCommand):
+    """QUndoCommand for adding a cue at an index."""
+
+    def __init__(self, model: CueTableModel, engine: CueEngine, cue: BaseCue, index: int) -> None:
+        super().__init__(f"Add cue {cue.number}")
+        self._model = model
+        self._engine = engine
+        self._cue = cue
+        self._index = index
+
+    def redo(self) -> None:
+        self._engine.show.cues.insert(self._index, self._cue)
+        self._model.refresh_all()
+        self._engine.set_standby(self._cue.id)
+
+    def undo(self) -> None:
+        idx = self._engine.show.cue_index(self._cue.id)
+        if idx >= 0:
+            self._engine.show.cues.pop(idx)
+            self._model.refresh_all()
+
+
+class DeleteCueCommand(QUndoCommand):
+    """QUndoCommand for deleting a cue."""
+
+    def __init__(self, model: CueTableModel, engine: CueEngine, cue: BaseCue, index: int) -> None:
+        super().__init__(f"Delete cue {cue.number}")
+        self._model = model
+        self._engine = engine
+        self._cue = cue
+        self._index = index
+
+    def redo(self) -> None:
+        idx = self._engine.show.cue_index(self._cue.id)
+        if idx >= 0:
+            self._engine.show.cues.pop(idx)
+            self._model.refresh_all()
+
+    def undo(self) -> None:
+        self._engine.show.cues.insert(min(self._index, len(self._engine.show.cues)), self._cue)
+        self._model.refresh_all()
+
+
+class ShowCueMainWindow(QMainWindow):
+    """Main ShowCue booth control window."""
+
+    def __init__(
+        self,
+        show_path: str | Path | None = None,
+        safe_mode: bool = False,
+        start_artnet: bool = True,
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle("ShowCue — Live Show Control")
+        self.resize(1380, 860)
+
+        self._show_path: Path | None = Path(show_path) if show_path else None
+        self._safe_mode = safe_mode
+        self._editor_active = False
+
+        if self._show_path and self._show_path.exists():
+            show = load_show(self._show_path)
+        else:
+            show = create_default_show()
+
+        self.artnet = ArtNetEngine(enable_socket=not safe_mode)
+        self.artnet.configure_from_show(show)
+        if start_artnet and not safe_mode:
+            self.artnet.start()
+
+        self.engine = CueEngine(show=show, artnet=self.artnet)
+        self.undo_stack = QUndoStack(self)
+
+        self._build_ui()
+        self._setup_shortcuts()
+        self._bind_show_to_ui()
+
+        # 50Hz / 20ms deterministic engine tick + status repaint
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(20)
+        self._tick_timer.timeout.connect(self._on_tick)
+        self._tick_timer.start()
+
+        # Autosave timer (.cueshow.autosave)
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(max(10, show.settings.autosave_interval_s) * 1000)
+        self._autosave_timer.timeout.connect(self._run_autosave)
+        self._autosave_timer.start()
+
+        app = QApplication.instance()
+        if app is not None:
+            app.focusChanged.connect(self._on_focus_changed)
+
+        self.engine.set_callbacks(
+            on_state_change=lambda cid: self.cue_model.refresh_cue(cid),
+            on_notice=self._show_notice,
+        )
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setSpacing(6)
+
+        # --- Top Toolbar ---
+        toolbar = QFrame()
+        toolbar.setObjectName("TopToolbar")
+        tb = QHBoxLayout(toolbar)
+        tb.setContentsMargins(8, 6, 8, 6)
+        tb.setSpacing(6)
+
+        self.go_btn = QPushButton("GO  [Space]")
+        self.go_btn.setObjectName("GoButton")
+        self.panic_btn = QPushButton("PANIC  [Esc]")
+        self.panic_btn.setObjectName("PanicButton")
+        self.load_btn = QPushButton("Load [L]")
+        self.pause_btn = QPushButton("Pause [P]")
+        self.stop_btn = QPushButton("Stop [S]")
+        self.preview_btn = QPushButton("Preview [V]")
+        self.audition_btn = QPushButton("Audition")
+        self.audition_btn.setCheckable(True)
+        self.blackout_btn = QPushButton("Blackout [Ctrl+B]")
+        self.blackout_btn.setCheckable(True)
+        self.lock_btn = QPushButton("Show Lock [Ctrl+L]")
+        self.lock_btn.setCheckable(True)
+        self.preflight_btn = QPushButton("Preflight")
+
+        self.add_cue_btn = QPushButton("+ Add Cue")
+        add_menu = QMenu(self)
+        for label, ctype in (
+            ("Light Cue", "light"),
+            ("Audio Cue", "audio"),
+            ("Video Cue", "video"),
+            ("Text Cue", "text"),
+            ("Group Cue", "group"),
+            ("Start Cue", "start"),
+            ("Fade Cue", "fade"),
+            ("Devamp Cue", "devamp"),
+            ("Wait Cue", "wait"),
+            ("Memo Cue", "memo"),
+        ):
+            act = add_menu.addAction(label)
+            act.triggered.connect(lambda _=False, t=ctype: self._add_cue(t))
+        self.add_cue_btn.setMenu(add_menu)
+
+        self.artnet_led = QLabel("● 40Hz Art-Net")
+        self.artnet_led.setStyleSheet("color: #50C878; font-weight: 700;")
+        self.spacebar_led = QLabel("SPACEBAR ARMED")
+        self.spacebar_led.setStyleSheet(
+            "background-color: #1E5631; color: #E6ECE8; padding: 3px 8px; border-radius: 3px; font-weight: 700;"
+        )
+
+        for w in (
+            self.go_btn,
+            self.panic_btn,
+            self.load_btn,
+            self.pause_btn,
+            self.stop_btn,
+            self.preview_btn,
+            self.audition_btn,
+            self.blackout_btn,
+            self.lock_btn,
+            self.add_cue_btn,
+            self.preflight_btn,
+        ):
+            tb.addWidget(w)
+        tb.addStretch(1)
+        tb.addWidget(self.spacebar_led)
+        tb.addWidget(self.artnet_led)
+        outer.addWidget(toolbar)
+
+        # --- Center: Cue Table + Collapsible Active/Running Cues Sidebar ---
+        v_split = QSplitter(Qt.Vertical)
+        h_split = QSplitter(Qt.Horizontal)
+
+        self.cue_model = CueTableModel(self.engine, self)
+        self.cue_model.cue_edited.connect(self._on_cue_field_edited)
+        self.cue_table = CueTableView(self.engine, self)
+        self.cue_table.setModel(self.cue_model)
+        self.cue_table.editor_active_changed.connect(self._on_editor_active_changed)
+        self.cue_table.selectionModel().currentRowChanged.connect(self._on_table_row_changed)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("ActiveSidebar")
+        sidebar.setMinimumWidth(240)
+        sb_layout = QVBoxLayout(sidebar)
+        sb_layout.setContentsMargins(6, 6, 6, 6)
+        sb_header = QLabel("Active / Running Cues")
+        sb_header.setStyleSheet("font-weight: 700; color: #50C878;")
+        self.active_list = QListWidget()
+        sb_btns = QHBoxLayout()
+        self.sb_pause_btn = QPushButton("Pause")
+        self.sb_stop_btn = QPushButton("Stop")
+        sb_btns.addWidget(self.sb_pause_btn)
+        sb_btns.addWidget(self.sb_stop_btn)
+        sb_layout.addWidget(sb_header)
+        sb_layout.addWidget(self.active_list, 1)
+        sb_layout.addLayout(sb_btns)
+
+        h_split.addWidget(self.cue_table)
+        h_split.addWidget(sidebar)
+        h_split.setStretchFactor(0, 4)
+        h_split.setStretchFactor(1, 1)
+
+        # --- Bottom Tabbed Inspector ---
+        inspector_frame = QFrame()
+        inspector_frame.setObjectName("InspectorPanel")
+        insp_layout = QVBoxLayout(inspector_frame)
+        insp_layout.setContentsMargins(4, 4, 4, 4)
+        self.inspector_tabs = QTabWidget()
+
+        # Tab 1: Basics & Triggers
+        self.basics_tab = self._build_basics_tab()
+        self.inspector_tabs.addTab(self.basics_tab, "Basics & Triggers")
+
+        # Tab 2: Audio placeholder (Milestone 2)
+        audio_ph = QLabel("Audio Waveform & 5-Band GStreamer DSP Inspector (Milestone 2)")
+        audio_ph.setAlignment(Qt.AlignCenter)
+        self.inspector_tabs.addTab(audio_ph, "Audio & DSP")
+
+        # Tab 3: Video placeholder (Milestone 3)
+        video_ph = QLabel("OpenGL N x M Surface Mapper & TextCue Inspector (Milestone 3)")
+        video_ph.setAlignment(Qt.AlignCenter)
+        self.inspector_tabs.addTab(video_ph, "Video Surfaces")
+
+        # Tab 4: Light Inspector (Milestone 1)
+        self.light_inspector = LightInspectorWidget(self.artnet, self)
+        self.inspector_tabs.addTab(self.light_inspector, "Lighting & Patch")
+
+        insp_layout.addWidget(self.inspector_tabs)
+
+        v_split.addWidget(h_split)
+        v_split.addWidget(inspector_frame)
+        v_split.setStretchFactor(0, 3)
+        v_split.setStretchFactor(1, 2)
+        outer.addWidget(v_split, 1)
+
+        # Menu bar for Open/Save/Preflight
+        file_menu = self.menuBar().addMenu("&File")
+        open_act = QAction("Open Show...", self)
+        open_act.triggered.connect(self._open_show_dialog)
+        save_act = QAction("Save Show", self)
+        save_act.triggered.connect(self.save_current_show)
+        save_as_act = QAction("Save Show As...", self)
+        save_as_act.triggered.connect(self._save_show_as_dialog)
+        file_menu.addActions([open_act, save_act, save_as_act])
+
+        # Wire toolbar actions
+        self.go_btn.clicked.connect(self._trigger_go)
+        self.panic_btn.clicked.connect(self.engine.panic)
+        self.load_btn.clicked.connect(self._load_selected)
+        self.pause_btn.clicked.connect(self._pause_selected)
+        self.stop_btn.clicked.connect(self._stop_selected)
+        self.preview_btn.clicked.connect(self._preview_selected)
+        self.audition_btn.toggled.connect(self.engine.set_audition_mode)
+        self.blackout_btn.clicked.connect(self._toggle_blackout)
+        self.lock_btn.toggled.connect(self._set_show_locked)
+        self.preflight_btn.clicked.connect(self._open_preflight_dialog)
+        self.sb_pause_btn.clicked.connect(self._pause_sidebar_selected)
+        self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
+
+        self.statusBar().showMessage("ShowCue ready")
+
+    def _build_basics_tab(self) -> QWidget:
+        w = QWidget()
+        layout = QFormLayout(w)
+        self.b_name = QLineEdit()
+        self.b_notes = QLineEdit()
+        self.b_pre_wait = QSpinBox()
+        self.b_pre_wait.setRange(0, 3600000)
+        self.b_pre_wait.setSuffix(" ms")
+        self.b_dur = QSpinBox()
+        self.b_dur.setRange(0, 3600000)
+        self.b_dur.setSuffix(" ms")
+        self.b_post_wait = QSpinBox()
+        self.b_post_wait.setRange(0, 3600000)
+        self.b_post_wait.setSuffix(" ms")
+        self.b_follow = QComboBox()
+        self.b_follow.addItems(["none", "auto_continue", "auto_follow"])
+        self.b_hotkey = QLineEdit()
+        self.b_skip = QCheckBox("Skip automatically when disarmed")
+
+        layout.addRow("Cue Name:", self.b_name)
+        layout.addRow("SM Notes:", self.b_notes)
+        layout.addRow("Pre-Wait:", self.b_pre_wait)
+        layout.addRow("Duration:", self.b_dur)
+        layout.addRow("Post-Wait:", self.b_post_wait)
+        layout.addRow("Follow Mode:", self.b_follow)
+        layout.addRow("Hotkey:", self.b_hotkey)
+        layout.addRow("", self.b_skip)
+
+        apply_btn = QPushButton("Apply Basics")
+        apply_btn.clicked.connect(self._apply_basics_to_selected)
+        layout.addRow("", apply_btn)
+        return w
+
+    def _setup_shortcuts(self) -> None:
+        # Global Panic (Escape) works even inside text editors
+        esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        esc.setContext(Qt.ApplicationShortcut)
+        esc.activated.connect(self._on_escape_pressed)
+
+        QShortcut(QKeySequence("Ctrl+L"), self, activated=lambda: self.lock_btn.toggle())
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_current_show)
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_stack.undo)
+        QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.undo_stack.redo)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._jump_to_cue_dialog)
+        QShortcut(QKeySequence("G"), self.cue_table, activated=self._jump_to_cue_dialog)
+        QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_blackout)
+
+        # Single-key transport shortcuts scoped to the cue table so text inputs stay safe
+        QShortcut(QKeySequence(Qt.Key_Space), self.cue_table, activated=self._trigger_go)
+        QShortcut(QKeySequence("L"), self.cue_table, activated=self._load_selected)
+        QShortcut(QKeySequence("S"), self.cue_table, activated=self._stop_selected)
+        QShortcut(QKeySequence("P"), self.cue_table, activated=self._pause_selected)
+        QShortcut(QKeySequence("V"), self.cue_table, activated=self._preview_selected)
+        QShortcut(QKeySequence(Qt.Key_Delete), self.cue_table, activated=self._delete_selected)
+        QShortcut(QKeySequence(Qt.Key_Backspace), self.cue_table, activated=self._delete_selected)
+
+    def _bind_show_to_ui(self) -> None:
+        self.cue_model.refresh_all()
+        self.light_inspector.bind_show(self.engine.show)
+        self.lock_btn.setChecked(self.engine.show.settings.show_locked)
+        self._set_show_locked(self.engine.show.settings.show_locked)
+        if self.engine.show.cues:
+            self.cue_table.selectRow(0)
+            self._sync_inspector_to_cue(self.engine.show.cues[0])
+        self.cue_table.setFocus(Qt.OtherFocusReason)
+
+    def _selected_cue(self) -> BaseCue | None:
+        idx = self.cue_table.currentIndex()
+        if idx.isValid():
+            return self.cue_model.cue_at(idx.row())
+        return self.engine.show.get_cue(self.engine.standby_cue_id)
+
+    def _on_table_row_changed(self, current, _previous) -> None:
+        cue = self.cue_model.cue_at(current.row()) if current.isValid() else None
+        if cue is not None:
+            self.engine.set_standby(cue.id)
+            self._sync_inspector_to_cue(cue)
+
+    def _sync_inspector_to_cue(self, cue: BaseCue) -> None:
+        self.b_name.setText(cue.name)
+        self.b_notes.setText(cue.notes)
+        self.b_pre_wait.setValue(cue.pre_wait_ms)
+        self.b_dur.setValue(cue.duration_ms)
+        self.b_post_wait.setValue(cue.post_wait_ms)
+        self.b_follow.setCurrentText(cue.follow_mode)
+        self.b_hotkey.setText(cue.hotkey or "")
+        self.b_skip.setChecked(cue.skip_if_disarmed)
+        if isinstance(cue, LightCue):
+            self.light_inspector.bind_cue(cue)
+        else:
+            self.light_inspector.bind_cue(None)
+
+    def _apply_basics_to_selected(self) -> None:
+        cue = self._selected_cue()
+        if cue is None or self.engine.show.settings.show_locked:
+            return
+        cue.name = self.b_name.text().strip() or cue.name
+        cue.notes = self.b_notes.text().strip()
+        cue.pre_wait_ms = self.b_pre_wait.value()
+        cue.duration_ms = self.b_dur.value()
+        cue.post_wait_ms = self.b_post_wait.value()
+        cue.follow_mode = self.b_follow.currentText()
+        cue.hotkey = self.b_hotkey.text().strip() or None
+        cue.skip_if_disarmed = self.b_skip.isChecked()
+        self.cue_model.refresh_cue(cue.id)
+        self.cue_table.setFocus(Qt.OtherFocusReason)
+
+    def _on_cue_field_edited(self, cue_id: str, field: str, old_val: Any, new_val: Any) -> None:
+        cmd = EditCueFieldCommand(self.cue_model, self.engine.show, cue_id, field, old_val, new_val)
+        self.undo_stack.push(cmd)
+
+    def _on_editor_active_changed(self, active: bool) -> None:
+        self._editor_active = active
+        self._update_spacebar_indicator()
+
+    def _on_focus_changed(self, _old, new) -> None:
+        self._update_spacebar_indicator(new)
+
+    def _update_spacebar_indicator(self, focus_widget=None) -> None:
+        if focus_widget is None:
+            focus_widget = QApplication.focusWidget()
+        in_text = isinstance(focus_widget, (QLineEdit, QTextEdit, QSpinBox, QComboBox))
+        armed = (not self._editor_active) and (not in_text)
+        if armed:
+            self.spacebar_led.setText("SPACEBAR ARMED")
+            self.spacebar_led.setStyleSheet(
+                "background-color: #1E5631; color: #E6ECE8; padding: 3px 8px; border-radius: 3px; font-weight: 700;"
+            )
+        else:
+            self.spacebar_led.setText("TEXT INPUT (Esc=Panic)")
+            self.spacebar_led.setStyleSheet(
+                "background-color: #6B4C11; color: #E6ECE8; padding: 3px 8px; border-radius: 3px; font-weight: 700;"
+            )
+
+    def _trigger_go(self) -> None:
+        if self._editor_active:
+            return
+        self.engine.go()
+        if self.engine.standby_cue_id:
+            row = self.engine.show.cue_index(self.engine.standby_cue_id)
+            if row >= 0:
+                self.cue_table.selectRow(row)
+
+    def _on_escape_pressed(self) -> None:
+        if self._editor_active:
+            self.cue_table.setFocus(Qt.OtherFocusReason)
+        self.engine.panic()
+
+    def _load_selected(self) -> None:
+        cue = self._selected_cue()
+        if cue:
+            self.engine.load_cue(cue.id)
+
+    def _stop_selected(self) -> None:
+        cue = self._selected_cue()
+        if cue:
+            self.engine.stop_cue(cue.id)
+
+    def _pause_selected(self) -> None:
+        cue = self._selected_cue()
+        if cue:
+            self.engine.pause_resume_cue(cue.id)
+
+    def _preview_selected(self) -> None:
+        cue = self._selected_cue()
+        if cue:
+            self.engine.preview_cue(cue.id)
+
+    def _toggle_blackout(self) -> None:
+        active = self.engine.toggle_blackout()
+        self.blackout_btn.setChecked(active)
+
+    def _set_show_locked(self, locked: bool) -> None:
+        self.engine.show.settings.show_locked = bool(locked)
+        self.cue_model.set_locked(locked)
+        self.light_inspector.set_locked(locked)
+        self.add_cue_btn.setEnabled(not locked)
+
+    def _add_cue(self, cue_type: str) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        num = self.engine.show.next_cue_number()
+        builders = {
+            "light": lambda: LightCue(number=num, name=f"Light Cue {num}"),
+            "audio": lambda: AudioCue(number=num, name=f"Audio Cue {num}"),
+            "video": lambda: VideoCue(number=num, name=f"Video Cue {num}"),
+            "text": lambda: TextCue(number=num, name=f"Text Cue {num}"),
+            "group": lambda: GroupCue(number=num, name=f"Group {num}"),
+            "start": lambda: StartCue(number=num, name=f"Start Cue {num}"),
+            "fade": lambda: FadeCue(number=num, name=f"Fade Cue {num}"),
+            "wait": lambda: WaitCue(number=num, name=f"Wait {num}"),
+            "memo": lambda: MemoCue(number=num, name=f"Memo {num}"),
+        }
+        cue = builders.get(cue_type, lambda: MemoCue(number=num, name=f"Cue {num}"))()
+        insert_idx = len(self.engine.show.cues)
+        self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, insert_idx))
+        self.cue_table.selectRow(insert_idx)
+
+    def _delete_selected(self) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        cue = self._selected_cue()
+        if cue is None:
+            return
+        idx = self.engine.show.cue_index(cue.id)
+        if idx >= 0:
+            self.undo_stack.push(DeleteCueCommand(self.cue_model, self.engine, cue, idx))
+
+    def _jump_to_cue_dialog(self) -> None:
+        text, ok = QInputDialog.getText(self, "Jump to Cue", "Cue Number:")
+        if ok and text.strip():
+            cid = self.engine.jump_to_cue_number(text.strip())
+            if cid:
+                row = self.engine.show.cue_index(cid)
+                if row >= 0:
+                    self.cue_table.selectRow(row)
+
+    def _open_preflight_dialog(self) -> None:
+        root = self._show_path.parent if self._show_path else None
+        screens = len(QApplication.screens())
+        issues = run_preflight(self.engine.show, project_root=root, available_display_count=screens)
+        err, warn, info = summarize_issues(issues)
+        lines = [f"[{i.severity.upper()}] Cue {i.cue_number}: {i.message}" for i in issues]
+        body = "\n".join(lines) if lines else "All preflight checks passed."
+        QMessageBox.information(
+            self,
+            f"Pre-Show Preflight ({err} errors, {warn} warnings, {info} info)",
+            body,
+        )
+
+    def _pause_sidebar_selected(self) -> None:
+        item = self.active_list.currentItem()
+        if item:
+            self.engine.pause_resume_cue(item.data(Qt.UserRole))
+
+    def _stop_sidebar_selected(self) -> None:
+        item = self.active_list.currentItem()
+        if item:
+            self.engine.stop_cue(item.data(Qt.UserRole))
+
+    def _on_tick(self) -> None:
+        self.engine.tick()
+        self.cue_model.refresh_status_column()
+        self._refresh_active_sidebar()
+        if self.artnet.last_error:
+            self.artnet_led.setText("● Art-Net ERR")
+            self.artnet_led.setStyleSheet("color: #FF3B30; font-weight: 700;")
+        else:
+            self.artnet_led.setText(f"● 40Hz Art-Net ({self.artnet.packets_sent})")
+            self.artnet_led.setStyleSheet("color: #50C878; font-weight: 700;")
+
+    def _refresh_active_sidebar(self) -> None:
+        active_ids = self.engine.active_cue_ids()
+        self.active_list.clear()
+        for cid in active_ids:
+            cue = self.engine.show.get_cue(cid)
+            rt = self.engine.get_runtime(cid)
+            if cue:
+                item = QListWidgetItem(f"{cue.number} {cue.name} [{rt.state.value}]")
+                item.setData(Qt.UserRole, cid)
+                self.active_list.addItem(item)
+
+    def _show_notice(self, message: str) -> None:
+        self.statusBar().showMessage(message, 4000)
+
+    def save_current_show(self) -> None:
+        if self._show_path is None:
+            self._save_show_as_dialog()
+            return
+        save_show(self.engine.show, self._show_path)
+        self.statusBar().showMessage(f"Saved {self._show_path.name}", 3000)
+
+    def _save_show_as_dialog(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Save ShowCue Project", "", "ShowCue (*.cueshow)")
+        if path:
+            if not path.endswith(".cueshow"):
+                path += ".cueshow"
+            self._show_path = Path(path)
+            self.save_current_show()
+
+    def _open_show_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open ShowCue Project", "", "ShowCue (*.cueshow)")
+        if path:
+            self._show_path = Path(path)
+            self.engine.set_show(load_show(self._show_path))
+            self._bind_show_to_ui()
+
+    def _run_autosave(self) -> None:
+        if self._show_path is not None:
+            save_show(self.engine.show, autosave_path(self._show_path))
+
+    def closeEvent(self, event) -> None:
+        self.artnet.stop()
+        super().closeEvent(event)
