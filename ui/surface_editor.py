@@ -429,6 +429,9 @@ class SurfaceEditorWidget(QWidget):
             return
         self._updating = True
         try:
+            screens_count = self.display_combo.count()
+            if screens_count > 0 and surf.display_index >= screens_count:
+                surf.display_index = 0
             d_idx = self.display_combo.findData(surf.display_index)
             if d_idx >= 0:
                 self.display_combo.setCurrentIndex(d_idx)

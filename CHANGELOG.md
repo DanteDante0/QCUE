@@ -2,6 +2,11 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.5.2] - 2026-12-06
+### Fixed
+- **Main-Display Stage Output Rendering (`media/video_gl.py`, `ui/main_window.py`, `ui/surface_editor.py`):** Replaced `paintEvent()` with `paintGL()` on `StageOutputWindow(QOpenGLWidget)` so Qt6 OpenGL actually renders video/image/text layers into the active framebuffer instead of showing a blank window.
+- **Single-Display Friendly Output (`ui/main_window.py`, `ui/surface_editor.py`):** Clamped `surface.display_index` to available screens (`Disp 0` when no external projector is attached), added a **Fullscreen / Windowed** stage mode selector (defaulting to floating `Windowed` on 1-display setups so it doesn't cover the cue list), added `Ctrl+O` / `F11` global toggle, and auto-opened `StageOutputWindow` when firing Video/Image/Text cues via `GO`.
+
 ## [1.5.1] - 2026-12-06
 ### Fixed
 - **Audio Pre-Play Scrub Crash (`media/audio_engine.py`):** Guarded `seek_ms()` so scrubbing before playback stores `pending_seek_ms` safely and waits for GStreamer preroll (`get_state(200ms)`) on `start_cue()` instead of flushing an un-linked `decodebin` / `pipewiresink` buffer pool.

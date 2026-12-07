@@ -142,6 +142,34 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
             self.assertEqual(probe.codec, "h264")
             self.assertEqual((probe.width, probe.height), (1280, 720))
 
+    def test_single_display_stage_output_auto_opens_on_visual_cue_and_uses_paintgl(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import TextCue
+        from media.video_gl import StageOutputWindow
+        from ui.main_window import ShowCueMainWindow
+
+        _app = QApplication.instance() or QApplication([])
+        self.assertIn("paintGL", StageOutputWindow.__dict__)
+
+        win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        # On 1-screen headless/laptop setup, surface display_index clamps to 0 and Windowed mode is offered
+        self.assertEqual(win.surface_editor.current_display_index(), 0)
+        self.assertEqual(win.stage_mode_combo.count(), 2)
+
+        # Firing a visual cue (TextCue) auto-opens StageOutputWindow on the selected main display
+        tc = TextCue(number="10", name="Stage Title", text_content="HELLO")
+        win.engine.show.cues.insert(0, tc)
+        win.cue_model.refresh_all()
+        win.engine.set_standby(tc.id)
+        win.cue_table.selectRow(0)
+        win._trigger_go()
+        self.assertTrue(win.stage_btn.isChecked())
+        self.assertIsNotNone(win.stage_window)
+        self.assertTrue(win.stage_window.isVisible())
+        self.assertEqual(win.stage_window.display_index, 0)
+        win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

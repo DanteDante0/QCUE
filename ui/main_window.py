@@ -350,11 +350,14 @@ class ShowCueMainWindow(QMainWindow):
         self.audition_btn.setCheckable(True)
         self.blackout_btn = QPushButton("Blackout [Ctrl+B]")
         self.blackout_btn.setCheckable(True)
-        self.stage_btn = QPushButton("Stage Output")
+        self.stage_btn = QPushButton("Stage Output [Ctrl+O]")
         self.stage_btn.setCheckable(True)
         self.stage_display_combo = QComboBox()
         self.stage_display_combo.setToolTip("Select physical output monitor / projector")
-        self._populate_toolbar_displays()
+        self.stage_mode_combo = QComboBox()
+        self.stage_mode_combo.addItems(["Fullscreen", "Windowed"])
+        self.stage_mode_combo.setToolTip("Fullscreen for projectors, Windowed for 1-display testing")
+        self._populate_toolbar_displays(set_default_mode=True)
         self.lock_btn = QPushButton("Show Lock [Ctrl+L]")
         self.lock_btn.setCheckable(True)
         self.preflight_btn = QPushButton("Preflight")
@@ -401,6 +404,7 @@ class ShowCueMainWindow(QMainWindow):
             self.blackout_btn,
             self.stage_btn,
             self.stage_display_combo,
+            self.stage_mode_combo,
             self.lock_btn,
             self.add_cue_btn,
             self.auto_num_chk,
@@ -495,6 +499,7 @@ class ShowCueMainWindow(QMainWindow):
         self.blackout_btn.clicked.connect(self._toggle_blackout)
         self.stage_btn.toggled.connect(self._toggle_stage_output)
         self.stage_display_combo.currentIndexChanged.connect(self._on_toolbar_display_changed)
+        self.stage_mode_combo.currentIndexChanged.connect(self._on_toolbar_display_changed)
         self.lock_btn.toggled.connect(self._set_show_locked)
         self.auto_num_chk.toggled.connect(self._set_auto_number)
         self.preflight_btn.clicked.connect(self._open_preflight_dialog)
@@ -558,6 +563,10 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("G"), self.cue_table, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_blackout)
+        stage_sc = QShortcut(QKeySequence("Ctrl+O"), self, activated=lambda: self.stage_btn.toggle())
+        stage_sc.setContext(Qt.ApplicationShortcut)
+        f11_sc = QShortcut(QKeySequence(Qt.Key_F11), self, activated=lambda: self.stage_btn.toggle())
+        f11_sc.setContext(Qt.ApplicationShortcut)
 
         QShortcut(QKeySequence(Qt.Key_Space), self.cue_table, activated=self._trigger_go)
         QShortcut(QKeySequence("L"), self.cue_table, activated=self._load_selected)
@@ -694,7 +703,11 @@ class ShowCueMainWindow(QMainWindow):
     def _trigger_go(self) -> None:
         if self._editor_active:
             return
-        self.engine.go()
+        fired_id = self.engine.go()
+        if fired_id and not self.engine.audition_mode:
+            fired = self.engine.show.get_cue(fired_id)
+            if isinstance(fired, (VideoCue, ImageCue, TextCue)) and not self.stage_btn.isChecked():
+                self.stage_btn.setChecked(True)
         if self.engine.standby_cue_id:
             row = self.engine.show.cue_index(self.engine.standby_cue_id)
             if row >= 0:
@@ -729,7 +742,8 @@ class ShowCueMainWindow(QMainWindow):
         active = self.engine.toggle_blackout()
         self.blackout_btn.setChecked(active)
 
-    def _populate_toolbar_displays(self) -> None:
+    def _populate_toolbar_displays(self, set_default_mode: bool = False) -> None:
+        prev_disp = self.stage_display_combo.currentData()
         self.stage_display_combo.blockSignals(True)
         self.stage_display_combo.clear()
         screens = QGuiApplication.screens()
@@ -739,18 +753,35 @@ class ShowCueMainWindow(QMainWindow):
             for idx, scr in enumerate(screens):
                 g = scr.geometry()
                 self.stage_display_combo.addItem(f"Out {idx}: {scr.name()} ({g.width()}x{g.height()})", idx)
-        if len(screens) > 1:
+        if prev_disp is not None and self.stage_display_combo.findData(prev_disp) >= 0:
+            self.stage_display_combo.setCurrentIndex(self.stage_display_combo.findData(prev_disp))
+        elif len(screens) > 1:
             self.stage_display_combo.setCurrentIndex(1)
+        else:
+            self.stage_display_combo.setCurrentIndex(0)
+
+        if set_default_mode:
+            self.stage_mode_combo.blockSignals(True)
+            self.stage_mode_combo.setCurrentText("Fullscreen" if len(screens) > 1 else "Windowed")
+            self.stage_mode_combo.blockSignals(False)
         self.stage_display_combo.blockSignals(False)
+
+    def _is_stage_fullscreen(self) -> bool:
+        return self.stage_mode_combo.currentText() == "Fullscreen"
 
     def _on_toolbar_display_changed(self) -> None:
         idx = int(self.stage_display_combo.currentData() or 0)
+        fs = self._is_stage_fullscreen()
         if self.engine.show.surfaces:
             self.engine.show.surfaces[0].display_index = idx
         if self.stage_window is not None:
-            self.stage_window.position_on_display(idx)
+            self.stage_window.position_on_display(idx, fullscreen=fs)
             if self.stage_window.isVisible():
-                self.stage_window.showFullScreen()
+                if fs:
+                    self.stage_window.showFullScreen()
+                else:
+                    self.stage_window.showNormal()
+                    self.stage_window.position_on_display(idx, fullscreen=False)
 
     def _on_surface_display_changed(self, idx: int) -> None:
         c_idx = self.stage_display_combo.findData(idx)
@@ -759,17 +790,23 @@ class ShowCueMainWindow(QMainWindow):
             self.stage_display_combo.setCurrentIndex(c_idx)
             self.stage_display_combo.blockSignals(False)
         if self.stage_window is not None:
-            self.stage_window.position_on_display(idx)
+            self.stage_window.position_on_display(idx, fullscreen=self._is_stage_fullscreen())
 
     def _toggle_stage_output(self, enabled: bool) -> None:
         if enabled:
             self._populate_toolbar_displays()
             disp = int(self.stage_display_combo.currentData() or 0)
+            fs = self._is_stage_fullscreen()
             if self.stage_window is None:
-                self.stage_window = StageOutputWindow(self.engine.show, self.video, display_index=disp)
+                self.stage_window = StageOutputWindow(
+                    self.engine.show, self.video, display_index=disp, fullscreen=fs
+                )
             else:
-                self.stage_window.position_on_display(disp)
-            self.stage_window.showFullScreen()
+                self.stage_window.position_on_display(disp, fullscreen=fs)
+            if fs:
+                self.stage_window.showFullScreen()
+            else:
+                self.stage_window.show()
             self.stage_window.raise_()
         elif self.stage_window is not None:
             self.stage_window.hide()

@@ -917,37 +917,70 @@ def paint_surfaces_onto_qpainter(
 
 
 class StageOutputWindow(QOpenGLWidget):
-    """Frameless fullscreen Stage Output locked to the selected projector display geometry."""
+    """Stage Output OpenGL window (Fullscreen on projector or floating Windowed on 1-display setups)."""
 
-    def __init__(self, show: Show, manager: VideoStageManager, display_index: int = 1) -> None:
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+    def __init__(
+        self,
+        show: Show,
+        manager: VideoStageManager,
+        display_index: int = 0,
+        fullscreen: bool = True,
+    ) -> None:
+        flags = (
+            (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            if fullscreen
+            else Qt.Window
+        )
+        super().__init__(None, flags)
         self._show = show
         self._manager = manager
         self._display_index = display_index
-        self.setWindowTitle("ShowCue Stage Output")
-        self.position_on_display(display_index)
+        self._fullscreen = fullscreen
+        self.setWindowTitle("ShowCue Stage Output (Press Ctrl+O or F11 to hide)")
+        self.position_on_display(display_index, fullscreen=fullscreen)
 
     @property
     def display_index(self) -> int:
         return self._display_index
 
-    def position_on_display(self, display_index: int) -> None:
-        self._display_index = int(display_index)
+    def position_on_display(self, display_index: int, fullscreen: bool | None = None) -> None:
+        if fullscreen is not None:
+            self._fullscreen = fullscreen
         screens = QGuiApplication.screens()
-        target_screen = None
-        if 0 <= self._display_index < len(screens):
+        if screens:
+            self._display_index = max(0, min(int(display_index), len(screens) - 1))
             target_screen = screens[self._display_index]
-        elif screens:
-            target_screen = screens[-1]
+        else:
+            self._display_index = 0
+            target_screen = None
+
+        flags = (
+            (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            if self._fullscreen
+            else Qt.Window
+        )
+        if self.windowFlags() != flags:
+            was_visible = self.isVisible()
+            self.setWindowFlags(flags)
+            if was_visible:
+                self.show()
+
         if target_screen is not None:
+            geom = target_screen.geometry()
             if self.windowHandle() is not None:
                 self.windowHandle().setScreen(target_screen)
-            self.setGeometry(target_screen.geometry())
+            if self._fullscreen:
+                self.setGeometry(geom)
+            else:
+                w = min(800, max(480, geom.width() // 2))
+                h = int(w * 9 / 16)
+                self.setGeometry(geom.right() - w - 24, geom.top() + 48, w, h)
 
     def set_show(self, show: Show) -> None:
         self._show = show
 
-    def paintEvent(self, event) -> None:
+    def paintGL(self) -> None:
+        """Render warped surfaces inside QOpenGLWidget's active GL framebuffer."""
         painter = QPainter(self)
         paint_surfaces_onto_qpainter(
             painter,
