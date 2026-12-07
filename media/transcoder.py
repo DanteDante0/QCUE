@@ -156,14 +156,43 @@ def default_transcode_output_path(src_path: str | Path, project_root: str | Path
     return out_dir / f"{src.stem}_h264.mp4"
 
 
-def build_h264_transcode_command(src_path: str | Path, dst_path: str | Path) -> list[str]:
-    """Return an FFmpeg command targeting 8-bit High@L4.1 H.264 MP4 for HD 4000 VA-API."""
+RESOLUTION_PRESETS: dict[str, tuple[int, int] | None] = {
+    "Keep Original": None,
+    "1920 x 1080 (1080p Full HD)": (1920, 1080),
+    "1280 x 720 (720p HD - Fast HD 4000)": (1280, 720),
+    "1024 x 768 (4:3 XGA Projector)": (1024, 768),
+    "854 x 480 (480p SD)": (854, 480),
+}
+
+
+def build_h264_transcode_command(
+    src_path: str | Path,
+    dst_path: str | Path,
+    resolution: tuple[int, int] | None = None,
+    crf: int = 18,
+    deinterlace: bool = False,
+) -> list[str]:
+    """Return an FFmpeg command targeting 8-bit High@L4.1 H.264 MP4 with optional scaling."""
     ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
-    return [
+    vf_filters: list[str] = []
+    if deinterlace:
+        vf_filters.append("yadif")
+    if resolution is not None:
+        w, h = max(16, int(resolution[0])), max(16, int(resolution[1]))
+        vf_filters.append(
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2"
+        )
+    else:
+        # Ensure even dimensions required by yuv420p libx264
+        vf_filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+
+    cmd = [
         ffmpeg_bin,
         "-y",
         "-i",
         str(src_path),
+        "-vf",
+        ",".join(vf_filters),
         "-c:v",
         "libx264",
         "-profile:v",
@@ -175,7 +204,7 @@ def build_h264_transcode_command(src_path: str | Path, dst_path: str | Path) -> 
         "-preset",
         "fast",
         "-crf",
-        "18",
+        str(max(10, min(32, int(crf)))),
         "-movflags",
         "+faststart",
         "-c:a",
@@ -184,12 +213,16 @@ def build_h264_transcode_command(src_path: str | Path, dst_path: str | Path) -> 
         "192k",
         str(dst_path),
     ]
+    return cmd
 
 
 def transcode_to_h264(
     src_path: str | Path,
     dst_path: str | Path | None = None,
     project_root: str | Path | None = None,
+    resolution: tuple[int, int] | None = None,
+    crf: int = 18,
+    deinterlace: bool = False,
 ) -> tuple[bool, Path | None, str]:
     """Synchronously re-encode an incompatible video into 8-bit H.264 MP4."""
     src = Path(src_path)
@@ -198,11 +231,17 @@ def transcode_to_h264(
     if shutil.which("ffmpeg") is None:
         return False, None, "ffmpeg is not installed on PATH."
 
-    target = Path(dst_path) if dst_path else default_transcode_output_path(src, project_root)
+    if dst_path:
+        target = Path(dst_path)
+    else:
+        suffix = f"_{resolution[0]}x{resolution[1]}_h264.mp4" if resolution else "_h264.mp4"
+        out_dir = (Path(project_root) / "transcoded") if project_root else src.parent
+        target = out_dir / f"{src.stem}{suffix}"
+
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.tmp.mp4")
 
-    cmd = build_h264_transcode_command(src, tmp)
+    cmd = build_h264_transcode_command(src, tmp, resolution=resolution, crf=crf, deinterlace=deinterlace)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
         if proc.returncode != 0 or not tmp.exists():
@@ -226,11 +265,21 @@ def transcode_to_h264_async(
     on_done: Callable[[bool, Path | None, str], None],
     dst_path: str | Path | None = None,
     project_root: str | Path | None = None,
+    resolution: tuple[int, int] | None = None,
+    crf: int = 18,
+    deinterlace: bool = False,
 ) -> threading.Thread:
     """Run H.264 transcode on a background thread and invoke on_done(ok, out_path, msg)."""
 
     def _job() -> None:
-        ok, out_path, msg = transcode_to_h264(src_path, dst_path=dst_path, project_root=project_root)
+        ok, out_path, msg = transcode_to_h264(
+            src_path,
+            dst_path=dst_path,
+            project_root=project_root,
+            resolution=resolution,
+            crf=crf,
+            deinterlace=deinterlace,
+        )
         on_done(ok, out_path, msg)
 
     t = threading.Thread(target=_job, name="ShowCue-TranscodeWorker", daemon=True)

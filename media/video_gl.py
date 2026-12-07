@@ -1,22 +1,44 @@
-"""OpenGL multi-point video projection mapping, 3x3 homography, VA-API/PBO decoder, and TextCue."""
+"""OpenGL multi-point video projection mapping, 3x3 homography, VA-API/decodebin decoder, Vignette, and Test Card."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
+import shutil
+import subprocess
 import threading
 import time
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QGuiApplication,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QTransform,
+)
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from core.artnet import smoothstep
-from core.show_model import FadeCurve, ImageCue, ProjectionSurface, Show, TextCue, VideoCue, resolve_media_path
+from core.show_model import (
+    FadeCurve,
+    ImageCue,
+    ProjectionSurface,
+    Show,
+    TextCue,
+    VideoCue,
+    default_vignette,
+    resolve_media_path,
+)
 
 try:
     import gi
@@ -24,6 +46,7 @@ try:
     gi.require_version("Gst", "1.0")
     from gi.repository import Gst  # type: ignore
 
+    Gst.init(None)
     GST_AVAILABLE = True
 except (ImportError, ValueError):
     Gst = None  # type: ignore
@@ -36,6 +59,10 @@ try:
 except ImportError:
     GL = None  # type: ignore
     OPENGL_AVAILABLE = False
+
+
+VIGNETTE_STYLES = ("radial_ellipse", "rounded_rect", "linear_sides", "soft_oval")
+BLEND_MODES = ("normal", "screen", "additive", "multiply")
 
 
 def sample_bilinear(
@@ -105,7 +132,7 @@ def compute_homography_matrix(
     A = np.array(a_rows, dtype=np.float64)
     b = np.array(b_vals, dtype=np.float64)
     h_vec = np.linalg.solve(A, b)
-    H = np.array(
+    return np.array(
         [
             [h_vec[0], h_vec[1], h_vec[2]],
             [h_vec[3], h_vec[4], h_vec[5]],
@@ -113,7 +140,6 @@ def compute_homography_matrix(
         ],
         dtype=np.float64,
     )
-    return H
 
 
 def project_point(H: np.ndarray, u: float, v: float) -> tuple[float, float, float]:
@@ -266,25 +292,197 @@ def rasterize_text_cue(
     return img
 
 
+def generate_test_pattern_image(
+    surface_name: str = "Main Surface",
+    display_index: int = 1,
+    width: int = 1280,
+    height: int = 720,
+) -> QImage:
+    """Generate a high-precision theatrical projector alignment & color-bar test image."""
+    img = QImage(width, height, QImage.Format_RGBA8888)
+    img.fill(QColor("#111513"))
+
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+
+    # 16x9 alignment grid
+    cols, rows = 16, 9
+    p.setPen(QPen(QColor("#26352B"), 1))
+    for c in range(cols + 1):
+        x = int((c / cols) * (width - 1))
+        p.drawLine(x, 0, x, height)
+    for r in range(rows + 1):
+        y = int((r / rows) * (height - 1))
+        p.drawLine(0, y, width, y)
+
+    # Outer border + diagonals for keystone verification
+    p.setPen(QPen(QColor("#50C878"), 4))
+    p.drawRect(2, 2, width - 4, height - 4)
+    p.setPen(QPen(QColor("#2E7D4B"), 2))
+    p.drawLine(0, 0, width, height)
+    p.drawLine(width, 0, 0, height)
+
+    # Corner registration reticles
+    p.setPen(QPen(QColor("#FF3B30"), 3))
+    for cx, cy in ((36, 36), (width - 36, 36), (36, height - 36), (width - 36, height - 36)):
+        p.drawEllipse(QPointF(cx, cy), 18, 18)
+        p.drawLine(cx - 24, cy, cx + 24, cy)
+        p.drawLine(cx, cy - 24, cx, cy + 24)
+
+    # Center geometry circle & crosshair (detects aspect distortion immediately)
+    radius = min(width, height) * 0.28
+    center = QPointF(width / 2.0, height / 2.0)
+    p.setPen(QPen(QColor("#E6ECE8"), 3))
+    p.drawEllipse(center, radius, radius)
+    p.drawLine(int(center.x() - radius - 20), int(center.y()), int(center.x() + radius + 20), int(center.y()))
+    p.drawLine(int(center.x()), int(center.y() - radius - 20), int(center.x()), int(center.y() + radius + 20))
+
+    # SMPTE-style color bar strip near bottom
+    bar_colors = ["#FFFFFF", "#FFE600", "#00E5FF", "#00E676", "#FF00E5", "#FF1744", "#2979FF"]
+    bar_w = (width * 0.56) / len(bar_colors)
+    bar_x0 = width * 0.22
+    bar_y0 = height * 0.78
+    bar_h = height * 0.11
+    for idx, hex_c in enumerate(bar_colors):
+        p.fillRect(QRectF(bar_x0 + idx * bar_w, bar_y0, bar_w + 1, bar_h), QColor(hex_c))
+
+    # Center surface badge
+    badge = QRectF(width * 0.28, height * 0.43, width * 0.44, height * 0.14)
+    p.fillRect(badge, QColor(0, 0, 0, 200))
+    p.setPen(QPen(QColor("#50C878"), 2))
+    p.drawRect(badge)
+    p.setFont(QFont("DejaVu Sans", 22, QFont.Bold))
+    p.setPen(QColor("#E6ECE8"))
+    p.drawText(badge, Qt.AlignCenter, f"{surface_name}\n{width}x{height}  |  Display {display_index}")
+
+    p.end()
+    return img
+
+
+def render_vignette_mask(
+    vignette: dict[str, Any],
+    width: int = 256,
+    height: int = 144,
+) -> QImage:
+    """Build a vectorized black RGBA vignette overlay mask from surface vignette settings."""
+    cfg = dict(default_vignette())
+    if vignette:
+        cfg.update(vignette)
+
+    style = str(cfg.get("style", "radial_ellipse"))
+    size = max(0.05, min(1.5, float(cfg.get("size", 0.82))))
+    w_scale = max(0.15, min(2.0, float(cfg.get("width_scale", 1.0))))
+    h_scale = max(0.15, min(2.0, float(cfg.get("height_scale", 1.0))))
+    depth = max(0.0, min(1.0, float(cfg.get("depth", 0.85))))
+    softness = max(0.01, min(1.0, float(cfg.get("softness", 0.35))))
+    sides = cfg.get("sides") or {}
+    s_left = max(0.0, min(0.8, float(sides.get("left", 0.15))))
+    s_right = max(0.0, min(0.8, float(sides.get("right", 0.15))))
+    s_top = max(0.0, min(0.8, float(sides.get("top", 0.15))))
+    s_bot = max(0.0, min(0.8, float(sides.get("bottom", 0.15))))
+
+    xs = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
+    ys = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+
+    # Asymmetric center shifted slightly by opposing side weights
+    cx = 0.5 + (s_left - s_right) * 0.25
+    cy = 0.5 + (s_top - s_bot) * 0.25
+    rx = max(0.05, 0.5 * size * w_scale)
+    ry = max(0.05, 0.5 * size * h_scale)
+
+    dx = np.abs(xs - cx) / rx
+    dy = np.abs(ys - cy) / ry
+
+    if style == "rounded_rect":
+        # Rounded rectangle SDF normalized around 1.0 boundary
+        edge_dist = np.maximum(dx, dy)
+        corner_dist = np.sqrt(np.maximum(0.0, dx - 0.7) ** 2 + np.maximum(0.0, dy - 0.7) ** 2) + 0.7
+        d = np.where((dx > 0.7) & (dy > 0.7), corner_dist, edge_dist)
+        t = np.clip((d - (1.0 - softness)) / max(0.01, softness), 0.0, 1.0)
+        alpha = t * t * (3.0 - 2.0 * t)
+    elif style == "linear_sides":
+        al = np.clip((s_left * w_scale - xs) / max(0.02, softness * 0.5), 0.0, 1.0) if s_left > 0 else 0.0
+        ar = np.clip((xs - (1.0 - s_right * w_scale)) / max(0.02, softness * 0.5), 0.0, 1.0) if s_right > 0 else 0.0
+        at = np.clip((s_top * h_scale - ys) / max(0.02, softness * 0.5), 0.0, 1.0) if s_top > 0 else 0.0
+        ab = np.clip((ys - (1.0 - s_bot * h_scale)) / max(0.02, softness * 0.5), 0.0, 1.0) if s_bot > 0 else 0.0
+        alpha = 1.0 - (1.0 - al) * (1.0 - ar) * (1.0 - at) * (1.0 - ab)
+        # Also apply overall size aperture if shrunk below 1.0
+        if size < 0.99:
+            d = np.maximum(dx, dy)
+            t = np.clip((d - (1.0 - softness)) / max(0.01, softness), 0.0, 1.0)
+            alpha = np.maximum(alpha, t * t * (3.0 - 2.0 * t))
+    elif style == "soft_oval":
+        d = np.sqrt(dx * dx + dy * dy)
+        t = np.clip((d - (1.0 - softness * 1.25)) / max(0.02, softness * 1.25), 0.0, 1.0)
+        alpha = np.power(t, 1.5)
+    else:  # radial_ellipse
+        d = np.sqrt(dx * dx + dy * dy)
+        t = np.clip((d - (1.0 - softness)) / max(0.01, softness), 0.0, 1.0)
+        alpha = t * t * (3.0 - 2.0 * t)
+
+    # Add per-side border bias for non-linear styles as well
+    if style != "linear_sides":
+        side_edge = np.zeros((height, width), dtype=np.float32)
+        if s_left > 0.01:
+            side_edge = np.maximum(side_edge, np.clip((s_left - xs) / max(0.02, s_left), 0.0, 1.0))
+        if s_right > 0.01:
+            side_edge = np.maximum(side_edge, np.clip((xs - (1.0 - s_right)) / max(0.02, s_right), 0.0, 1.0))
+        if s_top > 0.01:
+            side_edge = np.maximum(side_edge, np.clip((s_top - ys) / max(0.02, s_top), 0.0, 1.0))
+        if s_bot > 0.01:
+            side_edge = np.maximum(side_edge, np.clip((ys - (1.0 - s_bot)) / max(0.02, s_bot), 0.0, 1.0))
+        alpha = np.maximum(alpha, side_edge * 0.85)
+
+    alpha_u8 = np.clip(alpha * depth * 255.0, 0.0, 255.0).astype(np.uint8)
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    rgba[:, :, 3] = alpha_u8
+    return QImage(rgba.data, width, height, width * 4, QImage.Format_RGBA8888).copy()
+
+
 def build_video_gst_pipeline(media_path: str | Path, deinterlace: bool = False) -> str:
-    """Build VA-API hardware decode pipeline with PBO appsink fallback."""
+    """Build VA-API-capable decodebin pipeline with queue + RGBA appsink output."""
     escaped = str(media_path).replace('"', '\\"')
     deint = " ! deinterlace" if deinterlace else ""
-    if GST_AVAILABLE:
-        if Gst.ElementFactory.find("vah264dec"):
-            return (
-                f'filesrc location="{escaped}" ! qtdemux ! h264parse ! vah264dec{deint} '
-                "! vapostproc ! video/x-raw,format=RGBA ! appsink name=vsink emit-signals=true max-buffers=2 drop=true"
-            )
-        if Gst.ElementFactory.find("vaapih264dec"):
-            return (
-                f'filesrc location="{escaped}" ! qtdemux ! h264parse ! vaapih264dec{deint} '
-                "! vaapipostproc ! video/x-raw,format=RGBA ! appsink name=vsink emit-signals=true max-buffers=2 drop=true"
-            )
     return (
-        f'filesrc location="{escaped}" ! decodebin ! videoconvert{deint} '
-        "! video/x-raw,format=RGBA ! appsink name=vsink emit-signals=true max-buffers=2 drop=true"
+        f'filesrc location="{escaped}" ! decodebin ! queue max-size-buffers=4 ! videoconvert{deint} '
+        "! video/x-raw,format=RGBA ! appsink name=vsink emit-signals=true max-buffers=2 drop=true sync=true"
     )
+
+
+def extract_video_thumbnail(media_path: Path) -> QImage | None:
+    """Decode a single preview frame via ffmpeg so VideoCues render immediately on start/load."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not media_path.exists():
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-ss",
+                "0.2",
+                "-i",
+                str(media_path),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "-",
+            ],
+            capture_output=True,
+            timeout=3.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            img = QImage.fromData(proc.stdout, "PNG")
+            if not img.isNull():
+                return img.convertToFormat(QImage.Format_RGBA8888)
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return None
 
 
 @dataclass
@@ -300,7 +498,7 @@ class _VideoFade:
 @dataclass
 class _ActiveVisualLayer:
     cue_id: str
-    kind: str  # "video" | "text"
+    kind: str  # "video" | "image" | "text"
     surface_id: str
     blend_mode: str
     base_opacity: float
@@ -313,11 +511,12 @@ class _ActiveVisualLayer:
     text_sig: str = ""
     cue_ref: Any = None
     pipeline: Any = None
+    vsink: Any = None
     active_fade: _VideoFade | None = None
 
 
 class VideoStageManager:
-    """Manages active VideoCue/TextCue layers, opacity fades, and stage output state."""
+    """Manages active VideoCue/ImageCue/TextCue layers, opacity fades, and stage output state."""
 
     def __init__(self, show: Show | None = None) -> None:
         self._show = show
@@ -330,6 +529,8 @@ class VideoStageManager:
         self._panic_start_ns = 0
         self._panic_duration_ms = 1500
         self._master_opacity = 1.0
+        self._vignette_cache: dict[str, tuple[str, QImage]] = {}
+        self._test_card_cache: dict[str, tuple[str, QImage]] = {}
 
     def configure(self, show: Show, project_root: str | Path | None = None) -> None:
         with self._lock:
@@ -347,6 +548,27 @@ class VideoStageManager:
     def set_stage_blackout(self, enabled: bool) -> None:
         with self._lock:
             self._stage_blackout = bool(enabled)
+
+    def get_vignette_mask(self, surface: ProjectionSurface) -> QImage | None:
+        v = surface.vignette or {}
+        if not v.get("enabled"):
+            return None
+        sig = repr(sorted(v.items()))
+        cached = self._vignette_cache.get(surface.id)
+        if cached and cached[0] == sig:
+            return cached[1]
+        mask = render_vignette_mask(v)
+        self._vignette_cache[surface.id] = (sig, mask)
+        return mask
+
+    def get_test_card(self, surface: ProjectionSurface) -> QImage:
+        sig = f"{surface.name}|{surface.display_index}"
+        cached = self._test_card_cache.get(surface.id)
+        if cached and cached[0] == sig:
+            return cached[1]
+        card = generate_test_pattern_image(surface.name, surface.display_index)
+        self._test_card_cache[surface.id] = (sig, card)
+        return card
 
     def start_text_cue(self, cue: TextCue, audition: bool = False) -> None:
         show_name = self._show.show_name if self._show else "ShowCue"
@@ -401,20 +623,23 @@ class VideoStageManager:
 
     def start_video_cue(self, cue: VideoCue, audition: bool = False) -> bool:
         resolved = resolve_media_path(cue.file_path, self._project_root)
+        thumb = extract_video_thumbnail(resolved) if (resolved and resolved.exists()) else None
         with self._lock:
             self._panic_active = False
             self._master_opacity = 1.0
             pipeline = None
+            vsink = None
             if GST_AVAILABLE and resolved and resolved.exists():
                 try:
                     p_str = build_video_gst_pipeline(resolved, deinterlace=cue.deinterlace)
                     pipeline = Gst.parse_launch(p_str)
-                    sink = pipeline.get_by_name("vsink")
-                    if sink is not None:
-                        sink.connect("new-sample", self._on_new_video_sample, cue.id)
+                    vsink = pipeline.get_by_name("vsink")
+                    if vsink is not None:
+                        vsink.connect("new-sample", self._on_new_video_sample, cue.id)
                     pipeline.set_state(Gst.State.PLAYING)
                 except Exception:
                     pipeline = None
+                    vsink = None
 
             self._layers[cue.id] = _ActiveVisualLayer(
                 cue_id=cue.id,
@@ -425,15 +650,16 @@ class VideoStageManager:
                 current_opacity=cue.opacity,
                 started_ns=time.monotonic_ns(),
                 audition=audition,
+                image=thumb,
                 cue_ref=cue,
                 pipeline=pipeline,
+                vsink=vsink,
             )
         return True
 
-    def _on_new_video_sample(self, sink, cue_id: str):
-        sample = sink.emit("pull-sample")
+    def _pull_sample_into_layer(self, sample: Any, cue_id: str) -> None:
         if sample is None:
-            return Gst.FlowReturn.OK
+            return
         buf = sample.get_buffer()
         caps = sample.get_caps()
         s = caps.get_structure(0)
@@ -449,6 +675,10 @@ class VideoStageManager:
                         layer.image = img
             finally:
                 buf.unmap(map_info)
+
+    def _on_new_video_sample(self, sink, cue_id: str):
+        sample = sink.emit("pull-sample")
+        self._pull_sample_into_layer(sample, cue_id)
         return Gst.FlowReturn.OK
 
     def pause_cue(self, cue_id: str) -> None:
@@ -526,6 +756,13 @@ class VideoStageManager:
             for cid, layer in list(self._layers.items()):
                 if layer.paused:
                     continue
+
+                # Fallback sample pull in case new-sample signal is queued
+                if layer.kind == "video" and layer.vsink is not None and GST_AVAILABLE:
+                    sample = layer.vsink.emit("try-pull-sample", 0)
+                    if sample is not None:
+                        self._pull_sample_into_layer(sample, cid)
+
                 pos_ms = (now - layer.started_ns) / 1_000_000.0
                 if layer.active_fade is not None:
                     f = layer.active_fade
@@ -556,86 +793,131 @@ class VideoStageManager:
         return max(0.0, min(1.0, layer.current_opacity * self._master_opacity))
 
 
+def _draw_image_warped_to_surface(
+    painter: QPainter,
+    rect: QRectF,
+    surf: ProjectionSurface,
+    img: QImage,
+) -> None:
+    """Draw img mapped cleanly onto surf's warped 2x2 or N x M control point grid."""
+    grid = surf.control_points
+    rows = len(grid)
+    cols = len(grid[0]) if rows else 0
+    if rows < 2 or cols < 2:
+        return
+
+    iw, ih = float(img.width()), float(img.height())
+    for r in range(rows - 1):
+        for c in range(cols - 1):
+            p00, p01 = grid[r][c], grid[r][c + 1]
+            p10, p11 = grid[r + 1][c], grid[r + 1][c + 1]
+
+            src_poly = QPolygonF(
+                [
+                    QPointF(p00["u"] * iw, p00["v"] * ih),
+                    QPointF(p01["u"] * iw, p01["v"] * ih),
+                    QPointF(p11["u"] * iw, p11["v"] * ih),
+                    QPointF(p10["u"] * iw, p10["v"] * ih),
+                ]
+            )
+            dst_poly = QPolygonF(
+                [
+                    QPointF(rect.left() + p00["x"] * rect.width(), rect.top() + p00["y"] * rect.height()),
+                    QPointF(rect.left() + p01["x"] * rect.width(), rect.top() + p01["y"] * rect.height()),
+                    QPointF(rect.left() + p11["x"] * rect.width(), rect.top() + p11["y"] * rect.height()),
+                    QPointF(rect.left() + p10["x"] * rect.width(), rect.top() + p10["y"] * rect.height()),
+                ]
+            )
+            xform = QTransform()
+            if QTransform.quadToQuad(src_poly, dst_poly, xform):
+                painter.save()
+                painter.setTransform(xform, True)
+                painter.drawImage(
+                    QRectF(
+                        p00["u"] * iw,
+                        p00["v"] * ih,
+                        max(1.0, (p01["u"] - p00["u"]) * iw),
+                        max(1.0, (p10["v"] - p00["v"]) * ih),
+                    ),
+                    img,
+                    QRectF(
+                        p00["u"] * iw,
+                        p00["v"] * ih,
+                        max(1.0, (p01["u"] - p00["u"]) * iw),
+                        max(1.0, (p10["v"] - p00["v"]) * ih),
+                    ),
+                )
+                painter.restore()
+
+
 def paint_surfaces_onto_qpainter(
     painter: QPainter,
     rect: QRectF,
     show: Show | None,
     manager: VideoStageManager,
     include_audition: bool = False,
+    target_display_index: int | None = None,
 ) -> None:
-    """Render mapped surfaces, active Video/Text layers, and optional Test Pattern onto a QPainter."""
+    """Render warped Video/Image/Text layers, Test Pattern image, and surface Vignettes."""
     painter.fillRect(rect, QColor("#000000"))
     if show is None:
         return
 
     surface_map = {s.id: s for s in show.surfaces}
+
+    # Test pattern image underneath or over empty surfaces when enabled
+    if manager.test_pattern:
+        for surf in show.surfaces:
+            if target_display_index is not None and surf.display_index != target_display_index:
+                continue
+            card = manager.get_test_card(surf)
+            _draw_image_warped_to_surface(painter, rect, surf, card)
+
     for layer in manager.snapshot_layers(include_audition=include_audition):
         surf = surface_map.get(layer.surface_id)
         if surf is None:
+            continue
+        if target_display_index is not None and surf.display_index != target_display_index:
             continue
         op = manager.effective_opacity(layer)
         if op <= 0.001:
             continue
         painter.save()
         painter.setOpacity(op)
-        if layer.blend_mode == "additive":
+        if layer.blend_mode == "screen":
+            painter.setCompositionMode(QPainter.CompositionMode_Screen)
+        elif layer.blend_mode == "additive":
             painter.setCompositionMode(QPainter.CompositionMode_Plus)
         elif layer.blend_mode == "multiply":
             painter.setCompositionMode(QPainter.CompositionMode_Multiply)
 
-        xs = [pt["x"] for row in surf.control_points for pt in row]
-        ys = [pt["y"] for row in surf.control_points for pt in row]
-        target_rect = QRectF(
-            rect.left() + min(xs) * rect.width(),
-            rect.top() + min(ys) * rect.height(),
-            max(10.0, (max(xs) - min(xs)) * rect.width()),
-            max(10.0, (max(ys) - min(ys)) * rect.height()),
-        )
         if layer.image is not None:
-            painter.drawImage(target_rect, layer.image)
+            _draw_image_warped_to_surface(painter, rect, surf, layer.image)
         else:
+            xs = [pt["x"] for row in surf.control_points for pt in row]
+            ys = [pt["y"] for row in surf.control_points for pt in row]
+            target_rect = QRectF(
+                rect.left() + min(xs) * rect.width(),
+                rect.top() + min(ys) * rect.height(),
+                max(10.0, (max(xs) - min(xs)) * rect.width()),
+                max(10.0, (max(ys) - min(ys)) * rect.height()),
+            )
             painter.fillRect(target_rect, QColor("#1E5631"))
             painter.setPen(QColor("#E6ECE8"))
             painter.drawText(target_rect, Qt.AlignCenter, f"VIDEO: {layer.cue_ref.name}")
         painter.restore()
 
-    if manager.test_pattern:
-        painter.save()
-        for surf in show.surfaces:
-            grid = surf.control_points
-            painter.setPen(QPen(QColor("#50C878"), 2))
-            for r in range(len(grid)):
-                for c in range(len(grid[r])):
-                    p = grid[r][c]
-                    px = rect.left() + p["x"] * rect.width()
-                    py = rect.top() + p["y"] * rect.height()
-                    if c + 1 < len(grid[r]):
-                        pn = grid[r][c + 1]
-                        painter.drawLine(
-                            int(px),
-                            int(py),
-                            int(rect.left() + pn["x"] * rect.width()),
-                            int(rect.top() + pn["y"] * rect.height()),
-                        )
-                    if r + 1 < len(grid):
-                        pb = grid[r + 1][c]
-                        painter.drawLine(
-                            int(px),
-                            int(py),
-                            int(rect.left() + pb["x"] * rect.width()),
-                            int(rect.top() + pb["y"] * rect.height()),
-                        )
-            p0 = grid[0][0]
-            painter.drawText(
-                int(rect.left() + p0["x"] * rect.width() + 8),
-                int(rect.top() + p0["y"] * rect.height() + 20),
-                f"TEST GRID: {surf.name} (Display {surf.display_index})",
-            )
-        painter.restore()
+    # Apply surface vignette masks over each surface
+    for surf in show.surfaces:
+        if target_display_index is not None and surf.display_index != target_display_index:
+            continue
+        mask = manager.get_vignette_mask(surf)
+        if mask is not None:
+            _draw_image_warped_to_surface(painter, rect, surf, mask)
 
 
 class StageOutputWindow(QOpenGLWidget):
-    """Frameless fullscreen Stage Output locked to external projector display geometry."""
+    """Frameless fullscreen Stage Output locked to the selected projector display geometry."""
 
     def __init__(self, show: Show, manager: VideoStageManager, display_index: int = 1) -> None:
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -645,13 +927,22 @@ class StageOutputWindow(QOpenGLWidget):
         self.setWindowTitle("ShowCue Stage Output")
         self.position_on_display(display_index)
 
+    @property
+    def display_index(self) -> int:
+        return self._display_index
+
     def position_on_display(self, display_index: int) -> None:
-        self._display_index = display_index
+        self._display_index = int(display_index)
         screens = QGuiApplication.screens()
-        if 0 <= display_index < len(screens):
-            self.setGeometry(screens[display_index].geometry())
+        target_screen = None
+        if 0 <= self._display_index < len(screens):
+            target_screen = screens[self._display_index]
         elif screens:
-            self.setGeometry(screens[-1].geometry())
+            target_screen = screens[-1]
+        if target_screen is not None:
+            if self.windowHandle() is not None:
+                self.windowHandle().setScreen(target_screen)
+            self.setGeometry(target_screen.geometry())
 
     def set_show(self, show: Show) -> None:
         self._show = show
@@ -659,13 +950,18 @@ class StageOutputWindow(QOpenGLWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         paint_surfaces_onto_qpainter(
-            painter, QRectF(self.rect()), self._show, self._manager, include_audition=False
+            painter,
+            QRectF(self.rect()),
+            self._show,
+            self._manager,
+            include_audition=False,
+            target_display_index=None,
         )
         painter.end()
 
 
 class StagePreviewWidget(QWidget):
-    """Operator thumbnail preview reusing VideoStageManager state at ~20fps (zero extra decode)."""
+    """Operator thumbnail preview reusing VideoStageManager state (zero extra decode)."""
 
     def __init__(self, manager: VideoStageManager, parent=None) -> None:
         super().__init__(parent)

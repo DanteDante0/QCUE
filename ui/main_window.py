@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence, QShortcut, QUndoCommand, QUndoStack
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -65,7 +65,12 @@ from core.show_model import (
     save_show,
 )
 from media.audio_engine import AudioEngine
-from media.transcoder import classify_media_extension, probe_media, transcode_to_h264_async
+from media.transcoder import (
+    RESOLUTION_PRESETS,
+    classify_media_extension,
+    probe_media,
+    transcode_to_h264_async,
+)
 from media.video_gl import StageOutputWindow, VideoStageManager
 from media.waveform import extract_peaks_async
 from ui.cue_table import CueTableModel, CueTableView
@@ -167,6 +172,42 @@ class ReorderCueCommand(QUndoCommand):
             cue = cues.pop(src)
             cues.insert(min(self._from, len(cues)), cue)
             self._model.refresh_all()
+
+
+class ReencodeOptionsDialog(QDialog):
+    """Dialog allowing the user to pick target resolution, quality, and deinterlace before H.264 encode."""
+
+    def __init__(self, filename: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Re-encode Video for Intel HD 4000")
+        layout = QFormLayout(self)
+
+        layout.addRow(QLabel(f"Source: {filename}"))
+        self.res_combo = QComboBox()
+        for label, dims in RESOLUTION_PRESETS.items():
+            self.res_combo.addItem(label, dims)
+
+        self.crf_combo = QComboBox()
+        self.crf_combo.addItem("High Quality (CRF 18)", 18)
+        self.crf_combo.addItem("Balanced (CRF 20)", 20)
+        self.crf_combo.addItem("Compact / Fast (CRF 23)", 23)
+
+        self.deint_chk = QCheckBox("Deinterlace (yadif)")
+        layout.addRow("Output Resolution:", self.res_combo)
+        layout.addRow("Encoding Quality:", self.crf_combo)
+        layout.addRow("", self.deint_chk)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        layout.addRow(btns)
+
+    def selected_options(self) -> tuple[tuple[int, int] | None, int, bool]:
+        return (
+            self.res_combo.currentData(),
+            int(self.crf_combo.currentData() or 18),
+            self.deint_chk.isChecked(),
+        )
 
 
 class ShowSettingsDialog(QDialog):
@@ -305,6 +346,9 @@ class ShowCueMainWindow(QMainWindow):
         self.blackout_btn.setCheckable(True)
         self.stage_btn = QPushButton("Stage Output")
         self.stage_btn.setCheckable(True)
+        self.stage_display_combo = QComboBox()
+        self.stage_display_combo.setToolTip("Select physical output monitor / projector")
+        self._populate_toolbar_displays()
         self.lock_btn = QPushButton("Show Lock [Ctrl+L]")
         self.lock_btn.setCheckable(True)
         self.preflight_btn = QPushButton("Preflight")
@@ -348,6 +392,7 @@ class ShowCueMainWindow(QMainWindow):
             self.audition_btn,
             self.blackout_btn,
             self.stage_btn,
+            self.stage_display_combo,
             self.lock_btn,
             self.add_cue_btn,
             self.preflight_btn,
@@ -440,6 +485,7 @@ class ShowCueMainWindow(QMainWindow):
         self.audition_btn.toggled.connect(self.engine.set_audition_mode)
         self.blackout_btn.clicked.connect(self._toggle_blackout)
         self.stage_btn.toggled.connect(self._toggle_stage_output)
+        self.stage_display_combo.currentIndexChanged.connect(self._on_toolbar_display_changed)
         self.lock_btn.toggled.connect(self._set_show_locked)
         self.preflight_btn.clicked.connect(self._open_preflight_dialog)
         self.sb_pause_btn.clicked.connect(self._pause_sidebar_selected)
@@ -448,6 +494,7 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.show_modified.connect(lambda: self.cue_model.refresh_all())
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
         self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
+        self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
 
         self.statusBar().showMessage("ShowCue ready")
 
@@ -649,12 +696,48 @@ class ShowCueMainWindow(QMainWindow):
         active = self.engine.toggle_blackout()
         self.blackout_btn.setChecked(active)
 
+    def _populate_toolbar_displays(self) -> None:
+        self.stage_display_combo.blockSignals(True)
+        self.stage_display_combo.clear()
+        screens = QGuiApplication.screens()
+        if not screens:
+            self.stage_display_combo.addItem("Out: Disp 0", 0)
+        else:
+            for idx, scr in enumerate(screens):
+                g = scr.geometry()
+                self.stage_display_combo.addItem(f"Out {idx}: {scr.name()} ({g.width()}x{g.height()})", idx)
+        if len(screens) > 1:
+            self.stage_display_combo.setCurrentIndex(1)
+        self.stage_display_combo.blockSignals(False)
+
+    def _on_toolbar_display_changed(self) -> None:
+        idx = int(self.stage_display_combo.currentData() or 0)
+        if self.engine.show.surfaces:
+            self.engine.show.surfaces[0].display_index = idx
+        if self.stage_window is not None:
+            self.stage_window.position_on_display(idx)
+            if self.stage_window.isVisible():
+                self.stage_window.showFullScreen()
+
+    def _on_surface_display_changed(self, idx: int) -> None:
+        c_idx = self.stage_display_combo.findData(idx)
+        if c_idx >= 0:
+            self.stage_display_combo.blockSignals(True)
+            self.stage_display_combo.setCurrentIndex(c_idx)
+            self.stage_display_combo.blockSignals(False)
+        if self.stage_window is not None:
+            self.stage_window.position_on_display(idx)
+
     def _toggle_stage_output(self, enabled: bool) -> None:
         if enabled:
+            self._populate_toolbar_displays()
+            disp = int(self.stage_display_combo.currentData() or 0)
             if self.stage_window is None:
-                disp = self.engine.show.surfaces[0].display_index if self.engine.show.surfaces else 1
                 self.stage_window = StageOutputWindow(self.engine.show, self.video, display_index=disp)
-            self.stage_window.show()
+            else:
+                self.stage_window.position_on_display(disp)
+            self.stage_window.showFullScreen()
+            self.stage_window.raise_()
         elif self.stage_window is not None:
             self.stage_window.hide()
 
@@ -798,6 +881,11 @@ class ShowCueMainWindow(QMainWindow):
             QMessageBox.warning(self, "Missing File", "Cannot locate source video file to re-encode.")
             return
 
+        opts_dlg = ReencodeOptionsDialog(src.name, self)
+        if opts_dlg.exec() != QDialog.Accepted:
+            return
+        resolution, crf, deint = opts_dlg.selected_options()
+
         dlg = QProgressDialog(f"Re-encoding {src.name} to 8-bit H.264 MP4...", None, 0, 0, self)
         dlg.setWindowTitle("FFmpeg H.264 Transcode")
         dlg.setWindowModality(Qt.WindowModal)
@@ -808,7 +896,14 @@ class ShowCueMainWindow(QMainWindow):
         def _done(ok: bool, out_path: Path | None, msg: str) -> None:
             self._transcode_finished.emit(ok, str(out_path) if out_path else "", msg, cue)
 
-        transcode_to_h264_async(src, on_done=_done, project_root=project_root)
+        transcode_to_h264_async(
+            src,
+            on_done=_done,
+            project_root=project_root,
+            resolution=resolution,
+            crf=crf,
+            deinterlace=deint,
+        )
 
     def _on_transcode_finished(self, ok: bool, out_path_str: str, msg: str, cue: VideoCue) -> None:
         if self._active_progress_dlg is not None:

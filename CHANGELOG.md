@@ -2,6 +2,16 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.4.0] - 2026-12-06
+### Added & Fixed
+- **Live Video Frame Decoding & Preview (`media/video_gl.py`):** Switched video decode pipeline to `decodebin ! queue ! videoconvert ! video/x-raw,format=RGBA ! appsink` with `try-pull-sample` polling and immediate `ffmpeg` frame seeding so both Stage Output and Operator Preview display live video frames instead of filename placeholders.
+- **Output Device Selector (`ui/main_window.py`, `ui/surface_editor.py`):** Added physical screen/projector pickers (`Out 0 / Out 1...`) in both the Top Toolbar and Video Surfaces tab with live `QScreen` binding and fullscreen Stage Output switching.
+- **Calibration Test Card (`media/video_gl.py`):** Replaced the green outline text with a full 16×9 alignment grid, corner target reticles, center geometry circle, SMPTE color bars, and warped surface mapping.
+- **Vignette System (`core/show_model.py`, `media/video_gl.py`, `ui/surface_editor.py`):** Added 4 vignette styles (`radial_ellipse`, `rounded_rect`, `linear_sides`, `soft_oval`) with adjustable size, length/width, height, depth, softness, and independent Left/Right/Top/Bottom side sliders.
+- **`screen` Blend Mode (`media/video_gl.py`, `ui/surface_editor.py`):** Added `CompositionMode_Screen` alongside `normal`, `additive`, and `multiply`.
+- **Distinct Cue Highlighting (`ui/theme.py`, `ui/cue_table.py`):** Separated **Selected/Standby** (cobalt `#1A365D` + `#4DA3FF` outline) from **Playing (`RUNNING`)** (forest emerald `#174D2B` + bold `#50C878` text) and **Paused** (amber `#4A3508` + bold `#FFD166`).
+- **Drag-Drop Media Replace & Resolution Re-encode (`ui/surface_editor.py`, `media/transcoder.py`, `ui/main_window.py`):** Enabled drag-and-drop directly onto the `Select / Drop Video` button to replace cue media, and added `ReencodeOptionsDialog` with target resolution presets (`1080p`, `720p`, `XGA`, `480p`, or original), CRF quality, and deinterlace options.
+
 ## [1.3.0] - 2026-12-06
 ### Changed & Added
 - **Interactive Parametric EQ Graph (`ui/waveform_widget.py`):** Replaced the tall 5-slider EQ stack with a compact 20 Hz–20 kHz logarithmic EQ curve editor (`ParametricEQWidget`) showing live combined HPF/5-band/LPF response, draggable frequency/gain nodes, mouse-wheel + slider bandwidth (Q) control, and double-click band toggle.

@@ -90,7 +90,7 @@ QTableView {
     color: #E6ECE8;
     gridline-color: #1F2A22;
     border: 1px solid #1F2A22;
-    selection-background-color: #1E5631;
+    selection-background-color: #1A365D;
     selection-color: #E6ECE8;
 }
 QHeaderView::section {

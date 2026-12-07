@@ -318,6 +318,20 @@ CUE_CLASS_BY_TYPE: dict[str, type[BaseCue]] = {
 }
 
 
+def default_vignette() -> dict[str, Any]:
+    """Default vignette configuration for a ProjectionSurface."""
+    return {
+        "enabled": False,
+        "style": "radial_ellipse",  # radial_ellipse | rounded_rect | linear_sides | soft_oval
+        "size": 0.82,
+        "width_scale": 1.0,
+        "height_scale": 1.0,
+        "sides": {"left": 0.15, "right": 0.15, "top": 0.15, "bottom": 0.15},
+        "depth": 0.85,
+        "softness": 0.35,
+    }
+
+
 @dataclass
 class ProjectionSurface:
     """Deformable N x M projection mapping surface on a physical display."""
@@ -331,6 +345,7 @@ class ProjectionSurface:
     edge_blend: dict[str, float] = field(
         default_factory=lambda: {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}
     )
+    vignette: dict[str, Any] = field(default_factory=default_vignette)
 
 
 @dataclass

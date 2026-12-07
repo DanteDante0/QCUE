@@ -13,7 +13,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QDrag, QPainter, QPen
+from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -145,11 +145,11 @@ class CueTableModel(QAbstractTableModel):
 
         if role == Qt.BackgroundRole:
             if rt.state == CueState.RUNNING:
-                return QColor("#1E5631")
+                return QColor("#174D2B")
             if rt.state == CueState.PAUSED:
-                return QColor("#4A3A10")
+                return QColor("#4A3508")
             if is_standby:
-                return QColor("#132A1B")
+                return QColor("#10243D")
             return None
 
         if role == Qt.ForegroundRole:
@@ -157,7 +157,18 @@ class CueTableModel(QAbstractTableModel):
                 return QColor("#5D6B62")
             if rt.state == CueState.ERROR:
                 return QColor("#FF3B30")
+            if rt.state == CueState.RUNNING:
+                return QColor("#50C878")
+            if rt.state == CueState.PAUSED:
+                return QColor("#FFD166")
             return QColor("#E6ECE8")
+
+        if role == Qt.FontRole:
+            if rt.state in (CueState.RUNNING, CueState.PAUSED):
+                f = QFont()
+                f.setBold(True)
+                return f
+            return None
 
         if role == Qt.DisplayRole or role == Qt.EditRole:
             if col == COL_NUMBER:
@@ -231,13 +242,24 @@ class CueRowDelegate(QStyledItemDelegate):
             return
 
         col = index.column()
+        rt = self._engine.get_runtime(cue.id)
+
+        # Distinct selected outline vs playing/paused fill
+        if option.state & QStyle.State_Selected:
+            painter.save()
+            painter.setPen(QPen(QColor("#4DA3FF"), 1.5))
+            painter.drawLine(option.rect.left(), option.rect.top(), option.rect.right(), option.rect.top())
+            painter.drawLine(option.rect.left(), option.rect.bottom(), option.rect.right(), option.rect.bottom())
+            painter.restore()
+
         if col == COL_ARMED:
-            # Left color tag stripe + standby chevron
+            # Left color tag stripe + running/standby marker
+            bar_color = "#50C878" if rt.state == CueState.RUNNING else (cue.color or "#3A3A3C")
             bar_rect = QRect(option.rect.left(), option.rect.top() + 1, 5, option.rect.height() - 2)
-            painter.fillRect(bar_rect, QColor(cue.color or "#3A3A3C"))
+            painter.fillRect(bar_rect, QColor(bar_color))
             if cue.id == self._engine.standby_cue_id:
                 painter.save()
-                painter.setPen(QPen(QColor("#50C878"), 2))
+                painter.setPen(QPen(QColor("#4DA3FF"), 2))
                 x = option.rect.left() + 7
                 cy = option.rect.center().y()
                 painter.drawLine(x, cy - 4, x + 5, cy)
@@ -245,7 +267,6 @@ class CueRowDelegate(QStyledItemDelegate):
                 painter.restore()
 
         elif col == COL_STATUS:
-            rt = self._engine.get_runtime(cue.id)
             if rt.state in (CueState.RUNNING, CueState.PAUSED) and cue.duration_ms > 0:
                 now = time.monotonic_ns()
                 pct = min(1.0, rt.elapsed_ms(now) / max(1, cue.duration_ms))
