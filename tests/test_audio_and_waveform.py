@@ -284,7 +284,8 @@ class AudioAndWaveformTests(unittest.TestCase):
         fake_gst.ElementFactory.find.return_value = object()
         with patch.object(ae, "GST_AVAILABLE", True), patch.object(ae, "Gst", fake_gst, create=True):
             pw_str = build_gst_pipeline_string(cue, "/tmp/test.wav", bus_devices=show.settings.audio_buses)
-            self.assertIn('pipewiresink target-object="alsa_output.usb-headset"', pw_str)
+            self.assertIn('pulsesink device="alsa_output.usb-headset"', pw_str)
+            self.assertIn("audio/x-raw ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,channels=2", pw_str)
 
         insp = AudioInspectorWidget(AudioEngine(show))
         insp.bind_show(show)

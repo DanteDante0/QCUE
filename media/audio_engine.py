@@ -122,9 +122,30 @@ def interpolate_pan(
 
 
 def discover_audio_output_devices() -> list[tuple[str, str]]:
-    """Return [(device_id, display_label), ...] for attached audio/USB/mixer sinks."""
+    """Return [(device_id, display_label), ...] for attached audio/USB/mixer sinks without ALSA probe noise."""
     devices: list[tuple[str, str]] = [("default", "System Default Output")]
     seen: set[str] = {"default"}
+
+    pactl_bin = shutil.which("pactl")
+    if pactl_bin:
+        try:
+            proc = subprocess.run(
+                [pactl_bin, "-f", "json", "list", "sinks"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                for s in json.loads(proc.stdout):
+                    name = str(s.get("name", ""))
+                    desc = str(s.get("description") or name)
+                    if name and name not in seen:
+                        seen.add(name)
+                        devices.append((name, desc))
+                return devices
+        except Exception:
+            pass
 
     if GST_AVAILABLE:
         try:
@@ -148,37 +169,24 @@ def discover_audio_output_devices() -> list[tuple[str, str]]:
         except Exception:
             pass
 
-    pactl_bin = shutil.which("pactl")
-    if pactl_bin:
-        try:
-            proc = subprocess.run(
-                [pactl_bin, "-f", "json", "list", "sinks"],
-                capture_output=True,
-                text=True,
-                timeout=2.0,
-                check=False,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                for s in json.loads(proc.stdout):
-                    name = str(s.get("name", ""))
-                    desc = str(s.get("description") or name)
-                    if name and name not in seen:
-                        seen.add(name)
-                        devices.append((name, desc))
-        except Exception:
-            pass
-
     return devices
 
 
 def _sink_fragment(sink_device: str | None, audition: bool) -> str:
     if audition:
         return "autoaudiosink"
-    if GST_AVAILABLE and Gst.ElementFactory.find("pipewiresink"):
-        if sink_device and sink_device != "default":
-            escaped_dev = str(sink_device).replace('"', '\\"')
-            return f'pipewiresink target-object="{escaped_dev}"'
-        return "pipewiresink"
+    if GST_AVAILABLE:
+        # Prefer pulsesink (PipeWire-Pulse) to avoid gstpipewirepool buffer-pool segfaults
+        if Gst.ElementFactory.find("pulsesink"):
+            if sink_device and sink_device != "default":
+                escaped_dev = str(sink_device).replace('"', '\\"')
+                return f'pulsesink device="{escaped_dev}"'
+            return "pulsesink"
+        if Gst.ElementFactory.find("pipewiresink"):
+            if sink_device and sink_device != "default":
+                escaped_dev = str(sink_device).replace('"', '\\"')
+                return f'pipewiresink target-object="{escaped_dev}"'
+            return "pipewiresink"
     return "autoaudiosink"
 
 
@@ -194,9 +202,10 @@ def build_gst_pipeline_string(
     parts = [
         f'filesrc location="{escaped}"',
         "decodebin",
+        "audio/x-raw",
         "audioconvert",
         "audioresample",
-        "audio/x-raw,format=F32LE",
+        "audio/x-raw,format=F32LE,channels=2",
     ]
     fx = cue.fx or {}
 
@@ -258,18 +267,21 @@ def build_gst_pipeline_string(
 
     if not enabled_sends or audition:
         parts.append("audioconvert")
+        parts.append("audioresample")
         parts.append(main_sink)
         return " ! ".join(parts)
 
     # Multi-bus tee routing for active mix sends
     base_chain = " ! ".join(parts) + " ! tee name=cue_tee"
-    branches = [f"cue_tee. ! queue ! audioconvert ! {main_sink}"]
+    branches = [f"cue_tee. ! queue ! audioconvert ! audioresample ! {main_sink}"]
     bus_map = bus_devices or {}
     for idx, send in enumerate(enabled_sends):
         bname = str(send.get("bus", "Stage Monitor"))
         gain = db_to_linear(float(send.get("gain_db", 0.0)))
         s_sink = _sink_fragment(bus_map.get(bname), False)
-        branches.append(f"cue_tee. ! queue ! volume name=cue_send_{idx} volume={gain:.4f} ! audioconvert ! {s_sink}")
+        branches.append(
+            f"cue_tee. ! queue ! volume name=cue_send_{idx} volume={gain:.4f} ! audioconvert ! audioresample ! {s_sink}"
+        )
     return base_chain + " " + " ".join(branches)
 
 
@@ -359,8 +371,6 @@ class AudioEngine:
             try:
                 pipeline = Gst.parse_launch(p_str)
                 self._apply_eq_bands(pipeline, cue)
-                bus = pipeline.get_bus()
-                bus.set_sync_handler(self._on_bus_sync, cue.id)
                 pipeline.set_state(Gst.State.PAUSED)
                 handle.pipeline = pipeline
                 handle.vol_elem = pipeline.get_by_name("cue_vol")
@@ -370,11 +380,14 @@ class AudioEngine:
                     self._on_error(cue.id, str(exc))
                 return False
 
+        prev_pipeline = None
         with self._lock:
             prev = self._handles.pop(cue.id, None)
-            if prev and prev.pipeline is not None and GST_AVAILABLE:
-                prev.pipeline.set_state(Gst.State.NULL)
+            if prev and prev.pipeline is not None:
+                prev_pipeline = prev.pipeline
             self._handles[cue.id] = handle
+        if prev_pipeline is not None and GST_AVAILABLE:
+            prev_pipeline.set_state(Gst.State.NULL)
         return True
 
     def start_cue(
@@ -488,35 +501,53 @@ class AudioEngine:
                     h.pipeline.set_state(Gst.State.PLAYING)
 
     def stop_cue(self, cue_id: str) -> None:
+        pipelines_to_stop: list[Any] = []
         with self._lock:
             h = self._handles.get(cue_id)
             if h:
                 h.state = "STOPPED"
-                if h.pipeline is not None and GST_AVAILABLE:
-                    h.pipeline.set_state(Gst.State.NULL)
+                if h.pipeline is not None:
+                    pipelines_to_stop.append(h.pipeline)
+                    h.pipeline = None
+                    h.vol_elem = None
+                    h.pan_elem = None
             kept: list[_AudioPipelineHandle] = []
             for th in self._xfade_tails:
                 if th.cue.id == cue_id:
                     th.state = "STOPPED"
-                    if th.pipeline is not None and GST_AVAILABLE:
-                        th.pipeline.set_state(Gst.State.NULL)
+                    if th.pipeline is not None:
+                        pipelines_to_stop.append(th.pipeline)
+                        th.pipeline = None
                 else:
                     kept.append(th)
             self._xfade_tails = kept
+        if GST_AVAILABLE:
+            for p in pipelines_to_stop:
+                try:
+                    p.set_state(Gst.State.NULL)
+                except Exception:
+                    pass
 
     def unload_cue(self, cue_id: str) -> None:
+        pipelines_to_stop: list[Any] = []
         with self._lock:
             h = self._handles.pop(cue_id, None)
-            if h and h.pipeline is not None and GST_AVAILABLE:
-                h.pipeline.set_state(Gst.State.NULL)
+            if h and h.pipeline is not None:
+                pipelines_to_stop.append(h.pipeline)
             kept: list[_AudioPipelineHandle] = []
             for th in self._xfade_tails:
                 if th.cue.id == cue_id:
-                    if th.pipeline is not None and GST_AVAILABLE:
-                        th.pipeline.set_state(Gst.State.NULL)
+                    if th.pipeline is not None:
+                        pipelines_to_stop.append(th.pipeline)
                 else:
                     kept.append(th)
             self._xfade_tails = kept
+        if GST_AVAILABLE:
+            for p in pipelines_to_stop:
+                try:
+                    p.set_state(Gst.State.NULL)
+                except Exception:
+                    pass
 
     def start_fade(
         self,
@@ -802,6 +833,28 @@ class AudioEngine:
                             self.stop_cue(cid)
                             if self._on_eos:
                                 self._on_eos(cid)
+
+            bus_targets: list[tuple[str, Any]] = [
+                (cid, h.pipeline)
+                for cid, h in self._handles.items()
+                if h.state == "PLAYING" and h.pipeline is not None
+            ] if GST_AVAILABLE else []
+
+        # Poll GStreamer bus EOS/ERROR outside self._lock (safe on main thread, never streaming thread)
+        for cid, pipeline in bus_targets:
+            bus = pipeline.get_bus()
+            if bus is None:
+                continue
+            msg = bus.pop_filtered(Gst.MessageType.EOS | Gst.MessageType.ERROR)
+            if msg is None:
+                continue
+            if msg.type == Gst.MessageType.EOS:
+                if self._on_eos:
+                    self._on_eos(cid)
+            elif msg.type == Gst.MessageType.ERROR:
+                err, _dbg = msg.parse_error()
+                if self._on_error:
+                    self._on_error(cid, str(err))
 
         return devamp_exited
 

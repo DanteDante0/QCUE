@@ -2,6 +2,14 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.8.1] - 2026-12-06
+### Fixed
+- **Audio Cue Crash (`gstpipewirepool` Segfault) & Startup ALSA/OSS Warnings (`media/audio_engine.py`):**
+  - Replaced `pipewiresink` (which triggered `gstpipewirepool: acquire_buffer: queue empty` -> `SIGSEGV` on Linux) with `pulsesink` (`pulsesink device="..."` via `pipewire-pulse`, falling back to `pipewiresink` / `autoaudiosink`).
+  - Removed streaming-thread `bus.set_sync_handler` callbacks in `AudioEngine` and switched to lock-free `bus.pop_filtered(EOS | ERROR)` polling in `tick_50hz()`, plus `set_state(NULL)` pipeline teardown outside `self._lock`.
+  - Added `audio/x-raw ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,channels=2` caps isolation after `decodebin` so mono/multi-channel tracks and embedded cover-art pads never trigger `video-info` errors or `audiopanorama` negotiation failures.
+  - Prioritized `pactl -f json list sinks` before `Gst.DeviceMonitor` in `discover_audio_output_devices()` to eliminate startup `alsalib` / `ossdeviceprovider0` probe warnings.
+
 ## [1.8.0] - 2026-12-06
 ### Added & Fixed
 - **Tear-Free N x M Projection Mesh Warping (`media/video_gl.py`, `ui/surface_editor.py`):** Replaced fragile `QTransform.quadToQuad` sub-cell drawing on subdivided meshes (`>2x2` rows/cols or concave quads) with a 4-triangle centroid fan exact affine solver plus 0.6px seam-sealing clipping paths so adding rows/columns and dragging any point around never tears or drops cells. Added Euclidean nearest-vertex picking and active handle highlight on `MeshCanvas`.
