@@ -60,20 +60,24 @@ class AudioAndWaveformTests(unittest.TestCase):
         minimal = build_gst_pipeline_string(cue, "/tmp/tone.wav")
         self.assertIn("audio/x-raw,format=F32LE", minimal)
         self.assertIn("pitch name=cue_pitch", minimal)  # always present for real-time speed changes
+        self.assertIn("equalizer-nbands num-bands=5 name=cue_eq", minimal)
+        self.assertIn("threshold=1.0000 ratio=1.00", minimal)
+        self.assertIn("volume name=cue_comp_gain volume=1.0000", minimal)
         self.assertNotIn("audiomixer", minimal)
-        self.assertNotIn("equalizer-nbands", minimal)
         self.assertNotIn("freeverb", minimal)
 
         cue.fx["hpf"]["enabled"] = True
         cue.fx["eq_bands"][0]["enabled"] = True
         cue.fx["eq_bands"][0]["gain_db"] = 3.0
         cue.fx["compressor"]["enabled"] = True
+        cue.fx["compressor"]["makeup_db"] = 12.0
         cue.fx["delay"]["enabled"] = True
         cue.fx["reverb"]["enabled"] = True
         full = build_gst_pipeline_string(cue, "/tmp/tone.wav")
         self.assertIn("audiocheblimit name=cue_hpf", full)
         self.assertIn("equalizer-nbands num-bands=5 name=cue_eq", full)
         self.assertIn("audiodynamic name=cue_comp", full)
+        self.assertIn("volume name=cue_comp_gain volume=3.9811", full)
         self.assertIn("audioecho name=cue_delay", full)
         self.assertIn("freeverb name=cue_reverb", full)
 
@@ -495,6 +499,52 @@ class AudioAndWaveformTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication as _QApp
         _QApp.sendEvent(insp.pitch_slider, QMouseEvent(QMouseEvent.MouseButtonPress, sp, sp, Qt.RightButton, Qt.RightButton, Qt.NoModifier))
         self.assertEqual(insp.pitch_slider.value(), 0)
+
+    def test_eq_enable_toggle_draggable_hpf_lpf_dots_and_comp_makeup(self) -> None:
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        from ui.waveform_widget import AudioInspectorWidget, evaluate_eq_response_db
+
+        _app = QApplication.instance() or QApplication([])
+        cue = AudioCue(name="EQComp", file_path="/tmp/test.wav")
+        cue.fx["eq_bands"][2]["enabled"] = True
+        cue.fx["eq_bands"][2]["freq_hz"] = 1000.0
+        cue.fx["eq_bands"][2]["gain_db"] = 9.0
+
+        insp = AudioInspectorWidget(AudioEngine())
+        insp.resize(900, 340)
+        insp.eq_widget.resize(320, 160)
+        insp.bind_cue(cue)
+
+        # EQ Enable toggle disables/enables 5-band EQ curve cleanly
+        self.assertTrue(insp.eq_enable_btn.isChecked())
+        self.assertGreater(evaluate_eq_response_db(cue.fx, 1000.0), 8.0)
+        insp.eq_enable_btn.setChecked(False)
+        self.assertFalse(cue.fx["eq_enabled"])
+        self.assertAlmostEqual(evaluate_eq_response_db(cue.fx, 1000.0), 0.0)
+        insp.eq_enable_btn.setChecked(True)
+
+        # Enabling HPF & LPF creates draggable dots on the EQ graph adjusting freq + slope
+        insp.hpf_chk.setChecked(True)
+        insp.lpf_chk.setChecked(True)
+        hx = insp.eq_widget._freq_to_x(float(cue.fx["hpf"]["freq_hz"]))
+        hy = insp.eq_widget._slope_to_y(float(cue.fx["hpf"]["slope_db"]))
+        h_start = QPointF(hx, hy)
+        h_dest = QPointF(insp.eq_widget._freq_to_x(250.0), insp.eq_widget._slope_to_y(24.0))
+        insp.eq_widget.mousePressEvent(QMouseEvent(QMouseEvent.MouseButtonPress, h_start, h_start, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        insp.eq_widget.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, h_dest, h_dest, Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        insp.eq_widget.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, h_dest, h_dest, Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+        self.assertGreater(cue.fx["hpf"]["freq_hz"], 150.0)
+        self.assertGreater(cue.fx["hpf"]["slope_db"], 18.0)
+
+        # Compressor Makeup Gain & 20:1 Limiter Ratio
+        insp.comp_chk.setChecked(True)
+        insp.comp_ratio_slider.setValue(200)
+        insp.comp_makeup_slider.setValue(14)
+        self.assertEqual(cue.fx["compressor"]["ratio"], 20.0)
+        self.assertEqual(cue.fx["compressor"]["makeup_db"], 14.0)
+        self.assertEqual(insp.comp_makeup_lbl.text(), "+14 dB")
 
 
 if __name__ == "__main__":

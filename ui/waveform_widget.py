@@ -60,30 +60,32 @@ def evaluate_eq_response_db(fx: dict[str, Any], freq_hz: float) -> float:
     hpf = fx.get("hpf") or {}
     if hpf.get("enabled"):
         fc = max(10.0, float(hpf.get("freq_hz", 35.0)))
+        slope = max(6.0, min(36.0, float(hpf.get("slope_db", 12.0))))
         if f < fc:
-            # 12 dB/oct rolloff below HPF cutoff
             octaves = math.log2(fc / f)
-            total_db -= min(36.0, octaves * 12.0)
+            total_db -= min(36.0, octaves * slope)
 
     lpf = fx.get("lpf") or {}
     if lpf.get("enabled"):
         fc = max(100.0, float(lpf.get("freq_hz", 20000.0)))
+        slope = max(6.0, min(36.0, float(lpf.get("slope_db", 12.0))))
         if f > fc:
             octaves = math.log2(f / fc)
-            total_db -= min(36.0, octaves * 12.0)
+            total_db -= min(36.0, octaves * slope)
 
-    for band in fx.get("eq_bands") or []:
-        if not band.get("enabled"):
-            continue
-        f0 = max(20.0, float(band.get("freq_hz", 1000.0)))
-        bw_hz = max(10.0, float(band.get("bandwidth_hz", 200.0)))
-        gain = float(band.get("gain_db", 0.0))
-        if abs(gain) < 1e-3:
-            continue
-        # Convert Hz bandwidth to octave sigma around center frequency f0
-        bw_oct = max(0.15, math.log2((f0 + bw_hz * 0.5) / max(10.0, f0 - bw_hz * 0.45)))
-        dist_oct = math.log2(f / f0)
-        total_db += gain * math.exp(-0.5 * (dist_oct / (bw_oct * 0.55)) ** 2)
+    if fx.get("eq_enabled", True):
+        for band in fx.get("eq_bands") or []:
+            if not band.get("enabled"):
+                continue
+            f0 = max(20.0, float(band.get("freq_hz", 1000.0)))
+            bw_hz = max(10.0, float(band.get("bandwidth_hz", 200.0)))
+            gain = float(band.get("gain_db", 0.0))
+            if abs(gain) < 1e-3:
+                continue
+            # Convert Hz bandwidth to octave sigma around center frequency f0
+            bw_oct = max(0.15, math.log2((f0 + bw_hz * 0.5) / max(10.0, f0 - bw_hz * 0.45)))
+            dist_oct = math.log2(f / f0)
+            total_db += gain * math.exp(-0.5 * (dist_oct / (bw_oct * 0.55)) ** 2)
 
     return max(-24.0, min(24.0, total_db))
 
@@ -103,6 +105,18 @@ class ParametricEQWidget(QWidget):
         self._fx: dict[str, Any] | None = None
         self._selected_band: int = 0
         self._drag_band: int | None = None
+        self._drag_filter: str | None = None  # "hpf" | "lpf"
+
+    def _slope_to_y(self, slope_db: float) -> float:
+        # Map 6..36 dB/oct across the lower-to-upper EQ graph
+        clamped = max(6.0, min(36.0, float(slope_db)))
+        norm = (36.0 - clamped) / 30.0
+        return 14.0 + norm * max(10.0, self.height() - 28.0)
+
+    def _y_to_slope(self, y: float) -> float:
+        h = max(10.0, self.height() - 28.0)
+        norm = max(0.0, min(1.0, (y - 14.0) / h))
+        return round(36.0 - norm * 30.0, 1)
 
     def set_fx(self, fx: dict[str, Any] | None) -> None:
         self._fx = fx
@@ -181,14 +195,15 @@ class ParametricEQWidget(QWidget):
         painter.setPen(QPen(QColor("#50C878"), 2))
         painter.drawPath(curve_path)
 
-        # 5 draggable parametric nodes
+        # 5 draggable parametric nodes + draggable HPF / LPF dots when enabled
+        eq_on = bool(self._fx.get("eq_enabled", True))
         bands = self._fx.get("eq_bands") or []
         for idx, band in enumerate(bands[:5]):
             bx = self._freq_to_x(float(band.get("freq_hz", 1000.0)))
             by = self._db_to_y(float(band.get("gain_db", 0.0)))
             color = QColor(BAND_COLORS[idx % len(BAND_COLORS)])
-            if not band.get("enabled"):
-                color.setAlpha(110)
+            if not (eq_on and band.get("enabled")):
+                color.setAlpha(100)
             radius = 7 if idx == self._selected_band else 5.5
             painter.setBrush(color)
             painter.setPen(QPen(QColor("#FFFFFF" if idx == self._selected_band else "#000000"), 1.5))
@@ -196,10 +211,45 @@ class ParametricEQWidget(QWidget):
             painter.setPen(QPen(QColor("#E6ECE8"), 1))
             painter.drawText(int(bx + 7), int(by - 4), str(idx + 1))
 
+        hpf = self._fx.get("hpf") or {}
+        if hpf.get("enabled"):
+            hx = self._freq_to_x(float(hpf.get("freq_hz", 35.0)))
+            hy = self._slope_to_y(float(hpf.get("slope_db", 12.0)))
+            painter.setBrush(QColor("#00E5FF"))
+            painter.setPen(QPen(QColor("#000000"), 1.5))
+            painter.drawEllipse(QPointF(hx, hy), 6.5, 6.5)
+            painter.setPen(QPen(QColor("#00E5FF"), 1))
+            painter.drawText(int(hx + 7), int(hy - 4), "HPF")
+
+        lpf = self._fx.get("lpf") or {}
+        if lpf.get("enabled"):
+            lx = self._freq_to_x(float(lpf.get("freq_hz", 20000.0)))
+            ly = self._slope_to_y(float(lpf.get("slope_db", 12.0)))
+            painter.setBrush(QColor("#FF9F1C"))
+            painter.setPen(QPen(QColor("#000000"), 1.5))
+            painter.drawEllipse(QPointF(lx, ly), 6.5, 6.5)
+            painter.setPen(QPen(QColor("#FF9F1C"), 1))
+            painter.drawText(int(lx - 28), int(ly - 4), "LPF")
+
     def mousePressEvent(self, event) -> None:
         if not self._fx:
             return
         pos = event.position()
+        hpf = self._fx.get("hpf") or {}
+        if hpf.get("enabled"):
+            hx = self._freq_to_x(float(hpf.get("freq_hz", 35.0)))
+            hy = self._slope_to_y(float(hpf.get("slope_db", 12.0)))
+            if math.hypot(pos.x() - hx, pos.y() - hy) <= 14.0:
+                self._drag_filter = "hpf"
+                return
+        lpf = self._fx.get("lpf") or {}
+        if lpf.get("enabled"):
+            lx = self._freq_to_x(float(lpf.get("freq_hz", 20000.0)))
+            ly = self._slope_to_y(float(lpf.get("slope_db", 12.0)))
+            if math.hypot(pos.x() - lx, pos.y() - ly) <= 14.0:
+                self._drag_filter = "lpf"
+                return
+
         bands = self._fx.get("eq_bands") or []
         best_idx = None
         best_dist = 18.0
@@ -217,11 +267,28 @@ class ParametricEQWidget(QWidget):
             self.update()
 
     def mouseMoveEvent(self, event) -> None:
-        if not self._fx or self._drag_band is None:
+        if not self._fx:
+            return
+        pos = event.position()
+        if self._drag_filter == "hpf":
+            hpf = self._fx.setdefault("hpf", {})
+            hpf["freq_hz"] = round(max(20.0, min(2000.0, self._x_to_freq(pos.x()))), 1)
+            hpf["slope_db"] = self._y_to_slope(pos.y())
+            self.eq_changed.emit()
+            self.update()
+            return
+        if self._drag_filter == "lpf":
+            lpf = self._fx.setdefault("lpf", {})
+            lpf["freq_hz"] = round(max(1000.0, min(20000.0, self._x_to_freq(pos.x()))), 1)
+            lpf["slope_db"] = self._y_to_slope(pos.y())
+            self.eq_changed.emit()
+            self.update()
+            return
+        if self._drag_band is None:
             return
         bands = self._fx.get("eq_bands") or []
         if 0 <= self._drag_band < len(bands):
-            pos = event.position()
+            self._fx["eq_enabled"] = True
             bands[self._drag_band]["enabled"] = True
             bands[self._drag_band]["freq_hz"] = self._x_to_freq(pos.x())
             bands[self._drag_band]["gain_db"] = self._y_to_db(pos.y())
@@ -230,6 +297,7 @@ class ParametricEQWidget(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         self._drag_band = None
+        self._drag_filter = None
 
     def mouseDoubleClickEvent(self, event) -> None:
         if not self._fx:
@@ -888,6 +956,8 @@ class AudioInspectorWidget(QWidget):
         eq_l.addLayout(band_row)
 
         filt_row = QHBoxLayout()
+        self.eq_enable_btn = self._make_toggle_btn("EQ On", "Master Enable / Bypass for 5-band Parametric EQ")
+        self.eq_enable_btn.setChecked(True)
         self.hpf_chk = self._make_toggle_btn("HPF")
         self.hpf_freq_spin = QSpinBox()
         self.hpf_freq_spin.setRange(20, 2000)
@@ -897,7 +967,7 @@ class AudioInspectorWidget(QWidget):
         self.lpf_freq_spin.setRange(1000, 20000)
         self.lpf_freq_spin.setSingleStep(500)
         self.lpf_freq_spin.setSuffix(" Hz")
-        for w in (self.hpf_chk, self.hpf_freq_spin, self.lpf_chk, self.lpf_freq_spin):
+        for w in (self.eq_enable_btn, self.hpf_chk, self.hpf_freq_spin, self.lpf_chk, self.lpf_freq_spin):
             filt_row.addWidget(w)
         filt_row.addStretch(1)
         eq_l.addLayout(filt_row)
@@ -914,17 +984,20 @@ class AudioInspectorWidget(QWidget):
         pitch_form.addRow("", self.pitch_reset_btn)
         self.dsp_tabs.addTab(pitch_tab, "Pitch")
 
-        # Tab 4: Compressor
+        # Tab 4: Compressor / Limiter + Makeup Gain
         comp_tab = QWidget()
         comp_form = QFormLayout(comp_tab)
         self.comp_chk = self._make_toggle_btn("Enable Compressor")
         self.comp_thresh_slider = self._make_slider(-40, 0, -12)
         self.comp_thresh_lbl = QLabel("-12 dB")
-        self.comp_ratio_slider = self._make_slider(10, 120, 30)  # tenths
+        self.comp_ratio_slider = self._make_slider(10, 200, 30)  # tenths (up to 20.0:1 limiter)
         self.comp_ratio_lbl = QLabel("3.0:1")
+        self.comp_makeup_slider = self._make_slider(0, 24, 0)
+        self.comp_makeup_lbl = QLabel("+0 dB")
         comp_form.addRow(self.comp_chk)
         comp_form.addRow("Threshold:", self._pair(self.comp_thresh_slider, self.comp_thresh_lbl))
         comp_form.addRow("Ratio:", self._pair(self.comp_ratio_slider, self.comp_ratio_lbl))
+        comp_form.addRow("Makeup Gain:", self._pair(self.comp_makeup_slider, self.comp_makeup_lbl))
         self.dsp_tabs.addTab(comp_tab, "Comp")
 
         # Tab 5: Delay / Echo
@@ -1031,7 +1104,7 @@ class AudioInspectorWidget(QWidget):
         self.eq_widget.eq_changed.connect(self._on_eq_changed)
         self.eq_width_slider.valueChanged.connect(self._on_eq_width_slider)
 
-        for w in (self.hpf_chk, self.lpf_chk, self.comp_chk, self.delay_chk, self.reverb_chk):
+        for w in (self.eq_enable_btn, self.hpf_chk, self.lpf_chk, self.comp_chk, self.delay_chk, self.reverb_chk):
             w.toggled.connect(self._apply_settings)
         for sp in (self.hpf_freq_spin, self.lpf_freq_spin):
             sp.valueChanged.connect(self._apply_settings)
@@ -1039,6 +1112,7 @@ class AudioInspectorWidget(QWidget):
             self.pitch_slider,
             self.comp_thresh_slider,
             self.comp_ratio_slider,
+            self.comp_makeup_slider,
             self.delay_ms_slider,
             self.delay_fb_slider,
             self.delay_mix_slider,
@@ -1263,6 +1337,7 @@ class AudioInspectorWidget(QWidget):
 
             if is_audio:
                 fx = cue.fx or {}
+                self.eq_enable_btn.setChecked(bool(fx.get("eq_enabled", True)))
                 self.eq_widget.set_fx(fx)
                 self._sync_eq_readout()
 
@@ -1281,10 +1356,13 @@ class AudioInspectorWidget(QWidget):
                 self.comp_chk.setChecked(bool(comp.get("enabled", False)))
                 t_db = int(round(float(comp.get("threshold_db", -12.0))))
                 ratio = float(comp.get("ratio", 3.0))
+                makeup = int(round(float(comp.get("makeup_db", 0.0))))
                 self.comp_thresh_slider.setValue(t_db)
                 self.comp_thresh_lbl.setText(f"{t_db} dB")
                 self.comp_ratio_slider.setValue(int(round(ratio * 10)))
                 self.comp_ratio_lbl.setText(f"{ratio:.1f}:1")
+                self.comp_makeup_slider.setValue(makeup)
+                self.comp_makeup_lbl.setText(f"+{makeup} dB")
 
                 delay = fx.get("delay") or {}
                 self.delay_chk.setChecked(bool(delay.get("enabled", False)))
@@ -1396,6 +1474,15 @@ class AudioInspectorWidget(QWidget):
     def _on_eq_changed(self) -> None:
         if self._cue is None:
             return
+        if isinstance(self._cue, AudioCue):
+            fx = self._cue.fx or {}
+            self._updating = True
+            try:
+                self.eq_enable_btn.setChecked(bool(fx.get("eq_enabled", True)))
+                self.hpf_freq_spin.setValue(int(round(float((fx.get("hpf") or {}).get("freq_hz", 35.0)))))
+                self.lpf_freq_spin.setValue(int(round(float((fx.get("lpf") or {}).get("freq_hz", 20000.0)))))
+            finally:
+                self._updating = False
         self._sync_eq_readout()
         self._audio.update_live_dsp(self._cue.id)
         self.cue_modified.emit()
@@ -1436,6 +1523,7 @@ class AudioInspectorWidget(QWidget):
 
         if is_audio:
             fx = self._cue.fx
+            fx["eq_enabled"] = self.eq_enable_btn.isChecked()
             fx["pitch_semitones"] = self.pitch_slider.value() / 10.0
             self.pitch_lbl.setText(f"{fx['pitch_semitones']:+.1f} st")
 
@@ -1447,8 +1535,10 @@ class AudioInspectorWidget(QWidget):
             fx["compressor"]["enabled"] = self.comp_chk.isChecked()
             fx["compressor"]["threshold_db"] = float(self.comp_thresh_slider.value())
             fx["compressor"]["ratio"] = self.comp_ratio_slider.value() / 10.0
+            fx["compressor"]["makeup_db"] = float(self.comp_makeup_slider.value())
             self.comp_thresh_lbl.setText(f"{self.comp_thresh_slider.value()} dB")
             self.comp_ratio_lbl.setText(f"{fx['compressor']['ratio']:.1f}:1")
+            self.comp_makeup_lbl.setText(f"+{self.comp_makeup_slider.value()} dB")
 
             fx["delay"]["enabled"] = self.delay_chk.isChecked()
             fx["delay"]["delay_ms"] = self.delay_ms_slider.value()

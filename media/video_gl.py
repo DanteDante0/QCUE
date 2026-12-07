@@ -502,11 +502,12 @@ def _create_video_gst_pipeline(media_path: Path, deinterlace: bool = False) -> t
     return pipeline, vsink
 
 
-def extract_video_thumbnail(media_path: Path) -> QImage | None:
-    """Decode a single preview frame via ffmpeg so VideoCues render immediately on start/load."""
+def extract_video_thumbnail(media_path: Path, pos_sec: float = 0.2) -> QImage | None:
+    """Decode a single preview frame via ffmpeg at pos_sec for instant preview & scrubbing."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin or not media_path.exists():
         return None
+    sec_str = f"{max(0.0, float(pos_sec)):.3f}"
     try:
         proc = subprocess.run(
             [
@@ -514,7 +515,7 @@ def extract_video_thumbnail(media_path: Path) -> QImage | None:
                 "-v",
                 "error",
                 "-ss",
-                "0.2",
+                sec_str,
                 "-i",
                 str(media_path),
                 "-frames:v",
@@ -856,6 +857,8 @@ class VideoStageManager:
             self._master_opacity = 0.0
             for cid in list(self._layers.keys()):
                 self.stop_cue(cid)
+        if self._on_visual_idle is not None:
+            self._on_visual_idle()
 
     def tick(self, now_ns: int | None = None) -> None:
         now = time.monotonic_ns() if now_ns is None else now_ns
@@ -1081,41 +1084,23 @@ def _draw_image_warped_to_surface(
     surf: ProjectionSurface,
     img: QImage,
 ) -> None:
-    """Draw img mapped cleanly onto 2x2 keystone or tear-free N x M 4-triangle mesh."""
+    """Draw img mapped cleanly via bilinear corner-pin / N x M 4-triangle mesh (no projective flip)."""
     grid = surf.control_points
     rows = len(grid)
     cols = len(grid[0]) if rows else 0
     if rows < 2 or cols < 2 or img.isNull():
         return
 
-    iw, ih = float(img.width()), float(img.height())
+    # Subdivide 2x2 corner-pins into a smooth 5x5 bilinear mesh so moving one corner never
+    # causes projective 1/q blowup or opposite-corner flipping.
     if rows == 2 and cols == 2:
-        p00, p01 = grid[0][0], grid[0][1]
-        p10, p11 = grid[1][0], grid[1][1]
-        dst_xy = [
-            (rect.left() + p00["x"] * rect.width(), rect.top() + p00["y"] * rect.height()),
-            (rect.left() + p01["x"] * rect.width(), rect.top() + p01["y"] * rect.height()),
-            (rect.left() + p11["x"] * rect.width(), rect.top() + p11["y"] * rect.height()),
-            (rect.left() + p10["x"] * rect.width(), rect.top() + p10["y"] * rect.height()),
-        ]
-        if _is_convex_quad(dst_xy):
-            src_poly = QPolygonF(
-                [QPointF(0.0, 0.0), QPointF(iw, 0.0), QPointF(iw, ih), QPointF(0.0, ih)]
-            )
-            dst_poly = QPolygonF([QPointF(x, y) for x, y in dst_xy])
-            xform = QTransform()
-            if QTransform.quadToQuad(src_poly, dst_poly, xform):
-                painter.save()
-                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-                clip = QPainterPath()
-                clip.addPolygon(dst_poly)
-                painter.setClipPath(clip)
-                painter.setTransform(xform, True)
-                painter.drawImage(QRectF(0.0, 0.0, iw, ih), img)
-                painter.restore()
-                return
+        grid = subdivide_grid_axis(grid, 5, 5)
+        rows = len(grid)
+        cols = len(grid[0])
 
-    # For N x M (>2x2) grids or concave 2x2 quads: 4-triangle centroid fan per cell (tear-free!)
+    iw, ih = float(img.width()), float(img.height())
+
+    # N x M 4-triangle centroid fan per cell (bilinear, tear-free)
     for r in range(rows - 1):
         for c in range(cols - 1):
             p00, p01 = grid[r][c], grid[r][c + 1]
@@ -1308,13 +1293,16 @@ class StageOutputWindow(QOpenGLWidget):
 
 
 class StagePreviewWidget(QWidget):
-    """Operator thumbnail preview matching the selected output display's exact aspect ratio."""
+    """Operator thumbnail preview matching output display aspect, with live & offline scrub preview."""
 
     def __init__(self, manager: VideoStageManager, parent=None) -> None:
         super().__init__(parent)
         self._manager = manager
         self._show: Show | None = None
         self._display_index: int = 0
+        self._preview_cue: VideoCue | ImageCue | TextCue | None = None
+        self._preview_image: QImage | None = None
+        self._preview_sig: str = ""
         self.setMinimumSize(240, 135)
 
     def set_show(self, show: Show) -> None:
@@ -1323,6 +1311,49 @@ class StagePreviewWidget(QWidget):
 
     def set_display_index(self, idx: int) -> None:
         self._display_index = max(0, int(idx))
+        self.update()
+
+    def set_preview_cue(
+        self,
+        cue: VideoCue | ImageCue | TextCue | None,
+        project_root: Path | None = None,
+        scrub_pos_ms: float = 200.0,
+    ) -> None:
+        self._preview_cue = cue
+        if cue is None:
+            self._preview_image = None
+            self._preview_sig = ""
+            self.update()
+            return
+
+        if isinstance(cue, TextCue):
+            show_name = self._show.show_name if self._show else "ShowCue"
+            sig = f"text:{_text_cue_signature(cue, show_name)}"
+            if sig != self._preview_sig:
+                self._preview_image = rasterize_text_cue(cue, show_name=show_name)
+                self._preview_sig = sig
+        elif isinstance(cue, ImageCue):
+            resolved = resolve_media_path(cue.file_path, project_root)
+            sig = f"img:{resolved}"
+            if sig != self._preview_sig:
+                img = None
+                if resolved and resolved.exists():
+                    loaded = QImage(str(resolved))
+                    if not loaded.isNull():
+                        img = loaded.convertToFormat(QImage.Format_RGBA8888)
+                self._preview_image = img
+                self._preview_sig = sig
+        elif isinstance(cue, VideoCue):
+            resolved = resolve_media_path(cue.file_path, project_root)
+            bucket_ms = int(round(max(0.0, float(scrub_pos_ms))))
+            sig = f"vid:{resolved}:{bucket_ms}"
+            if sig != self._preview_sig:
+                self._preview_image = (
+                    extract_video_thumbnail(resolved, pos_sec=bucket_ms / 1000.0)
+                    if (resolved and resolved.exists())
+                    else None
+                )
+                self._preview_sig = sig
         self.update()
 
     def target_aspect_ratio(self) -> float:
@@ -1354,9 +1385,42 @@ class StagePreviewWidget(QWidget):
             draw_w,
             draw_h,
         )
-        paint_surfaces_onto_qpainter(
-            painter, stage_rect, self._show, self._manager, include_audition=True
-        )
+
+        live_layers = self._manager.snapshot_layers(include_audition=True)
+        if live_layers or self._manager.test_pattern or self._preview_cue is None or self._show is None:
+            paint_surfaces_onto_qpainter(
+                painter, stage_rect, self._show, self._manager, include_audition=True
+            )
+        else:
+            painter.fillRect(stage_rect, QColor("#000000"))
+            surf = next((s for s in self._show.surfaces if s.id == self._preview_cue.surface_id), None)
+            if surf is not None and self._preview_image is not None:
+                cue = self._preview_cue
+                op = max(0.0, min(1.0, float(getattr(cue, "opacity", 1.0))))
+                if op > 0.001:
+                    painter.save()
+                    painter.setOpacity(op)
+                    img_to_draw = transform_layer_image(
+                        self._preview_image,
+                        scale_x=float(getattr(cue, "scale_x", 1.0)),
+                        scale_y=float(getattr(cue, "scale_y", 1.0)),
+                        rotation_deg=float(getattr(cue, "rotation_deg", 0.0)),
+                        flip_h=bool(getattr(cue, "flip_h", False)),
+                        flip_v=bool(getattr(cue, "flip_v", False)),
+                        crop_top=float(getattr(cue, "crop_top", 0.0)),
+                        crop_bottom=float(getattr(cue, "crop_bottom", 0.0)),
+                        crop_left=float(getattr(cue, "crop_left", 0.0)),
+                        crop_right=float(getattr(cue, "crop_right", 0.0)),
+                        translate_x=float(getattr(cue, "translate_x", 0.0)),
+                        translate_y=float(getattr(cue, "translate_y", 0.0)),
+                    )
+                    _draw_image_warped_to_surface(painter, stage_rect, surf, img_to_draw)
+                    painter.restore()
+            if surf is not None:
+                mask = self._manager.get_vignette_mask(surf)
+                if mask is not None:
+                    _draw_image_warped_to_surface(painter, stage_rect, surf, mask)
+
         painter.setPen(QPen(QColor("#2E7D4B"), 1))
         painter.drawRect(stage_rect.adjusted(0, 0, -0.5, -0.5))
         painter.end()

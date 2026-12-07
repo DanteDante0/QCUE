@@ -221,29 +221,33 @@ def build_gst_pipeline_string(
     else:
         parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo=1.0000 rate={rate:.4f}")
 
-    # High-pass & Low-pass Chebyshev filters
+    # Always include HPF, LPF, 5-band Parametric EQ, and Compressor+Makeup so live edits always work
     hpf = fx.get("hpf") or {}
-    if hpf.get("enabled"):
-        parts.append(f"audiocheblimit name=cue_hpf mode=high-pass cutoff={float(hpf.get('freq_hz', 35.0)):.1f}")
+    hpf_cutoff = float(hpf.get("freq_hz", 35.0)) if hpf.get("enabled") else 5.0
+    parts.append(f"audiocheblimit name=cue_hpf mode=high-pass cutoff={hpf_cutoff:.1f}")
+
     lpf = fx.get("lpf") or {}
-    if lpf.get("enabled"):
-        parts.append(f"audiocheblimit name=cue_lpf mode=low-pass cutoff={float(lpf.get('freq_hz', 20000.0)):.1f}")
+    lpf_cutoff = float(lpf.get("freq_hz", 20000.0)) if lpf.get("enabled") else 22000.0
+    parts.append(f"audiocheblimit name=cue_lpf mode=low-pass cutoff={lpf_cutoff:.1f}")
 
-    # 5-band Parametric EQ (bypassed entirely if all bands disabled or 0dB)
     eq_bands = fx.get("eq_bands") or []
-    active_eq = [b for b in eq_bands if b.get("enabled") and abs(float(b.get("gain_db", 0.0))) > 0.05]
-    if active_eq:
-        parts.append(f"equalizer-nbands num-bands={len(eq_bands)} name=cue_eq")
+    parts.append(f"equalizer-nbands num-bands={max(5, len(eq_bands))} name=cue_eq")
 
-    # Compressor
+    # Compressor / Limiter + Makeup Gain (boosts quiet levels against threshold ceiling)
     comp = fx.get("compressor") or {}
     if comp.get("enabled"):
         ratio = max(1.0, float(comp.get("ratio", 3.0)))
         thresh = max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0)))))
-        parts.append(
-            f"audiodynamic name=cue_comp characteristics=soft-knee mode=compressor "
-            f"threshold={thresh:.4f} ratio={ratio:.2f}"
-        )
+        makeup = max(1.0, min(16.0, db_to_linear(float(comp.get("makeup_db", 0.0)))))
+    else:
+        ratio = 1.0
+        thresh = 1.0
+        makeup = 1.0
+    parts.append(
+        f"audiodynamic name=cue_comp characteristics=hard-knee mode=compressor "
+        f"threshold={thresh:.4f} ratio={ratio:.2f}"
+    )
+    parts.append(f"volume name=cue_comp_gain volume={makeup:.4f}")
 
     # Delay / Echo
     delay = fx.get("delay") or {}
@@ -687,10 +691,18 @@ class AudioEngine:
                 lpf_el.set_property("cutoff", float(lpf.get("freq_hz", 20000.0)) if lpf.get("enabled") else 22000.0)
 
             comp_el = h.pipeline.get_by_name("cue_comp")
+            comp_gain_el = h.pipeline.get_by_name("cue_comp_gain")
             comp = fx.get("compressor") or {}
-            if comp_el is not None and comp.get("enabled"):
-                comp_el.set_property("threshold", max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0))))))
-                comp_el.set_property("ratio", max(1.0, float(comp.get("ratio", 3.0))))
+            if comp_el is not None:
+                if comp.get("enabled"):
+                    comp_el.set_property("threshold", max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0))))))
+                    comp_el.set_property("ratio", max(1.0, float(comp.get("ratio", 3.0))))
+                else:
+                    comp_el.set_property("threshold", 1.0)
+                    comp_el.set_property("ratio", 1.0)
+            if comp_gain_el is not None:
+                makeup = db_to_linear(float(comp.get("makeup_db", 0.0))) if comp.get("enabled") else 1.0
+                comp_gain_el.set_property("volume", max(1.0, min(16.0, makeup)))
 
             delay_el = h.pipeline.get_by_name("cue_delay")
             delay = fx.get("delay") or {}
@@ -881,13 +893,15 @@ class AudioEngine:
         eq = pipeline.get_by_name("cue_eq")
         if eq is None:
             return
-        for idx, band in enumerate((cue.fx or {}).get("eq_bands") or []):
+        fx = cue.fx or {}
+        eq_on = bool(fx.get("eq_enabled", True))
+        for idx, band in enumerate(fx.get("eq_bands") or []):
             child = eq.get_child_by_index(idx)
             if child is None:
                 continue
             child.set_property("freq", float(band.get("freq_hz", 1000.0)))
             child.set_property("bandwidth", float(band.get("bandwidth_hz", 200.0)))
-            gain = float(band.get("gain_db", 0.0)) if band.get("enabled") else 0.0
+            gain = float(band.get("gain_db", 0.0)) if (eq_on and band.get("enabled")) else 0.0
             child.set_property("gain", gain)
 
     def _on_bus_sync(self, _bus, message, cue_id: str):

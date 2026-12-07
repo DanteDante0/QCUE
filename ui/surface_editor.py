@@ -298,12 +298,23 @@ class SurfaceEditorWidget(QWidget):
 
         root.addWidget(left_tabs, 3)
 
-        # Middle: Live Stage Preview Thumbnail
+        # Middle: Live Stage Preview Thumbnail + Preview Scrub Slider
         prev_box = QGroupBox("Stage Output Preview")
         prev_layout = QVBoxLayout(prev_box)
         self.preview_widget = StagePreviewWidget(stage_manager)
         self.preview_widget.setMinimumSize(180, 110)
         prev_layout.addWidget(self.preview_widget, 1)
+        scrub_row = QHBoxLayout()
+        self.preview_scrub_sl = QSlider(Qt.Horizontal)
+        self.preview_scrub_sl.setRange(0, 1000)
+        self.preview_scrub_sl.setValue(0)
+        self.preview_scrub_sl.setToolTip("Scrub through video content to preview transforms/crop/vignette")
+        self.preview_scrub_lbl = QLabel("0.0s")
+        self.preview_scrub_lbl.setMinimumWidth(42)
+        scrub_row.addWidget(QLabel("Scrub:"))
+        scrub_row.addWidget(self.preview_scrub_sl, 1)
+        scrub_row.addWidget(self.preview_scrub_lbl)
+        prev_layout.addLayout(scrub_row)
         root.addWidget(prev_box, 2)
 
         # Right: Tabbed Video / Image / Text Cue Properties (Cue & Opacity | Transform & Crop)
@@ -427,7 +438,8 @@ class SurfaceEditorWidget(QWidget):
         self.add_col_btn.clicked.connect(lambda: self._subdivide(0, 1))
         self.reset_mesh_btn.clicked.connect(self._reset_2x2)
         self.test_grid_chk.toggled.connect(self._manager.set_test_pattern)
-        self.mesh_canvas.mesh_changed.connect(self.show_modified.emit)
+        self.preview_scrub_sl.valueChanged.connect(self._on_preview_scrub_changed)
+        self.mesh_canvas.mesh_changed.connect(self._on_mesh_changed)
         for sp in self.blend_spins.values():
             sp.valueChanged.connect(self._on_surface_props_changed)
 
@@ -542,7 +554,11 @@ class SurfaceEditorWidget(QWidget):
             self.text_color_edit.setEnabled(is_text)
             self.align_combo.setEnabled(is_text)
             if cue is None:
+                self.preview_widget.set_preview_cue(None)
                 return
+            self.preview_scrub_sl.setEnabled(is_video)
+            self.preview_scrub_sl.setValue(0)
+            self.preview_scrub_lbl.setText("0.0s")
             s_idx = self.surface_combo.findData(cue.surface_id)
             if s_idx >= 0:
                 self.surface_combo.setCurrentIndex(s_idx)
@@ -594,6 +610,7 @@ class SurfaceEditorWidget(QWidget):
                 self.font_size_spin.setValue(cue.font_size_pt)
                 self.text_color_edit.setText(cue.text_color)
                 self.align_combo.setCurrentText(cue.alignment)
+            self._refresh_preview_cue()
         finally:
             self._updating = False
 
@@ -683,6 +700,7 @@ class SurfaceEditorWidget(QWidget):
         }
         for sl, lbl in self._vig_labels.items():
             lbl.setText(f"{sl.value()}%")
+        self.preview_widget.update()
         self.show_modified.emit()
 
     def _subdivide(self, dr: int, dc: int) -> None:
@@ -744,6 +762,26 @@ class SurfaceEditorWidget(QWidget):
     def _request_reencode(self) -> None:
         if isinstance(self._cue, VideoCue):
             self.reencode_requested.emit(self._cue)
+
+    def _on_mesh_changed(self) -> None:
+        self.preview_widget.update()
+        self.show_modified.emit()
+
+    def _on_preview_scrub_changed(self, val: int) -> None:
+        if self._updating or self._cue is None:
+            return
+        dur = max(1, int(getattr(self._cue, "duration_ms", 0) or 10000))
+        pos_ms = (val / 1000.0) * dur
+        self.preview_scrub_lbl.setText(f"{pos_ms / 1000.0:.1f}s")
+        self.preview_widget.set_preview_cue(self._cue, self._project_root, scrub_pos_ms=pos_ms)
+
+    def _refresh_preview_cue(self) -> None:
+        if self._cue is None:
+            self.preview_widget.set_preview_cue(None)
+            return
+        dur = max(1, int(getattr(self._cue, "duration_ms", 0) or 10000))
+        pos_ms = (self.preview_scrub_sl.value() / 1000.0) * dur if isinstance(self._cue, VideoCue) else 0.0
+        self.preview_widget.set_preview_cue(self._cue, self._project_root, scrub_pos_ms=pos_ms)
 
     def _sync_transform_labels(self) -> None:
         self.opacity_lbl.setText(f"{self.opacity_slider.value()}%")
@@ -842,5 +880,5 @@ class SurfaceEditorWidget(QWidget):
             self._cue.alignment = self.align_combo.currentText()
 
         self._manager.update_live_cue(self._cue)
-        self.preview_widget.update()
+        self._refresh_preview_cue()
         self.show_modified.emit()

@@ -2,6 +2,16 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.9.2] - 2026-12-07
+### Fixed & Added
+- **Panic Auto-Exits Fullscreen Stage Output (`media/video_gl.py`):** `VideoStageManager.hard_blackout()` now triggers `_on_visual_idle()` so single-Esc panic fade completion and double-Esc hard blackout automatically exit fullscreen and hide `StageOutputWindow` instead of leaving the main display black.
+- **Live Parametric EQ, Draggable HPF/LPF Dots, & Compressor + Makeup Gain (`core/show_model.py`, `media/audio_engine.py`, `ui/waveform_widget.py`):**
+  - Always include `cue_hpf`, `cue_lpf`, `cue_eq`, `cue_comp`, and `cue_comp_gain` in GStreamer audio pipelines (transparently bypassed when off) so toggling or adjusting EQ, HPF, LPF, or Compressor works live in real time.
+  - Added an `EQ On` master enable/bypass button and draggable Cyan (`HPF`) and Orange (`LPF`) filter dots on `ParametricEQWidget` (horizontal = frequency, vertical = rolloff slope `6–36 dB/oct`).
+  - Added a **Makeup Gain** (`0..+24 dB`) slider and extended Compressor ratio up to `20.0:1` to boost lower volumes cleanly into a hard threshold ceiling.
+- **Bilinear Corner-Pin Surface Mapping (`media/video_gl.py`):** Subdivided `2x2` surfaces into a smooth `5x5` bilinear mesh in `_draw_image_warped_to_surface()` so dragging one corner never triggers projective `1/q` opposite-corner blowup or flipping.
+- **Stage Preview Scrubbing & Offline Image Preview (`media/video_gl.py`, `ui/surface_editor.py`):** Added a `Scrub` slider under `Stage Output Preview` and live offline rendering of selected `ImageCue`, `TextCue`, and scrubbed `VideoCue` frames through all transforms, crops, vignettes, and surface warps.
+
 ## [1.9.1] - 2026-12-07
 ### Fixed & Improved
 - **Fade-Out `FadeCurve` Crash (`core/engine.py`):** Imported `FadeCurve` into `core/engine.py` so timed `fade_out_ms` auto-fade in `CueEngine.tick()` runs cleanly without `NameError`.

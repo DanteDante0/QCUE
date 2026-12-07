@@ -80,8 +80,9 @@ def default_audio_fx() -> dict[str, Any]:
     """Return the default 5-band EQ and DSP dictionary for AudioCue."""
     return {
         "pitch_semitones": 0.0,
-        "hpf": {"enabled": False, "freq_hz": 35.0},
-        "lpf": {"enabled": False, "freq_hz": 20000.0},
+        "eq_enabled": True,
+        "hpf": {"enabled": False, "freq_hz": 35.0, "slope_db": 12.0},
+        "lpf": {"enabled": False, "freq_hz": 20000.0, "slope_db": 12.0},
         "eq_bands": [
             {"enabled": False, "freq_hz": 100.0, "bandwidth_hz": 60.0, "gain_db": 0.0},
             {"enabled": False, "freq_hz": 350.0, "bandwidth_hz": 120.0, "gain_db": 0.0},
@@ -89,7 +90,7 @@ def default_audio_fx() -> dict[str, Any]:
             {"enabled": False, "freq_hz": 3500.0, "bandwidth_hz": 500.0, "gain_db": 0.0},
             {"enabled": False, "freq_hz": 10000.0, "bandwidth_hz": 1500.0, "gain_db": 0.0},
         ],
-        "compressor": {"enabled": False, "threshold_db": -12.0, "ratio": 3.0},
+        "compressor": {"enabled": False, "threshold_db": -12.0, "ratio": 3.0, "makeup_db": 0.0},
         "delay": {"enabled": False, "delay_ms": 250, "feedback": 0.3, "mix": 0.2},
         "reverb": {"enabled": False, "room_size": 0.5, "damping": 0.5, "wet_dry": 0.3},
     }

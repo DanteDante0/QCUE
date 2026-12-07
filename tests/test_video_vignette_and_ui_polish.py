@@ -338,6 +338,19 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
             win.engine.stop_cue(ic.id)
             self.assertFalse(win.stage_btn.isChecked())
 
+            # Firing visual cue then double-Esc panic (hard_blackout) ALSO exits fullscreen & hides StageOutputWindow
+            win.engine.set_standby(ic.id)
+            win.cue_table.selectRow(0)
+            win._trigger_go()
+            self.assertTrue(win.stage_btn.isChecked())
+            win.engine.panic()
+            win.engine.panic()
+            self.assertFalse(win.stage_btn.isChecked())
+
+            # Offline ImageCue renders inside StagePreviewWidget (even when not playing live)
+            win.surface_editor.bind_cue(ic)
+            self.assertIsNotNone(win.surface_editor.preview_widget._preview_image)
+
             # Test CueEngine.tick() auto fade_out_ms (FadeCurve import & execution)
             t_clk = 1_000_000_000
             ic_fo = ImageCue(number="82", name="AutoFadeOut", file_path=str(png), duration_ms=100, fade_out_ms=40)
