@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 import traceback
+
+# Suppress non-fatal GStreamer plugin-scan WARN spam (e.g. vaapiblend global alpha)
+os.environ.setdefault("GST_DEBUG", "1")
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 

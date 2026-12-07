@@ -42,6 +42,7 @@ class CueRuntime:
     paused_elapsed_ns: int = 0
     audition: bool = False
     follow_fired: bool = False
+    fade_out_started: bool = False
     error_message: str | None = None
     active_group_id: str | None = None
 
@@ -291,7 +292,7 @@ class CueEngine:
             return None
         return self._trigger_cue(cue, source="preview", audition=True, now_ns=self._clock_ns())
 
-    def stop_cue(self, cue_id: str) -> None:
+    def stop_cue(self, cue_id: str, auto_load: bool = True) -> None:
         rt = self.get_runtime(cue_id)
         rt.state = CueState.STOPPED
         cue = self._show.get_cue(cue_id)
@@ -300,7 +301,7 @@ class CueEngine:
                 self._playlist_parents.pop(child_id, None)
                 c_rt = self.get_runtime(child_id)
                 if c_rt.state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT):
-                    self.stop_cue(child_id)
+                    self.stop_cue(child_id, auto_load=auto_load)
         if self._artnet is not None:
             self._artnet.stop_cue(cue_id)
         if self._audio is not None:
@@ -308,6 +309,8 @@ class CueEngine:
         if self._video is not None:
             self._video.stop_cue(cue_id)
         self._emit_state(cue_id)
+        if auto_load and cue is not None:
+            self.load_cue(cue_id)
 
     def pause_resume_cue(self, cue_id: str) -> CueState:
         now = self._clock_ns()
@@ -412,6 +415,23 @@ class CueEngine:
                 if cue.follow_mode == FollowMode.AUTO_CONTINUE.value and not rt.follow_fired:
                     rt.follow_fired = True
                     self._trigger_follow_after(cue, now)
+                if (
+                    isinstance(cue, (VideoCue, ImageCue, TextCue))
+                    and self._video is not None
+                    and not rt.fade_out_started
+                    and getattr(cue, "fade_out_ms", 0) > 0
+                    and cue.duration_ms > 0
+                ):
+                    fo_ms = min(int(cue.fade_out_ms), int(cue.duration_ms))
+                    if elapsed_ms >= max(0, cue.duration_ms - fo_ms):
+                        rt.fade_out_started = True
+                        self._video.start_fade(
+                            cue.id,
+                            target_opacity=0.0,
+                            duration_ms=fo_ms,
+                            curve=FadeCurve.S_CURVE.value,
+                            stop_when_done=True,
+                        )
                 is_looping_audio = isinstance(cue, AudioCue) and cue.loop_enabled
                 if cue.duration_ms > 0 and elapsed_ms >= cue.duration_ms and not is_looping_audio:
                     if cue.post_wait_ms > 0:
@@ -431,6 +451,7 @@ class CueEngine:
         rt.started_ns = now_ns
         rt.audition = audition
         rt.follow_fired = False
+        rt.fade_out_started = False
         rt.error_message = None
 
         if cue.pre_wait_ms > 0:

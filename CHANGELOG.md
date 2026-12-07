@@ -2,6 +2,15 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.9.0] - 2026-12-07
+### Added & Fixed
+- **Visual Drag-Drop Guide, Drop Into Group, Multi-Delete & Full Undo (`ui/cue_table.py`, `ui/main_window.py`):** Added a live blue insertion line during row drag-reordering, a `"↳ Drop inside Group"` highlight target when dragging onto a `GroupCue`, multi-row `Delete` / `Backspace`, and `QUndoCommand` support (`Ctrl+Z` / `Ctrl+Y`) across grouping, ungrouping, moving into groups, deleting, and cycling follow modes.
+- **Reliable Spacebar-Armed Hotkeys + `C` Follow Cycle (`ui/main_window.py`):** Promoted `Space`, `P`, `L`, `S`, `V`, `C`, `G`, and `Delete` to `Qt.ApplicationShortcut` gated by `_is_spacebar_armed()` so hotkeys always fire when `SPACEBAR ARMED` is active; added `C` to cycle `follow_mode` (`none -> auto_continue -> auto_follow`).
+- **Auto-Load on Stop & Stage Fullscreen Lifecycle (`core/engine.py`, `media/video_gl.py`, `ui/surface_editor.py`, `ui/main_window.py`):** Cues now auto-load (`LOADED`) when stopped; `StageOutputWindow` hides the cursor (`Qt.BlankCursor`) and automatically closes fullscreen when visual cues finish unless **`Blackout Disp`** is enabled; `StagePreviewWidget` now matches the output display aspect ratio instead of stretching square.
+- **Audio Tab Enhancements (`ui/waveform_widget.py`, `ui/main_window.py`):** `VideoCue` audio waveforms now display in the `Audio & DSP` tab; added wavegraph zoom (`−`, `+`, `Fit`, scroll wheel, and horizontal scrollbar), interactive toggle buttons instead of checkboxes, single-dot right-click reset to unity (`0.0 dB`), and removed redundant dot hover tooltips.
+- **Video/Image Fade Out & Textboxes (`core/show_model.py`, `core/engine.py`, `ui/surface_editor.py`):** Added `fade_out_ms` auto-fade timer before cue end, replaced crossfade sliders with `Fade In (s)` and `Fade Out (s)` textboxes, and constrained Vignette slider ranges (`Size/W/H <= 100%`, `Edges <= 50%`) to prevent direction reversal.
+- **External Fixtures & Groups Window + Show Bundle Export (`ui/light_inspector.py`, `ui/main_window.py`):** Added `Pop-Out Fixtures & Groups` dialog with `Update Cue` and `Export Fixtures & Groups...`, added `File -> Export Show Bundle (.zip)...` to package `.cueshow` + all referenced media files, and set `GST_DEBUG=1` to suppress `vaapiblend` startup warnings.
+
 ## [1.8.1] - 2026-12-06
 ### Fixed
 - **Audio Cue Crash (`gstpipewirepool` Segfault) & Startup ALSA/OSS Warnings (`media/audio_engine.py`):**

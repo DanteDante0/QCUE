@@ -353,6 +353,7 @@ class CueTableView(QTableView):
     editor_active_changed = Signal(bool)
     move_cue_requested = Signal(int, int)
     files_dropped = Signal(list, int)  # list[str], target_row
+    drop_into_group_requested = Signal(int, str)  # from_row, group_cue_id
     group_selected_requested = Signal(str)  # mode ("timeline" | "playlist")
     ungroup_selected_requested = Signal()
     remove_from_group_requested = Signal()
@@ -364,6 +365,8 @@ class CueTableView(QTableView):
         super().__init__(parent)
         self._engine = engine
         self._locked = False
+        self._drop_indicator_row: int | None = None
+        self._drop_into_group_id: str | None = None
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -421,23 +424,92 @@ class CueTableView(QTableView):
             return
         mime = event.mimeData()
         if mime.hasFormat(self.INTERNAL_ROW_MIME) or self._extract_supported_urls(mime):
+            self._update_drop_preview(event.position().toPoint(), is_internal=mime.hasFormat(self.INTERNAL_ROW_MIME))
             event.acceptProposedAction()
             return
+        self._clear_drop_preview()
         event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._clear_drop_preview()
+        super().dragLeaveEvent(event)
+
+    def _clear_drop_preview(self) -> None:
+        if self._drop_indicator_row is not None or self._drop_into_group_id is not None:
+            self._drop_indicator_row = None
+            self._drop_into_group_id = None
+            self.viewport().update()
+
+    def _update_drop_preview(self, pos, is_internal: bool = True) -> None:
+        idx = self.indexAt(pos)
+        self._drop_into_group_id = None
+        if idx.isValid():
+            cue = idx.data(Qt.UserRole)
+            rect = self.visualRect(idx)
+            if is_internal and isinstance(cue, GroupCue):
+                # Middle 60% of a Group row drops inside the group; edges reorder before/after
+                rel_y = (pos.y() - rect.top()) / max(1, rect.height())
+                if 0.2 <= rel_y <= 0.8:
+                    self._drop_into_group_id = cue.id
+                    self._drop_indicator_row = idx.row()
+                    self.viewport().update()
+                    return
+            self._drop_indicator_row = idx.row() + (1 if pos.y() > rect.center().y() else 0)
+        else:
+            self._drop_indicator_row = self.model().rowCount()
+        self.viewport().update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._drop_indicator_row is None and self._drop_into_group_id is None:
+            return
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.Antialiasing)
+        vw = self.viewport().width()
+        if self._drop_into_group_id is not None and self._drop_indicator_row is not None:
+            rect = self.visualRect(self.model().index(self._drop_indicator_row, 0))
+            full_rect = QRect(2, rect.top() + 1, vw - 4, rect.height() - 2)
+            painter.setPen(QPen(QColor("#FFD166"), 2))
+            painter.setBrush(QColor(255, 209, 102, 35))
+            painter.drawRoundedRect(full_rect, 4, 4)
+            painter.drawText(full_rect.adjusted(0, 0, -10, 0), Qt.AlignRight | Qt.AlignVCenter, "↳ Drop inside Group")
+        elif self._drop_indicator_row is not None:
+            rc = self.model().rowCount()
+            if rc == 0:
+                y = 2
+            elif self._drop_indicator_row >= rc:
+                last_rect = self.visualRect(self.model().index(rc - 1, 0))
+                y = last_rect.bottom()
+            else:
+                y = self.visualRect(self.model().index(self._drop_indicator_row, 0)).top()
+            painter.setPen(QPen(QColor("#4DA3FF"), 3))
+            painter.drawLine(4, y, vw - 4, y)
+            painter.setBrush(QColor("#4DA3FF"))
+            painter.drawEllipse(QRect(2, y - 4, 8, 8))
+            painter.drawEllipse(QRect(vw - 10, y - 4, 8, 8))
+        painter.end()
 
     def dropEvent(self, event) -> None:
         if self._locked:
+            self._clear_drop_preview()
             event.ignore()
             return
         mime = event.mimeData()
-        target_idx = self.indexAt(event.position().toPoint())
-        target_row = target_idx.row() if target_idx.isValid() else self.model().rowCount()
+        pos = event.position().toPoint()
+        self._update_drop_preview(pos, is_internal=mime.hasFormat(self.INTERNAL_ROW_MIME))
+        into_group = self._drop_into_group_id
+        target_row = self._drop_indicator_row if self._drop_indicator_row is not None else self.model().rowCount()
+        self._clear_drop_preview()
 
         if mime.hasFormat(self.INTERNAL_ROW_MIME):
             try:
                 from_row = int(bytes(mime.data(self.INTERNAL_ROW_MIME)).decode("utf-8"))
             except ValueError:
                 event.ignore()
+                return
+            if into_group is not None and 0 <= from_row < self.model().rowCount():
+                self.drop_into_group_requested.emit(from_row, into_group)
+                event.acceptProposedAction()
                 return
             if 0 <= from_row < self.model().rowCount() and from_row != target_row:
                 self.move_cue_requested.emit(from_row, target_row)

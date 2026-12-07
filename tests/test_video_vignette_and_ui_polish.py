@@ -275,8 +275,14 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
 
             ed.opacity_slider.setValue(65)
             self.assertAlmostEqual(c2.opacity, 0.65, places=2)
-            ed.fade_in_spin.setValue(12.5)
+            ed.fade_in_edit.setText("12.5")
+            ed.fade_in_edit.editingFinished.emit()
             self.assertEqual(c2.fade_in_ms, 12500)
+            ed.fade_out_edit.setText("2.5")
+            ed.fade_out_edit.editingFinished.emit()
+            self.assertEqual(c2.fade_out_ms, 2500)
+            self.assertLessEqual(ed.vig_size_sl.maximum(), 100)
+            self.assertLessEqual(ed.vig_width_sl.maximum(), 100)
             ed.z_order_spin.setValue(7)
             self.assertEqual(c2.z_order, 7)
             ed.lock_ratio_chk.setChecked(True)
@@ -298,6 +304,59 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
             self.assertTrue(c2.flip_h)
             self.assertAlmostEqual(c2.crop_top, 0.12, places=2)
             self.assertAlmostEqual(c2.crop_right, 0.18, places=2)
+
+    def test_stage_auto_close_cursor_bundle_export_and_light_popout(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import zipfile
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import ImageCue, LightCue
+        from ui.main_window import ShowCueMainWindow
+
+        _app = QApplication.instance() or QApplication([])
+        win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "stage_test.png"
+            img = QImage(32, 32, QImage.Format_RGBA8888)
+            img.fill(QColor("#50C878"))
+            img.save(str(png))
+
+            ic = ImageCue(number="80", name="AutoHide", file_path=str(png), duration_ms=100, fade_out_ms=50)
+            win.engine.show.cues.insert(0, ic)
+            win.cue_model.refresh_all()
+            win.engine.set_standby(ic.id)
+            win.cue_table.selectRow(0)
+            win.engine.show.settings.go_debounce_ms = 0
+            win._trigger_go()
+            self.assertIsNotNone(win.stage_window)
+            self.assertEqual(win.stage_window.cursor().shape(), Qt.BlankCursor)
+            self.assertTrue(win.stage_btn.isChecked())
+
+            # Complete visual cue -> StageOutputWindow hides automatically
+            win.engine.stop_cue(ic.id)
+            self.assertFalse(win.stage_btn.isChecked())
+
+            # Export show bundle includes .cueshow + media file
+            bundle_zip = Path(tmp) / "portable.zip"
+            copied = win.export_show_bundle(bundle_zip)
+            self.assertGreaterEqual(copied, 1)
+            with zipfile.ZipFile(bundle_zip, "r") as zf:
+                names = zf.namelist()
+                self.assertTrue(any(n.endswith(".cueshow") for n in names))
+                self.assertTrue(any(n == "media/stage_test.png" for n in names))
+
+        # External Light Fixtures & Groups window + Update Cue + Export
+        lc = LightCue(number="81", name="LX")
+        win.light_inspector.bind_cue(lc)
+        win.light_inspector._open_fixtures_groups_window()
+        self.assertIsNotNone(win.light_inspector._popout_dlg)
+        self.assertTrue(win.light_inspector._popout_dlg.isVisible())
+        win.light_inspector._dimmer_slider.setValue(200)
+        self.assertTrue(win.light_inspector.update_current_cue_from_controls())
+        win.light_inspector._popout_dlg.close()
+        win.close()
 
 
 if __name__ == "__main__":

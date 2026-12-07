@@ -21,15 +21,15 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QSlider,
     QSpinBox,
     QTabWidget,
-    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
-from core.show_model import AudioCue, Show, make_relative_media_path, resolve_media_path
+from core.show_model import AudioCue, Show, VideoCue, make_relative_media_path, resolve_media_path
 from media.audio_engine import AudioEngine, discover_audio_output_devices, interpolate_pan, interpolate_volume_db
 from media.waveform import WaveformData, extract_peaks_async
 
@@ -264,6 +264,7 @@ class WaveformWidget(QWidget):
     pan_points_changed = Signal()
     trim_changed = Signal(int, int)
     scrub_requested = Signal(float)  # position_ms
+    zoom_changed = Signal(float, float)  # zoom_factor, scroll_frac (0..1)
 
     TRIM_HIT_PX = 14
     HANDLE_W = 16
@@ -273,9 +274,11 @@ class WaveformWidget(QWidget):
         super().__init__(parent)
         self.setMinimumHeight(180)
         self.setMouseTracking(True)
-        self._cue: AudioCue | None = None
+        self._cue: AudioCue | VideoCue | None = None
         self._waveform: WaveformData | None = None
         self._playhead_ms: float = 0.0
+        self._zoom: float = 1.0
+        self._view_start_ms: float = 0.0
         self._edit_volume_mode: bool = False
         self._edit_pan_mode: bool = False
         self._drag_dot_idx: int | None = None
@@ -291,10 +294,13 @@ class WaveformWidget(QWidget):
         self._edit_pan_mode = bool(enabled)
         self.update()
 
-    def set_cue(self, cue: AudioCue | None, waveform: WaveformData | None) -> None:
+    def set_cue(self, cue: AudioCue | VideoCue | None, waveform: WaveformData | None) -> None:
         self._cue = cue
         self._waveform = waveform
         self._playhead_ms = float(cue.start_time_ms) if cue else 0.0
+        self._zoom = 1.0
+        self._view_start_ms = 0.0
+        self.zoom_changed.emit(1.0, 0.0)
         self.update()
 
     def set_waveform(self, waveform: WaveformData) -> None:
@@ -305,6 +311,34 @@ class WaveformWidget(QWidget):
         self._playhead_ms = max(0.0, pos_ms)
         self.update()
 
+    def set_zoom(self, zoom: float, anchor_ms: float | None = None) -> None:
+        dur = float(max(1, self._duration_ms()))
+        old_span = dur / max(1.0, self._zoom)
+        new_zoom = max(1.0, min(16.0, float(zoom)))
+        new_span = dur / new_zoom
+        if anchor_ms is None:
+            anchor_ms = self._view_start_ms + old_span * 0.5
+        rel = (anchor_ms - self._view_start_ms) / max(1.0, old_span)
+        self._zoom = new_zoom
+        max_start = max(0.0, dur - new_span)
+        self._view_start_ms = max(0.0, min(max_start, anchor_ms - rel * new_span))
+        scroll_frac = (self._view_start_ms / max_start) if max_start > 1e-6 else 0.0
+        self.zoom_changed.emit(self._zoom, scroll_frac)
+        self.update()
+
+    def set_view_offset_frac(self, frac: float) -> None:
+        dur = float(max(1, self._duration_ms()))
+        span = dur / max(1.0, self._zoom)
+        max_start = max(0.0, dur - span)
+        self._view_start_ms = max(0.0, min(max_start, float(frac) * max_start))
+        self.update()
+
+    def _view_window(self) -> tuple[float, float]:
+        dur = float(max(1, self._duration_ms()))
+        span = dur / max(1.0, self._zoom)
+        v_start = max(0.0, min(dur - span, self._view_start_ms))
+        return v_start, v_start + span
+
     def _duration_ms(self) -> int:
         if self._waveform and self._waveform.duration_ms > 0:
             return self._waveform.duration_ms
@@ -313,13 +347,15 @@ class WaveformWidget(QWidget):
         return 10000
 
     def _ms_to_x(self, ms: float) -> float:
-        dur = max(1, self._duration_ms())
-        return (ms / dur) * max(1, self.width())
+        v_start, v_end = self._view_window()
+        span = max(1.0, v_end - v_start)
+        return ((ms - v_start) / span) * max(1, self.width())
 
     def _x_to_ms(self, x: float) -> int:
-        dur = max(1, self._duration_ms())
+        v_start, v_end = self._view_window()
+        span = max(1.0, v_end - v_start)
         frac = max(0.0, min(1.0, x / max(1, self.width())))
-        return int(round(frac * dur))
+        return int(round(v_start + frac * span))
 
     def _db_to_y(self, db: float) -> float:
         clamped = max(-60.0, min(12.0, db))
@@ -360,23 +396,28 @@ class WaveformWidget(QWidget):
         painter.fillRect(self.rect(), QColor("#040605"))
         dur = self._duration_ms()
 
-        # Layer 1: Subtle grid markings & millisecond ruler
+        # Layer 1: Subtle grid markings & millisecond ruler across visible zoom window
+        v_start, v_end = self._view_window()
+        v_span = max(1.0, v_end - v_start)
         painter.setPen(QPen(QColor("#141C17"), 1))
         for step in range(1, 10):
             gx = int((step / 10.0) * w)
             painter.drawLine(gx, 0, gx, h)
+            t_sec = (v_start + (step / 10.0) * v_span) / 1000.0
             painter.setPen(QPen(QColor("#4D5E53"), 1))
-            painter.drawText(gx + 3, 12, f"{(dur * step / 10000.0):.1f}s")
+            painter.drawText(gx + 3, 12, f"{t_sec:.2f}s" if self._zoom > 2.0 else f"{t_sec:.1f}s")
             painter.setPen(QPen(QColor("#141C17"), 1))
 
-        # Layer 2: Dual min/max peak amplitude bars in muted emerald (#1E5631)
+        # Layer 2: Dual min/max peak amplitude bars across visible zoom window
         mid_y = h / 2.0
         if self._waveform is not None and self._waveform.bins > 0:
             painter.setPen(QPen(QColor("#1E5631"), 1))
             bins = self._waveform.bins
             amp_h = (h - 28) / 2.0
+            b_start = (v_start / max(1, dur)) * bins
+            b_span = (v_span / max(1, dur)) * bins
             for px in range(w):
-                b_idx = min(bins - 1, int((px / max(1, w)) * bins))
+                b_idx = max(0, min(bins - 1, int(b_start + (px / max(1, w)) * b_span)))
                 y_top = mid_y - float(self._waveform.maxs[b_idx]) * amp_h
                 y_bot = mid_y - float(self._waveform.mins[b_idx]) * amp_h
                 painter.drawLine(px, int(y_top), px, int(y_bot))
@@ -427,7 +468,7 @@ class WaveformWidget(QWidget):
             path = QPainterPath()
             steps = max(40, w // 4)
             for i in range(steps + 1):
-                ms = (i / steps) * dur
+                ms = v_start + (i / steps) * v_span
                 x = self._ms_to_x(ms)
                 y = self._db_to_y(interpolate_volume_db(pts, ms))
                 if i == 0:
@@ -461,7 +502,7 @@ class WaveformWidget(QWidget):
             pan_path = QPainterPath()
             steps = max(40, w // 4)
             for i in range(steps + 1):
-                ms = (i / steps) * dur
+                ms = v_start + (i / steps) * v_span
                 x = self._ms_to_x(ms)
                 y = self._pan_to_y(interpolate_pan(pan_pts, ms))
                 if i == 0:
@@ -566,8 +607,12 @@ class WaveformWidget(QWidget):
         if self._edit_volume_mode:
             idx = self._hit_dot_index(pos, pan=False)
             if idx is not None:
-                if event.button() == Qt.RightButton and len(self._cue.volume_points) > 1:
-                    self._cue.volume_points.pop(idx)
+                if event.button() == Qt.RightButton:
+                    if len(self._cue.volume_points) > 1:
+                        self._cue.volume_points.pop(idx)
+                    else:
+                        # Single volume dot: right-click returns it home to unity (0.0 dB)
+                        self._cue.volume_points[idx]["db_value"] = 0.0
                     self.volume_points_changed.emit()
                     self.update()
                     return
@@ -590,8 +635,11 @@ class WaveformWidget(QWidget):
         if self._edit_pan_mode:
             idx = self._hit_dot_index(pos, pan=True)
             if idx is not None:
-                if event.button() == Qt.RightButton and len(self._cue.pan_points) > 1:
-                    self._cue.pan_points.pop(idx)
+                if event.button() == Qt.RightButton:
+                    if len(self._cue.pan_points) > 1:
+                        self._cue.pan_points.pop(idx)
+                    else:
+                        self._cue.pan_points[idx]["pan"] = 0.0
                     self.pan_points_changed.emit()
                     self.update()
                     return
@@ -637,15 +685,9 @@ class WaveformWidget(QWidget):
             if self._edit_volume_mode:
                 dot = self._hit_dot_index(pos, pan=False)
                 self.setCursor(Qt.OpenHandCursor if dot is not None else Qt.CrossCursor)
-                if dot is not None:
-                    gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
-                    QToolTip.showText(gpos, format_volume_dot_label(float(self._cue.volume_points[dot].get("db_value", 0.0))), self)
             elif self._edit_pan_mode:
                 dot = self._hit_dot_index(pos, pan=True)
                 self.setCursor(Qt.OpenHandCursor if dot is not None else Qt.CrossCursor)
-                if dot is not None:
-                    gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
-                    QToolTip.showText(gpos, format_pan_dot_label(float(self._cue.pan_points[dot].get("pan", 0.0))), self)
             else:
                 self.setCursor(Qt.SizeHorCursor if self._hit_trim_handle(pos) else Qt.ArrowCursor)
 
@@ -664,22 +706,28 @@ class WaveformWidget(QWidget):
             db = self._y_to_db(pos.y())
             self._cue.volume_points[self._drag_dot_idx]["time_ms"] = ms
             self._cue.volume_points[self._drag_dot_idx]["db_value"] = db
-            gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
-            QToolTip.showText(gpos, format_volume_dot_label(db), self)
             self.volume_points_changed.emit()
             self.update()
         elif self._drag_pan_idx is not None and 0 <= self._drag_pan_idx < len(self._cue.pan_points):
             pan = self._y_to_pan(pos.y())
             self._cue.pan_points[self._drag_pan_idx]["time_ms"] = ms
             self._cue.pan_points[self._drag_pan_idx]["pan"] = pan
-            gpos = self.mapToGlobal(QPoint(int(pos.x()), int(pos.y())))
-            QToolTip.showText(gpos, format_pan_dot_label(pan), self)
             self.pan_points_changed.emit()
             self.update()
         elif self._scrubbing:
             self._playhead_ms = float(ms)
             self.scrub_requested.emit(float(ms))
             self.update()
+
+    def wheelEvent(self, event) -> None:
+        if self._cue is None:
+            return
+        delta = event.angleDelta().y()
+        if delta == 0:
+            return
+        anchor_ms = float(self._x_to_ms(event.position().x()))
+        factor = 1.25 if delta > 0 else 0.8
+        self.set_zoom(self._zoom * factor, anchor_ms=anchor_ms)
 
     def mouseReleaseEvent(self, event) -> None:
         if self._cue is not None:
@@ -703,17 +751,17 @@ class AudioInspectorWidget(QWidget):
         self._audio = audio_engine
         self._show: Show | None = None
         self._project_root: Path | None = None
-        self._cue: AudioCue | None = None
+        self._cue: AudioCue | VideoCue | None = None
         self._updating = False
         self._available_devices: list[tuple[str, str]] = discover_audio_output_devices()
-        self._send_rows: dict[str, tuple[QCheckBox, QSlider, QLabel]] = {}
+        self._send_rows: dict[str, tuple[QPushButton, QSlider, QLabel]] = {}
         self._bus_device_combos: dict[str, QComboBox] = {}
 
         root = QHBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(8)
 
-        # Left (60%): Two compact control rows + large WaveformWidget
+        # Left (60%): Two compact control rows + zoomable WaveformWidget + horizontal zoom scrollbar
         left = QVBoxLayout()
         top_bar1 = QHBoxLayout()
         top_bar2 = QHBoxLayout()
@@ -724,29 +772,47 @@ class AudioInspectorWidget(QWidget):
         self.rate_spin.setSingleStep(0.05)
         self.rate_spin.setValue(1.0)
         self.rate_spin.setSuffix("x")
-        self.preserve_pitch_chk = QCheckBox("Preserve Pitch")
+        self.preserve_pitch_chk = self._make_toggle_btn("Preserve Pitch")
 
-        self.loop_chk = QCheckBox("Loop")
-        self.loop_inf_chk = QCheckBox("∞ Inf")
+        self.loop_chk = self._make_toggle_btn("Loop")
+        self.loop_inf_chk = self._make_toggle_btn("∞ Inf")
         self.loop_count_spin = QSpinBox()
         self.loop_count_spin.setRange(1, 999)
         self.loop_count_spin.setValue(1)
         self.loop_count_spin.setPrefix("x")
-        self.loop_xfade_chk = QCheckBox("Xfade")
-        self.loop_xfade_chk.setToolTip("Enable equal-power crossfade overlap at loop boundaries")
+        self.loop_xfade_chk = self._make_toggle_btn("Xfade", "Enable equal-power crossfade overlap at loop boundaries")
         self.loop_xfade_spin = QSpinBox()
         self.loop_xfade_spin.setRange(10, 10000)
         self.loop_xfade_spin.setSingleStep(50)
         self.loop_xfade_spin.setValue(500)
         self.loop_xfade_spin.setSuffix(" ms")
 
-        self.edit_vol_chk = QCheckBox("Edit Volume Dots")
-        self.edit_vol_chk.setToolTip("Unchecked: scrub. Checked: add/drag green #dB volume dots (trim handles locked).")
-        self.edit_pan_chk = QCheckBox("Edit Pan Dots")
-        self.edit_pan_chk.setToolTip("Unchecked: scrub. Checked: add/drag yellow % pan dots (trim handles locked).")
+        self.edit_vol_chk = self._make_toggle_btn(
+            "Vol Dots", "Unchecked: scrub. Checked: add/drag green #dB volume dots (trim handles locked)."
+        )
+        self.edit_pan_chk = self._make_toggle_btn(
+            "Pan Dots", "Unchecked: scrub. Checked: add/drag yellow % pan dots (trim handles locked)."
+        )
         self.add_slice_btn = QPushButton("+ Slice")
+        self.zoom_out_btn = QPushButton("−")
+        self.zoom_out_btn.setMaximumWidth(26)
+        self.zoom_in_btn = QPushButton("+")
+        self.zoom_in_btn.setMaximumWidth(26)
+        self.zoom_fit_btn = QPushButton("Fit")
+        self.zoom_lbl = QLabel("1.0x")
 
-        for w in (self.browse_btn, QLabel("Bus:"), self.bus_combo, QLabel("Speed:"), self.rate_spin, self.preserve_pitch_chk):
+        for w in (
+            self.browse_btn,
+            QLabel("Bus:"),
+            self.bus_combo,
+            QLabel("Speed:"),
+            self.rate_spin,
+            self.preserve_pitch_chk,
+            self.zoom_out_btn,
+            self.zoom_lbl,
+            self.zoom_in_btn,
+            self.zoom_fit_btn,
+        ):
             top_bar1.addWidget(w)
         top_bar1.addStretch(1)
 
@@ -768,6 +834,10 @@ class AudioInspectorWidget(QWidget):
 
         self.waveform = WaveformWidget()
         left.addWidget(self.waveform, 1)
+        self.zoom_scroll = QScrollBar(Qt.Horizontal)
+        self.zoom_scroll.setRange(0, 0)
+        self.zoom_scroll.setEnabled(False)
+        left.addWidget(self.zoom_scroll)
         root.addLayout(left, 3)
 
         # Right (40%): Dedicated tab per audio effect (EQ w/ HPF+LPF | Pitch | Comp | Delay | Reverb)
@@ -791,11 +861,11 @@ class AudioInspectorWidget(QWidget):
         eq_l.addLayout(band_row)
 
         filt_row = QHBoxLayout()
-        self.hpf_chk = QCheckBox("HPF")
+        self.hpf_chk = self._make_toggle_btn("HPF")
         self.hpf_freq_spin = QSpinBox()
         self.hpf_freq_spin.setRange(20, 2000)
         self.hpf_freq_spin.setSuffix(" Hz")
-        self.lpf_chk = QCheckBox("LPF")
+        self.lpf_chk = self._make_toggle_btn("LPF")
         self.lpf_freq_spin = QSpinBox()
         self.lpf_freq_spin.setRange(1000, 20000)
         self.lpf_freq_spin.setSingleStep(500)
@@ -820,7 +890,7 @@ class AudioInspectorWidget(QWidget):
         # Tab 4: Compressor
         comp_tab = QWidget()
         comp_form = QFormLayout(comp_tab)
-        self.comp_chk = QCheckBox("Enable Compressor")
+        self.comp_chk = self._make_toggle_btn("Enable Compressor")
         self.comp_thresh_slider = self._make_slider(-40, 0, -12)
         self.comp_thresh_lbl = QLabel("-12 dB")
         self.comp_ratio_slider = self._make_slider(10, 120, 30)  # tenths
@@ -833,7 +903,7 @@ class AudioInspectorWidget(QWidget):
         # Tab 5: Delay / Echo
         delay_tab = QWidget()
         delay_form = QFormLayout(delay_tab)
-        self.delay_chk = QCheckBox("Enable Delay / Echo")
+        self.delay_chk = self._make_toggle_btn("Enable Delay / Echo")
         self.delay_ms_slider = self._make_slider(10, 2000, 250)
         self.delay_ms_lbl = QLabel("250 ms")
         self.delay_fb_slider = self._make_slider(0, 95, 30)
@@ -849,7 +919,7 @@ class AudioInspectorWidget(QWidget):
         # Tab 6: Reverb
         rev_tab = QWidget()
         rev_form = QFormLayout(rev_tab)
-        self.reverb_chk = QCheckBox("Enable Reverb")
+        self.reverb_chk = self._make_toggle_btn("Enable Reverb")
         self.rev_room_slider = self._make_slider(0, 100, 50)
         self.rev_room_lbl = QLabel("50%")
         self.rev_damp_slider = self._make_slider(0, 100, 50)
@@ -919,6 +989,13 @@ class AudioInspectorWidget(QWidget):
         self.waveform.pan_points_changed.connect(self._on_pan_edited)
         self.waveform.trim_changed.connect(lambda _s, _e: self.cue_modified.emit())
         self.waveform.scrub_requested.connect(self._on_scrub_requested)
+        self.waveform.zoom_changed.connect(self._on_waveform_zoom_changed)
+        self.zoom_in_btn.clicked.connect(lambda: self.waveform.set_zoom(self.waveform._zoom * 1.5))
+        self.zoom_out_btn.clicked.connect(lambda: self.waveform.set_zoom(self.waveform._zoom / 1.5))
+        self.zoom_fit_btn.clicked.connect(lambda: self.waveform.set_zoom(1.0))
+        self.zoom_scroll.valueChanged.connect(
+            lambda v: self.waveform.set_view_offset_frac(v / max(1, self.zoom_scroll.maximum()))
+        )
 
         self.scan_devices_btn.clicked.connect(self._scan_output_devices)
         self.add_bus_btn.clicked.connect(self._add_audio_bus)
@@ -943,6 +1020,31 @@ class AudioInspectorWidget(QWidget):
             self.rev_wet_slider,
         ):
             sl.valueChanged.connect(self._apply_settings)
+
+    def _make_toggle_btn(self, text: str, tooltip: str = "") -> QPushButton:
+        btn = QPushButton(text)
+        btn.setCheckable(True)
+        btn.setStyleSheet(
+            "QPushButton { background-color: #161E19; color: #9EB3A6; border: 1px solid #2B3B31; "
+            "border-radius: 4px; padding: 3px 8px; } "
+            "QPushButton:checked { background-color: #1E5631; color: #FFFFFF; "
+            "border: 1px solid #50C878; font-weight: 700; }"
+        )
+        if tooltip:
+            btn.setToolTip(tooltip)
+        return btn
+
+    def _on_waveform_zoom_changed(self, zoom: float, scroll_frac: float) -> None:
+        self.zoom_lbl.setText(f"{zoom:.1f}x")
+        self.zoom_scroll.blockSignals(True)
+        if zoom <= 1.01:
+            self.zoom_scroll.setRange(0, 0)
+            self.zoom_scroll.setEnabled(False)
+        else:
+            self.zoom_scroll.setEnabled(True)
+            self.zoom_scroll.setRange(0, 1000)
+            self.zoom_scroll.setValue(int(round(scroll_frac * 1000)))
+        self.zoom_scroll.blockSignals(False)
 
     def _make_slider(self, lo: int, hi: int, val: int) -> QSlider:
         s = QSlider(Qt.Horizontal)
@@ -1030,9 +1132,10 @@ class AudioInspectorWidget(QWidget):
         if self._show is None:
             return
 
-        # 1. Per-cue Mix Sends sliders (excludes nothing or excludes main bus? Show secondary buses cleanly)
-        sends_by_bus = {str(s.get("bus", "")): s for s in (self._cue.mix_sends if self._cue else [])}
-        primary_bus = self._cue.output_bus if self._cue else "Main L/R"
+        # 1. Per-cue Mix Sends sliders (excludes cue's primary output bus)
+        is_audio = isinstance(self._cue, AudioCue)
+        sends_by_bus = {str(s.get("bus", "")): s for s in (self._cue.mix_sends if is_audio else [])}
+        primary_bus = self._cue.output_bus if is_audio else "Main L/R"
         send_buses = [b for b in self._show.settings.audio_buses.keys() if b != primary_bus]
         if not send_buses:
             self.sends_layout.addWidget(QLabel("Add an extra Bus below to enable mix sends."))
@@ -1040,11 +1143,11 @@ class AudioInspectorWidget(QWidget):
             for bname in send_buses:
                 entry = sends_by_bus.get(bname, {"bus": bname, "enabled": False, "gain_db": -6.0})
                 row = QHBoxLayout()
-                chk = QCheckBox(bname)
+                chk = self._make_toggle_btn(bname)
                 chk.setChecked(bool(entry.get("enabled", False)))
-                chk.setEnabled(self._cue is not None)
+                chk.setEnabled(is_audio)
                 slider = self._make_slider(-60, 12, int(round(float(entry.get("gain_db", -6.0)))))
-                slider.setEnabled(self._cue is not None)
+                slider.setEnabled(is_audio)
                 lbl = QLabel(f"{slider.value():+d} dB")
                 lbl.setMinimumWidth(46)
                 row.addWidget(chk)
@@ -1097,7 +1200,7 @@ class AudioInspectorWidget(QWidget):
         self._show.settings.audio_buses[bus_name] = device_id or "default"
         self.cue_modified.emit()
 
-    def bind_cue(self, cue: AudioCue | None) -> None:
+    def bind_cue(self, cue: AudioCue | VideoCue | None) -> None:
         self._cue = cue
         self._updating = True
         try:
@@ -1105,9 +1208,15 @@ class AudioInspectorWidget(QWidget):
                 self.waveform.set_cue(None, None)
                 self.eq_widget.set_fx(None)
                 return
-            idx = self.bus_combo.findText(cue.output_bus)
-            if idx >= 0:
-                self.bus_combo.setCurrentIndex(idx)
+            is_audio = isinstance(cue, AudioCue)
+            self.dsp_tabs.setEnabled(is_audio)
+            self.bus_combo.setEnabled(is_audio)
+            self.browse_btn.setEnabled(is_audio)
+
+            if is_audio:
+                idx = self.bus_combo.findText(cue.output_bus)
+                if idx >= 0:
+                    self.bus_combo.setCurrentIndex(idx)
             self.rate_spin.setValue(cue.playback_rate)
             self.preserve_pitch_chk.setChecked(cue.preserve_pitch)
             self.loop_chk.setChecked(cue.loop_enabled)
@@ -1121,53 +1230,56 @@ class AudioInspectorWidget(QWidget):
             self.loop_xfade_chk.setEnabled(cue.loop_enabled)
             self.loop_xfade_spin.setEnabled(cue.loop_enabled and bool(cue.loop_crossfade_enabled))
 
-            fx = cue.fx or {}
-            self.eq_widget.set_fx(fx)
-            self._sync_eq_readout()
+            if is_audio:
+                fx = cue.fx or {}
+                self.eq_widget.set_fx(fx)
+                self._sync_eq_readout()
 
-            hpf = fx.get("hpf") or {}
-            self.hpf_chk.setChecked(bool(hpf.get("enabled", False)))
-            self.hpf_freq_spin.setValue(int(round(float(hpf.get("freq_hz", 35.0)))))
-            lpf = fx.get("lpf") or {}
-            self.lpf_chk.setChecked(bool(lpf.get("enabled", False)))
-            self.lpf_freq_spin.setValue(int(round(float(lpf.get("freq_hz", 20000.0)))))
+                hpf = fx.get("hpf") or {}
+                self.hpf_chk.setChecked(bool(hpf.get("enabled", False)))
+                self.hpf_freq_spin.setValue(int(round(float(hpf.get("freq_hz", 35.0)))))
+                lpf = fx.get("lpf") or {}
+                self.lpf_chk.setChecked(bool(lpf.get("enabled", False)))
+                self.lpf_freq_spin.setValue(int(round(float(lpf.get("freq_hz", 20000.0)))))
 
-            pitch_st = float(fx.get("pitch_semitones", 0.0))
-            self.pitch_slider.setValue(int(round(pitch_st * 10)))
-            self.pitch_lbl.setText(f"{pitch_st:+.1f} st")
+                pitch_st = float(fx.get("pitch_semitones", 0.0))
+                self.pitch_slider.setValue(int(round(pitch_st * 10)))
+                self.pitch_lbl.setText(f"{pitch_st:+.1f} st")
 
-            comp = fx.get("compressor") or {}
-            self.comp_chk.setChecked(bool(comp.get("enabled", False)))
-            t_db = int(round(float(comp.get("threshold_db", -12.0))))
-            ratio = float(comp.get("ratio", 3.0))
-            self.comp_thresh_slider.setValue(t_db)
-            self.comp_thresh_lbl.setText(f"{t_db} dB")
-            self.comp_ratio_slider.setValue(int(round(ratio * 10)))
-            self.comp_ratio_lbl.setText(f"{ratio:.1f}:1")
+                comp = fx.get("compressor") or {}
+                self.comp_chk.setChecked(bool(comp.get("enabled", False)))
+                t_db = int(round(float(comp.get("threshold_db", -12.0))))
+                ratio = float(comp.get("ratio", 3.0))
+                self.comp_thresh_slider.setValue(t_db)
+                self.comp_thresh_lbl.setText(f"{t_db} dB")
+                self.comp_ratio_slider.setValue(int(round(ratio * 10)))
+                self.comp_ratio_lbl.setText(f"{ratio:.1f}:1")
 
-            delay = fx.get("delay") or {}
-            self.delay_chk.setChecked(bool(delay.get("enabled", False)))
-            d_ms = int(round(float(delay.get("delay_ms", 250))))
-            d_fb = int(round(float(delay.get("feedback", 0.3)) * 100))
-            d_mix = int(round(float(delay.get("mix", 0.2)) * 100))
-            self.delay_ms_slider.setValue(d_ms)
-            self.delay_ms_lbl.setText(f"{d_ms} ms")
-            self.delay_fb_slider.setValue(d_fb)
-            self.delay_fb_lbl.setText(f"{d_fb}%")
-            self.delay_mix_slider.setValue(d_mix)
-            self.delay_mix_lbl.setText(f"{d_mix}%")
+                delay = fx.get("delay") or {}
+                self.delay_chk.setChecked(bool(delay.get("enabled", False)))
+                d_ms = int(round(float(delay.get("delay_ms", 250))))
+                d_fb = int(round(float(delay.get("feedback", 0.3)) * 100))
+                d_mix = int(round(float(delay.get("mix", 0.2)) * 100))
+                self.delay_ms_slider.setValue(d_ms)
+                self.delay_ms_lbl.setText(f"{d_ms} ms")
+                self.delay_fb_slider.setValue(d_fb)
+                self.delay_fb_lbl.setText(f"{d_fb}%")
+                self.delay_mix_slider.setValue(d_mix)
+                self.delay_mix_lbl.setText(f"{d_mix}%")
 
-            rev = fx.get("reverb") or {}
-            self.reverb_chk.setChecked(bool(rev.get("enabled", False)))
-            r_room = int(round(float(rev.get("room_size", 0.5)) * 100))
-            r_damp = int(round(float(rev.get("damping", 0.5)) * 100))
-            r_wet = int(round(float(rev.get("wet_dry", 0.3)) * 100))
-            self.rev_room_slider.setValue(r_room)
-            self.rev_room_lbl.setText(f"{r_room}%")
-            self.rev_damp_slider.setValue(r_damp)
-            self.rev_damp_lbl.setText(f"{r_damp}%")
-            self.rev_wet_slider.setValue(r_wet)
-            self.rev_wet_lbl.setText(f"{r_wet}%")
+                rev = fx.get("reverb") or {}
+                self.reverb_chk.setChecked(bool(rev.get("enabled", False)))
+                r_room = int(round(float(rev.get("room_size", 0.5)) * 100))
+                r_damp = int(round(float(rev.get("damping", 0.5)) * 100))
+                r_wet = int(round(float(rev.get("wet_dry", 0.3)) * 100))
+                self.rev_room_slider.setValue(r_room)
+                self.rev_room_lbl.setText(f"{r_room}%")
+                self.rev_damp_slider.setValue(r_damp)
+                self.rev_damp_lbl.setText(f"{r_damp}%")
+                self.rev_wet_slider.setValue(r_wet)
+                self.rev_wet_lbl.setText(f"{r_wet}%")
+            else:
+                self.eq_widget.set_fx(None)
 
             self.waveform.set_cue(cue, None)
             self._rebuild_sends_and_routing_ui()
@@ -1273,10 +1385,12 @@ class AudioInspectorWidget(QWidget):
     def _apply_settings(self) -> None:
         if self._updating or self._cue is None:
             return
-        prev_bus = self._cue.output_bus
-        self._cue.output_bus = self.bus_combo.currentText() or "Main L/R"
-        if self._cue.output_bus != prev_bus:
-            self._rebuild_sends_and_routing_ui()
+        is_audio = isinstance(self._cue, AudioCue)
+        if is_audio:
+            prev_bus = self._cue.output_bus
+            self._cue.output_bus = self.bus_combo.currentText() or "Main L/R"
+            if self._cue.output_bus != prev_bus:
+                self._rebuild_sends_and_routing_ui()
         self._cue.playback_rate = self.rate_spin.value()
         self._cue.preserve_pitch = self.preserve_pitch_chk.isChecked()
         self._cue.loop_enabled = self.loop_chk.isChecked()
@@ -1289,37 +1403,38 @@ class AudioInspectorWidget(QWidget):
         self.loop_xfade_chk.setEnabled(self._cue.loop_enabled)
         self.loop_xfade_spin.setEnabled(self._cue.loop_enabled and self._cue.loop_crossfade_enabled)
 
-        fx = self._cue.fx
-        fx["pitch_semitones"] = self.pitch_slider.value() / 10.0
-        self.pitch_lbl.setText(f"{fx['pitch_semitones']:+.1f} st")
+        if is_audio:
+            fx = self._cue.fx
+            fx["pitch_semitones"] = self.pitch_slider.value() / 10.0
+            self.pitch_lbl.setText(f"{fx['pitch_semitones']:+.1f} st")
 
-        fx["hpf"]["enabled"] = self.hpf_chk.isChecked()
-        fx["hpf"]["freq_hz"] = float(self.hpf_freq_spin.value())
-        fx["lpf"]["enabled"] = self.lpf_chk.isChecked()
-        fx["lpf"]["freq_hz"] = float(self.lpf_freq_spin.value())
+            fx["hpf"]["enabled"] = self.hpf_chk.isChecked()
+            fx["hpf"]["freq_hz"] = float(self.hpf_freq_spin.value())
+            fx["lpf"]["enabled"] = self.lpf_chk.isChecked()
+            fx["lpf"]["freq_hz"] = float(self.lpf_freq_spin.value())
 
-        fx["compressor"]["enabled"] = self.comp_chk.isChecked()
-        fx["compressor"]["threshold_db"] = float(self.comp_thresh_slider.value())
-        fx["compressor"]["ratio"] = self.comp_ratio_slider.value() / 10.0
-        self.comp_thresh_lbl.setText(f"{self.comp_thresh_slider.value()} dB")
-        self.comp_ratio_lbl.setText(f"{fx['compressor']['ratio']:.1f}:1")
+            fx["compressor"]["enabled"] = self.comp_chk.isChecked()
+            fx["compressor"]["threshold_db"] = float(self.comp_thresh_slider.value())
+            fx["compressor"]["ratio"] = self.comp_ratio_slider.value() / 10.0
+            self.comp_thresh_lbl.setText(f"{self.comp_thresh_slider.value()} dB")
+            self.comp_ratio_lbl.setText(f"{fx['compressor']['ratio']:.1f}:1")
 
-        fx["delay"]["enabled"] = self.delay_chk.isChecked()
-        fx["delay"]["delay_ms"] = self.delay_ms_slider.value()
-        fx["delay"]["feedback"] = self.delay_fb_slider.value() / 100.0
-        fx["delay"]["mix"] = self.delay_mix_slider.value() / 100.0
-        self.delay_ms_lbl.setText(f"{self.delay_ms_slider.value()} ms")
-        self.delay_fb_lbl.setText(f"{self.delay_fb_slider.value()}%")
-        self.delay_mix_lbl.setText(f"{self.delay_mix_slider.value()}%")
+            fx["delay"]["enabled"] = self.delay_chk.isChecked()
+            fx["delay"]["delay_ms"] = self.delay_ms_slider.value()
+            fx["delay"]["feedback"] = self.delay_fb_slider.value() / 100.0
+            fx["delay"]["mix"] = self.delay_mix_slider.value() / 100.0
+            self.delay_ms_lbl.setText(f"{self.delay_ms_slider.value()} ms")
+            self.delay_fb_lbl.setText(f"{self.delay_fb_slider.value()}%")
+            self.delay_mix_lbl.setText(f"{self.delay_mix_slider.value()}%")
 
-        fx["reverb"]["enabled"] = self.reverb_chk.isChecked()
-        fx["reverb"]["room_size"] = self.rev_room_slider.value() / 100.0
-        fx["reverb"]["damping"] = self.rev_damp_slider.value() / 100.0
-        fx["reverb"]["wet_dry"] = self.rev_wet_slider.value() / 100.0
-        self.rev_room_lbl.setText(f"{self.rev_room_slider.value()}%")
-        self.rev_damp_lbl.setText(f"{self.rev_damp_slider.value()}%")
-        self.rev_wet_lbl.setText(f"{self.rev_wet_slider.value()}%")
+            fx["reverb"]["enabled"] = self.reverb_chk.isChecked()
+            fx["reverb"]["room_size"] = self.rev_room_slider.value() / 100.0
+            fx["reverb"]["damping"] = self.rev_damp_slider.value() / 100.0
+            fx["reverb"]["wet_dry"] = self.rev_wet_slider.value() / 100.0
+            self.rev_room_lbl.setText(f"{self.rev_room_slider.value()}%")
+            self.rev_damp_lbl.setText(f"{self.rev_damp_slider.value()}%")
+            self.rev_wet_lbl.setText(f"{self.rev_wet_slider.value()}%")
 
-        self.eq_widget.update()
-        self._audio.update_live_dsp(self._cue.id)
+            self.eq_widget.update()
+            self._audio.update_live_dsp(self._cue.id)
         self.cue_modified.emit()

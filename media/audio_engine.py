@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ from typing import Any, Callable
 from core.artnet import smoothstep
 from core.show_model import AudioCue, FadeCurve, Show, resolve_media_path
 
+os.environ.setdefault("GST_DEBUG", "1")
 try:
     import gi
 
@@ -22,6 +24,7 @@ try:
     from gi.repository import Gst  # type: ignore
 
     Gst.init(None)
+    Gst.debug_set_default_threshold(Gst.DebugLevel.ERROR)
     GST_AVAILABLE = True
 except (ImportError, ValueError):
     Gst = None  # type: ignore

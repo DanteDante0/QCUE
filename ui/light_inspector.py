@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 import re
 from typing import Any
 import uuid
@@ -10,10 +12,12 @@ import uuid
 from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -493,10 +497,13 @@ class LightInspectorWidget(QWidget):
         self.new_group_btn = QPushButton("+Grp")
         self.rename_group_btn = QPushButton("Rename")
         self.del_group_btn = QPushButton("Del")
+        self.popout_btn = QPushButton("Pop-Out Fixtures & Groups")
+        self.popout_btn.setToolTip("Open spacious external window for available fixtures, groups, export & update cue")
         for b in (self.new_group_btn, self.rename_group_btn, self.del_group_btn):
             grp_btns.addWidget(b)
         grp_left.addWidget(self.groups_list, 1)
         grp_left.addLayout(grp_btns)
+        grp_left.addWidget(self.popout_btn)
 
         grp_right = QVBoxLayout()
         self.group_members_label = QLabel("Assigned Fixtures:")
@@ -596,6 +603,8 @@ class LightInspectorWidget(QWidget):
         self.assign_sel_btn.clicked.connect(self._assign_selected_to_group)
         self.unassign_btn.clicked.connect(self._remove_member_from_group)
         self.select_group_btn.clicked.connect(self._select_group_fixtures)
+        self.popout_btn.clicked.connect(self._open_fixtures_groups_window)
+        self._popout_dlg: FixturesGroupsDialog | None = None
 
         self.locate_btn.toggled.connect(self._on_locate_toggled)
         self.gm_slider.valueChanged.connect(self._on_grand_master_changed)
@@ -1034,3 +1043,140 @@ class LightInspectorWidget(QWidget):
             self._artnet.set_live_override(ch_num, existing)
         if self._cue is not None and not self._locked:
             self.show_modified.emit()
+
+    def _open_fixtures_groups_window(self) -> None:
+        if self._popout_dlg is None:
+            self._popout_dlg = FixturesGroupsDialog(self, self)
+        self._popout_dlg.refresh()
+        self._popout_dlg.show()
+        self._popout_dlg.raise_()
+        self._popout_dlg.activateWindow()
+
+    def update_current_cue_from_controls(self) -> bool:
+        """Explicitly commit current slider/wheel/pad values into the selected LightCue."""
+        if self._cue is None or self._locked:
+            return False
+        self._commit_controls_to_cue_and_live()
+        return True
+
+    def export_patch_and_groups(self, dest_path: str | Path) -> None:
+        """Export patched fixtures, custom profiles, and fixture groups as readable JSON."""
+        if self._show is None:
+            return
+        payload = {
+            "show_name": self._show.show_name,
+            "patch": [
+                {
+                    "channel_num": fx.channel_num,
+                    "label": fx.label,
+                    "profile_id": fx.profile_id,
+                    "universe": fx.universe,
+                    "dmx_address": fx.dmx_address,
+                }
+                for fx in self._show.patch
+            ],
+            "fixture_groups": [
+                {"id": g.id, "name": g.name, "channel_nums": list(g.channel_nums)}
+                for g in self._show.fixture_groups
+            ],
+        }
+        Path(dest_path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+class FixturesGroupsDialog(QDialog):
+    """Spacious external window for reading/selecting Available Fixtures & Groups, Export, and Update Cue."""
+
+    def __init__(self, inspector: LightInspectorWidget, parent=None) -> None:
+        super().__init__(parent)
+        self._inspector = inspector
+        self.setWindowTitle("Available Fixtures & Groups")
+        self.resize(680, 440)
+
+        root = QVBoxLayout(self)
+        cols = QHBoxLayout()
+
+        # Left: Available Fixtures table
+        fx_box = QGroupBox("Available Patched Fixtures")
+        fx_l = QVBoxLayout(fx_box)
+        self.fx_table = QTableWidget(0, 5)
+        self.fx_table.setHorizontalHeaderLabels(["Ch", "Label", "Profile", "Addr", "Groups"])
+        self.fx_table.verticalHeader().setVisible(False)
+        self.fx_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.fx_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.fx_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        fx_l.addWidget(self.fx_table, 1)
+        cols.addWidget(fx_box, 3)
+
+        # Right: Available Groups list + members
+        grp_box = QGroupBox("Fixture Groups")
+        grp_l = QVBoxLayout(grp_box)
+        self.grp_list = QListWidget()
+        grp_l.addWidget(self.grp_list, 1)
+        cols.addWidget(grp_box, 2)
+
+        root.addLayout(cols, 1)
+
+        # Bottom action buttons: Update Cue | Export | Refresh | Close
+        btns = QHBoxLayout()
+        self.update_cue_btn = QPushButton("Update Cue")
+        self.update_cue_btn.setToolTip("Write current live dimmer/color/effect controls into the active LightCue")
+        self.export_btn = QPushButton("Export Fixtures & Groups...")
+        self.refresh_btn = QPushButton("Refresh")
+        self.close_btn = QPushButton("Close")
+        for b in (self.update_cue_btn, self.export_btn, self.refresh_btn, self.close_btn):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        root.addLayout(btns)
+
+        self.fx_table.itemSelectionChanged.connect(self._on_fx_selected)
+        self.grp_list.itemClicked.connect(self._on_group_clicked)
+        self.update_cue_btn.clicked.connect(self._on_update_cue)
+        self.export_btn.clicked.connect(self._on_export)
+        self.refresh_btn.clicked.connect(self.refresh)
+        self.close_btn.clicked.connect(self.close)
+
+    def refresh(self) -> None:
+        show = self._inspector._show
+        self.fx_table.setRowCount(0)
+        self.grp_list.clear()
+        if show is None:
+            return
+        self.fx_table.setRowCount(len(show.patch))
+        for r, fx in enumerate(show.patch):
+            self.fx_table.setItem(r, 0, QTableWidgetItem(str(fx.channel_num)))
+            self.fx_table.setItem(r, 1, QTableWidgetItem(fx.label))
+            self.fx_table.setItem(r, 2, QTableWidgetItem(fx.profile_id))
+            self.fx_table.setItem(r, 3, QTableWidgetItem(f"U{fx.universe}.{fx.dmx_address}"))
+            self.fx_table.setItem(r, 4, QTableWidgetItem(self._inspector._fixture_groups_for_channel(fx.channel_num)))
+        for grp in show.fixture_groups:
+            item = QListWidgetItem(f"{grp.name} ({len(grp.channel_nums)} fixtures)")
+            item.setData(Qt.UserRole, grp.id)
+            self.grp_list.addItem(item)
+
+    def _on_fx_selected(self) -> None:
+        rows = {idx.row() for idx in self.fx_table.selectionModel().selectedRows()}
+        self._inspector.patch_table.blockSignals(True)
+        self._inspector.patch_table.clearSelection()
+        for r in rows:
+            self._inspector.patch_table.selectRow(r)
+        self._inspector.patch_table.blockSignals(False)
+        self._inspector._on_patch_selection_changed()
+
+    def _on_group_clicked(self, item: QListWidgetItem) -> None:
+        gid = item.data(Qt.UserRole)
+        for i in range(self._inspector.groups_list.count()):
+            if self._inspector.groups_list.item(i).data(Qt.UserRole) == gid:
+                self._inspector.groups_list.setCurrentRow(i)
+                self._inspector._select_group_fixtures()
+                break
+
+    def _on_update_cue(self) -> None:
+        if self._inspector.update_current_cue_from_controls():
+            self.refresh()
+        else:
+            QMessageBox.information(self, "Update Cue", "Select an unlocked Light Cue first.")
+
+    def _on_export(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Fixtures & Groups", "lighting_patch.json", "JSON (*.json)")
+        if path:
+            self._inspector.export_patch_and_groups(path)

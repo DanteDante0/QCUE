@@ -437,6 +437,46 @@ class AudioAndWaveformTests(unittest.TestCase):
             self.assertEqual(len(eng._xfade_tails), 0)
             self.assertAlmostEqual(eng._handles[cue.id].xfade_gain, 1.0, places=3)
 
+    def test_video_waveform_zoom_rightclick_unity_and_toggle_buttons(self) -> None:
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from core.show_model import VideoCue
+        from ui.waveform_widget import AudioInspectorWidget
+
+        _app = QApplication.instance() or QApplication([])
+        vc = VideoCue(
+            name="VidAudio",
+            file_path="/tmp/video.mp4",
+            duration_ms=10000,
+            volume_points=[{"time_ms": 2000, "db_value": -18.0, "curve": "linear"}],
+        )
+        insp = AudioInspectorWidget(AudioEngine())
+        insp.resize(900, 320)
+        insp.waveform.resize(400, 200)
+        insp.bind_cue(vc)
+
+        # Toggle controls are interactive QPushButtons, not QCheckBoxes
+        self.assertIsInstance(insp.loop_chk, QPushButton)
+        self.assertIsInstance(insp.edit_vol_chk, QPushButton)
+        self.assertTrue(insp.edit_vol_chk.isCheckable())
+
+        # Zoom in / out / fit updates zoom factor and horizontal scrollbar
+        insp.zoom_in_btn.click()
+        self.assertGreater(insp.waveform._zoom, 1.2)
+        self.assertTrue(insp.zoom_scroll.isEnabled())
+        insp.zoom_fit_btn.click()
+        self.assertAlmostEqual(insp.waveform._zoom, 1.0, places=2)
+        self.assertFalse(insp.zoom_scroll.isEnabled())
+
+        # Right-clicking the ONLY volume dot resets it back home to unity (0.0 dB)
+        insp.edit_vol_chk.setChecked(True)
+        dot_pos = QPointF(insp.waveform._ms_to_x(2000), insp.waveform._db_to_y(-18.0))
+        ev = QMouseEvent(QMouseEvent.MouseButtonPress, dot_pos, dot_pos, Qt.RightButton, Qt.RightButton, Qt.NoModifier)
+        insp.waveform.mousePressEvent(ev)
+        self.assertEqual(len(vc.volume_points), 1)
+        self.assertEqual(vc.volume_points[0]["db_value"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

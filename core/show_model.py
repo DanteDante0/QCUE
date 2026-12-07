@@ -176,6 +176,7 @@ class VideoCue(MediaCue):
     display_mode: str = "auto"  # "auto" | "windowed" | "fullscreen"
     z_order: int = 0
     fade_in_ms: int = 0
+    fade_out_ms: int = 0
     scale_x: float = 1.0
     scale_y: float = 1.0
     translate_x: float = 0.0
@@ -205,6 +206,7 @@ class ImageCue(BaseCue):
     display_mode: str = "auto"
     z_order: int = 0
     fade_in_ms: int = 0
+    fade_out_ms: int = 0
     scale_x: float = 1.0
     scale_y: float = 1.0
     translate_x: float = 0.0
@@ -243,6 +245,7 @@ class TextCue(BaseCue):
     padding_px: int = 24
     z_order: int = 0
     fade_in_ms: int = 0
+    fade_out_ms: int = 0
     scale_x: float = 1.0
     scale_y: float = 1.0
     translate_x: float = 0.0

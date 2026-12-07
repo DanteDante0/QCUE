@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QDoubleValidator, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -191,6 +191,7 @@ class SurfaceEditorWidget(QWidget):
     video_file_chosen = Signal(object, str)  # VideoCue, chosen_path
     image_file_chosen = Signal(object, str)  # ImageCue, chosen_path
     output_display_changed = Signal(int)  # display_index
+    blackout_display_toggled = Signal(bool)  # True -> fullscreen black on selected display
 
     def __init__(self, stage_manager: VideoStageManager, parent=None) -> None:
         super().__init__(parent)
@@ -223,12 +224,15 @@ class SurfaceEditorWidget(QWidget):
         self.refresh_disp_btn = QPushButton("↻")
         self.refresh_disp_btn.setMaximumWidth(28)
         self.refresh_disp_btn.setToolTip("Refresh connected displays")
+        self.blackout_disp_btn = QPushButton("Blackout Disp")
+        self.blackout_disp_btn.setCheckable(True)
+        self.blackout_disp_btn.setToolTip("Cover selected display in pure black (hides desktop, mouse, taskbar)")
         self.add_row_btn = QPushButton("+ Row")
         self.add_col_btn = QPushButton("+ Col")
         self.reset_mesh_btn = QPushButton("Reset 2x2")
         self.test_grid_chk = QCheckBox("Test Pattern")
 
-        for w in (self.surface_combo, QLabel("Out:"), self.display_combo, self.refresh_disp_btn):
+        for w in (self.surface_combo, QLabel("Out:"), self.display_combo, self.refresh_disp_btn, self.blackout_disp_btn):
             surf_top1.addWidget(w)
         surf_top1.addStretch(1)
         for w in (self.add_row_btn, self.add_col_btn, self.reset_mesh_btn, self.test_grid_chk):
@@ -262,15 +266,15 @@ class SurfaceEditorWidget(QWidget):
         self.vig_enable_chk = QCheckBox("Enable Vignette")
         self.vig_style_combo = QComboBox()
         self.vig_style_combo.addItems(list(VIGNETTE_STYLES))
-        self.vig_size_sl = self._make_pct_slider(10, 150, 82)
-        self.vig_width_sl = self._make_pct_slider(20, 180, 100)
-        self.vig_height_sl = self._make_pct_slider(20, 180, 100)
+        self.vig_size_sl = self._make_pct_slider(10, 100, 82)
+        self.vig_width_sl = self._make_pct_slider(20, 100, 100)
+        self.vig_height_sl = self._make_pct_slider(20, 100, 100)
         self.vig_depth_sl = self._make_pct_slider(0, 100, 85)
         self.vig_soft_sl = self._make_pct_slider(1, 100, 35)
-        self.vig_left_sl = self._make_pct_slider(0, 60, 15)
-        self.vig_right_sl = self._make_pct_slider(0, 60, 15)
-        self.vig_top_sl = self._make_pct_slider(0, 60, 15)
-        self.vig_bot_sl = self._make_pct_slider(0, 60, 15)
+        self.vig_left_sl = self._make_pct_slider(0, 50, 15)
+        self.vig_right_sl = self._make_pct_slider(0, 50, 15)
+        self.vig_top_sl = self._make_pct_slider(0, 50, 15)
+        self.vig_bot_sl = self._make_pct_slider(0, 50, 15)
 
         self._vig_labels: dict[QSlider, QLabel] = {}
         vig_layout.addRow(self.vig_enable_chk, self.vig_style_combo)
@@ -317,12 +321,15 @@ class SurfaceEditorWidget(QWidget):
         self.opacity_slider = self._make_pct_slider(0, 100, 100)
         opacity_row, self.opacity_lbl = self._slider_with_label(self.opacity_slider, "%")
 
-        self.fade_in_sl = self._make_pct_slider(0, 600, 0)  # tenths of a second -> 0..60.0s
-        self.fade_in_spin = QDoubleSpinBox()
-        self.fade_in_spin.setRange(0.0, 60.0)
-        self.fade_in_spin.setSingleStep(0.25)
-        self.fade_in_spin.setSuffix(" s")
-        self.fade_in_spin.setToolTip("Crossfade-in time (up to 60s), also fading out prior layer on same surface")
+        xf_val = QDoubleValidator(0.0, 60.0, 2, self)
+        self.fade_in_edit = QLineEdit("0.0")
+        self.fade_in_edit.setValidator(xf_val)
+        self.fade_in_edit.setPlaceholderText("0.0s")
+        self.fade_in_edit.setToolTip("Crossfade In duration in seconds (0.0 – 60.0)")
+        self.fade_out_edit = QLineEdit("0.0")
+        self.fade_out_edit.setValidator(xf_val)
+        self.fade_out_edit.setPlaceholderText("0.0s")
+        self.fade_out_edit.setToolTip("Auto Crossfade Out duration in seconds before end (0.0 – 60.0)")
 
         self.blend_combo = QComboBox()
         self.blend_combo.addItems(list(BLEND_MODES))
@@ -346,7 +353,8 @@ class SurfaceEditorWidget(QWidget):
         cue_layout.addRow(self.browse_video_btn)
         cue_layout.addRow(self.reencode_btn)
         cue_layout.addRow("Opacity:", opacity_row)
-        cue_layout.addRow("Crossfade:", self._hbox(self.fade_in_sl, self.fade_in_spin))
+        cue_layout.addRow("Fade In (s):", self.fade_in_edit)
+        cue_layout.addRow("Fade Out (s):", self.fade_out_edit)
         cue_layout.addRow("Blend Mode:", self.blend_combo)
         cue_layout.addRow("Layer Order:", self.z_order_spin)
         cue_layout.addRow("Output Mode:", self.display_mode_combo)
@@ -413,6 +421,7 @@ class SurfaceEditorWidget(QWidget):
         self.surface_combo.currentIndexChanged.connect(self._on_surface_selected)
         self.display_combo.currentIndexChanged.connect(self._on_display_combo_changed)
         self.refresh_disp_btn.clicked.connect(self.refresh_displays)
+        self.blackout_disp_btn.toggled.connect(self.blackout_display_toggled.emit)
         self.add_row_btn.clicked.connect(lambda: self._subdivide(1, 0))
         self.add_col_btn.clicked.connect(lambda: self._subdivide(0, 1))
         self.reset_mesh_btn.clicked.connect(self._reset_2x2)
@@ -430,8 +439,8 @@ class SurfaceEditorWidget(QWidget):
         self.browse_video_btn.file_dropped.connect(self._on_media_dropped_on_button)
         self.reencode_btn.clicked.connect(self._request_reencode)
         self.opacity_slider.valueChanged.connect(self._on_cue_props_changed)
-        self.fade_in_sl.valueChanged.connect(self._on_fade_slider_changed)
-        self.fade_in_spin.valueChanged.connect(self._on_fade_spin_changed)
+        self.fade_in_edit.editingFinished.connect(self._on_cue_props_changed)
+        self.fade_out_edit.editingFinished.connect(self._on_cue_props_changed)
         self.blend_combo.currentTextChanged.connect(self._on_cue_props_changed)
         self.z_order_spin.valueChanged.connect(self._on_cue_props_changed)
         self.display_mode_combo.currentIndexChanged.connect(self._on_cue_props_changed)
@@ -541,9 +550,10 @@ class SurfaceEditorWidget(QWidget):
             self.opacity_slider.setValue(op_pct)
             self.opacity_lbl.setText(f"{op_pct}%")
 
-            fade_s = max(0.0, min(60.0, float(getattr(cue, "fade_in_ms", 0)) / 1000.0))
-            self.fade_in_spin.setValue(fade_s)
-            self.fade_in_sl.setValue(int(round(fade_s * 10.0)))
+            fade_in_s = max(0.0, min(60.0, float(getattr(cue, "fade_in_ms", 0)) / 1000.0))
+            fade_out_s = max(0.0, min(60.0, float(getattr(cue, "fade_out_ms", 0)) / 1000.0))
+            self.fade_in_edit.setText(f"{fade_in_s:.2f}".rstrip("0").rstrip(".") or "0.0")
+            self.fade_out_edit.setText(f"{fade_out_s:.2f}".rstrip("0").rstrip(".") or "0.0")
 
             self.blend_combo.setCurrentText(cue.blend_mode)
             self.z_order_spin.setValue(int(getattr(cue, "z_order", 0)))
@@ -632,6 +642,7 @@ class SurfaceEditorWidget(QWidget):
             return
         surf = self._current_surface()
         idx = self.current_display_index()
+        self.preview_widget.set_display_index(idx)
         if surf is not None:
             surf.display_index = idx
             self.show_modified.emit()
@@ -745,21 +756,12 @@ class SurfaceEditorWidget(QWidget):
         self.crop_left_lbl.setText(f"{self.crop_left_sl.value()}%")
         self.crop_right_lbl.setText(f"{self.crop_right_sl.value()}%")
 
-    def _on_fade_slider_changed(self, tenths: int) -> None:
-        if self._updating:
-            return
-        self.fade_in_spin.blockSignals(True)
-        self.fade_in_spin.setValue(tenths / 10.0)
-        self.fade_in_spin.blockSignals(False)
-        self._on_cue_props_changed()
-
-    def _on_fade_spin_changed(self, seconds: float) -> None:
-        if self._updating:
-            return
-        self.fade_in_sl.blockSignals(True)
-        self.fade_in_sl.setValue(int(round(seconds * 10.0)))
-        self.fade_in_sl.blockSignals(False)
-        self._on_cue_props_changed()
+    def _parse_sec_text(self, edit: QLineEdit) -> int:
+        try:
+            sec = max(0.0, min(60.0, float(edit.text().strip() or "0")))
+        except ValueError:
+            sec = 0.0
+        return int(round(sec * 1000.0))
 
     def _on_lock_ratio_toggled(self, checked: bool) -> None:
         if checked:
@@ -814,7 +816,8 @@ class SurfaceEditorWidget(QWidget):
         if sid:
             self._cue.surface_id = sid
         self._cue.opacity = self.opacity_slider.value() / 100.0
-        self._cue.fade_in_ms = int(round(self.fade_in_spin.value() * 1000))
+        self._cue.fade_in_ms = self._parse_sec_text(self.fade_in_edit)
+        self._cue.fade_out_ms = self._parse_sec_text(self.fade_out_edit)
         self._cue.blend_mode = self.blend_combo.currentText()
         self._cue.z_order = self.z_order_spin.value()
         self._cue.display_mode = str(self.display_mode_combo.currentData() or "auto")

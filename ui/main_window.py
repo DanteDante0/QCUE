@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 from typing import Any
+import zipfile
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut, QUndoCommand, QUndoStack
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -25,6 +28,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QProgressDialog,
     QPushButton,
     QSpinBox,
@@ -129,24 +133,142 @@ class InsertCueCommand(QUndoCommand):
 
 
 class DeleteCueCommand(QUndoCommand):
-    """QUndoCommand for deleting a cue."""
+    """QUndoCommand for deleting one or more selected cues (restoring group memberships on undo)."""
 
-    def __init__(self, model: CueTableModel, engine: CueEngine, cue: BaseCue, index: int) -> None:
-        super().__init__(f"Delete cue {cue.number}")
+    def __init__(self, model: CueTableModel, engine: CueEngine, entries: list[tuple[BaseCue, int, list[str]]]) -> None:
+        label = f"Delete cue {entries[0][0].number}" if len(entries) == 1 else f"Delete {len(entries)} cues"
+        super().__init__(label)
         self._model = model
         self._engine = engine
-        self._cue = cue
-        self._index = index
+        # entries: list of (cue, original_index_in_show_cues, group_ids_containing_cue)
+        self._entries = sorted(entries, key=lambda e: e[1])
 
     def redo(self) -> None:
-        idx = self._engine.show.cue_index(self._cue.id)
-        if idx >= 0:
-            self._engine.show.cues.pop(idx)
+        ids = {c.id for c, _, _ in self._entries}
+        for cid in ids:
+            self._engine.show.remove_from_all_groups(cid)
+        self._engine.show.cues = [c for c in self._engine.show.cues if c.id not in ids]
+        self._model.refresh_all()
+
+    def undo(self) -> None:
+        for cue, orig_idx, gids in self._entries:
+            self._engine.show.cues.insert(min(orig_idx, len(self._engine.show.cues)), cue)
+            for gid in gids:
+                grp = self._engine.show.get_cue(gid)
+                if isinstance(grp, GroupCue) and cue.id not in grp.children:
+                    grp.children.append(cue.id)
+        self._model.refresh_all()
+
+
+class MoveIntoGroupCommand(QUndoCommand):
+    """QUndoCommand for moving a cue into an existing GroupCue."""
+
+    def __init__(self, model: CueTableModel, engine: CueEngine, cue_id: str, target_group_id: str) -> None:
+        super().__init__("Move cue into group")
+        self._model = model
+        self._engine = engine
+        self._cue_id = cue_id
+        self._target_gid = target_group_id
+        self._prev_snapshot: list[BaseCue] = []
+        self._prev_children: dict[str, list[str]] = {}
+
+    def redo(self) -> None:
+        show = self._engine.show
+        self._prev_snapshot = list(show.cues)
+        self._prev_children = {c.id: list(c.children) for c in show.cues if isinstance(c, GroupCue)}
+        cue = show.get_cue(self._cue_id)
+        grp = show.get_cue(self._target_gid)
+        if cue is None or not isinstance(grp, GroupCue) or cue.id == grp.id:
+            return
+        show.remove_from_all_groups(cue.id)
+        if cue.id not in grp.children:
+            grp.children.append(cue.id)
+        grp.expanded = True
+        # Keep cue right after group children
+        remaining = [c for c in show.cues if c.id != cue.id]
+        g_idx = next((i for i, c in enumerate(remaining) if c.id == grp.id), -1)
+        if g_idx >= 0:
+            insert_at = g_idx + 1
+            while insert_at < len(remaining) and remaining[insert_at].id in grp.children:
+                insert_at += 1
+            show.cues = remaining[:insert_at] + [cue] + remaining[insert_at:]
+        self._model.refresh_all()
+
+    def undo(self) -> None:
+        show = self._engine.show
+        if self._prev_snapshot:
+            show.cues = list(self._prev_snapshot)
+            for c in show.cues:
+                if isinstance(c, GroupCue) and c.id in self._prev_children:
+                    c.children = list(self._prev_children[c.id])
+            self._model.refresh_all()
+
+
+class GroupCuesCommand(QUndoCommand):
+    """QUndoCommand for wrapping selected cues into a GroupCue."""
+
+    def __init__(self, model: CueTableModel, engine: CueEngine, group: GroupCue, child_ids: list[str]) -> None:
+        super().__init__(f"Group {len(child_ids)} cues")
+        self._model = model
+        self._engine = engine
+        self._group = group
+        self._child_ids = list(child_ids)
+        self._prev_snapshot: list[BaseCue] = []
+        self._prev_children: dict[str, list[str]] = {}
+
+    def redo(self) -> None:
+        show = self._engine.show
+        self._prev_snapshot = list(show.cues)
+        self._prev_children = {c.id: list(c.children) for c in show.cues if isinstance(c, GroupCue)}
+        for cid in self._child_ids:
+            show.remove_from_all_groups(cid)
+        chosen = [show.get_cue(cid) for cid in self._child_ids]
+        chosen = [c for c in chosen if c is not None]
+        self._group.children = [c.id for c in chosen]
+        if chosen:
+            first_idx = min(show.cue_index(c.id) for c in chosen)
+            chosen_set = {c.id for c in chosen}
+            remaining = [c for c in show.cues if c.id not in chosen_set]
+            insert_at = max(0, min(first_idx, len(remaining)))
+            show.cues = remaining[:insert_at] + [self._group] + chosen + remaining[insert_at:]
+        else:
+            show.cues.append(self._group)
+        self._model.refresh_all()
+
+    def undo(self) -> None:
+        show = self._engine.show
+        show.cues = list(self._prev_snapshot)
+        for c in show.cues:
+            if isinstance(c, GroupCue) and c.id in self._prev_children:
+                c.children = list(self._prev_children[c.id])
+        self._model.refresh_all()
+
+
+class UngroupCommand(QUndoCommand):
+    """QUndoCommand for dissolving a GroupCue while keeping children at top level."""
+
+    def __init__(self, model: CueTableModel, engine: CueEngine, group_id: str) -> None:
+        super().__init__("Ungroup")
+        self._model = model
+        self._engine = engine
+        self._group_id = group_id
+        self._group: GroupCue | None = None
+        self._orig_idx: int = -1
+
+    def redo(self) -> None:
+        show = self._engine.show
+        idx = show.cue_index(self._group_id)
+        grp = show.get_cue(self._group_id)
+        if idx >= 0 and isinstance(grp, GroupCue):
+            self._group = grp
+            self._orig_idx = idx
+            show.cues.pop(idx)
             self._model.refresh_all()
 
     def undo(self) -> None:
-        self._engine.show.cues.insert(min(self._index, len(self._engine.show.cues)), self._cue)
-        self._model.refresh_all()
+        if self._group is not None and self._orig_idx >= 0:
+            self._engine.show.cues.insert(min(self._orig_idx, len(self._engine.show.cues)), self._group)
+            self._model.refresh_all()
 
 
 class ReorderCueCommand(QUndoCommand):
@@ -320,9 +442,11 @@ class ShowCueMainWindow(QMainWindow):
             app.focusChanged.connect(self._on_focus_changed)
 
         self.engine.set_callbacks(
-            on_state_change=lambda cid: self.cue_model.refresh_cue(cid),
+            on_state_change=self._on_engine_state_change,
             on_notice=self._show_notice,
         )
+        self.video.set_on_visual_idle(self._on_visual_layers_idle)
+        self._display_blackout_active = False
         self._active_progress_dlg: QProgressDialog | None = None
         self._transcode_finished.connect(self._on_transcode_finished)
 
@@ -406,6 +530,7 @@ class ShowCueMainWindow(QMainWindow):
         self.add_cue_btn.setMenu(add_menu)
 
         self.artnet_led = QLabel("● 40Hz Art-Net")
+        self.artnet_led.setToolTip("Cumulative 40Hz Art-Net DMX packets transmitted")
         self.artnet_led.setStyleSheet("color: #50C878; font-weight: 700;")
         self.spacebar_led = QLabel("SPACEBAR ARMED")
         self.spacebar_led.setStyleSheet(
@@ -454,6 +579,7 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_table.setModel(self.cue_model)
         self.cue_table.editor_active_changed.connect(self._on_editor_active_changed)
         self.cue_table.move_cue_requested.connect(self._on_move_cue_requested)
+        self.cue_table.drop_into_group_requested.connect(self._on_drop_into_group)
         self.cue_table.files_dropped.connect(self.import_dropped_files)
         self.cue_table.group_selected_requested.connect(self._group_selected_cues)
         self.cue_table.ungroup_selected_requested.connect(self._ungroup_selected)
@@ -518,9 +644,11 @@ class ShowCueMainWindow(QMainWindow):
         save_act.triggered.connect(self.save_current_show)
         save_as_act = QAction("Save Show As...", self)
         save_as_act.triggered.connect(self._save_show_as_dialog)
+        bundle_act = QAction("Export Show Bundle (.zip)...", self)
+        bundle_act.triggered.connect(self._export_show_bundle_dialog)
         settings_act = QAction("Show Settings...", self)
         settings_act.triggered.connect(self._open_settings_dialog)
-        file_menu.addActions([open_act, save_act, save_as_act, settings_act])
+        file_menu.addActions([open_act, save_act, save_as_act, bundle_act, settings_act])
 
         # Wire toolbar actions
         self.go_btn.clicked.connect(self._trigger_go)
@@ -546,6 +674,7 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
         self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
         self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
+        self.surface_editor.blackout_display_toggled.connect(self._toggle_display_blackout)
 
         self.statusBar().showMessage("ShowCue ready")
 
@@ -598,20 +727,27 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.undo_stack.redo)
         QShortcut(QKeySequence("Ctrl+G"), self, activated=lambda: self._group_selected_cues(GroupMode.TIMELINE.value))
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._jump_to_cue_dialog)
-        QShortcut(QKeySequence("G"), self.cue_table, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_blackout)
         stage_sc = QShortcut(QKeySequence("Ctrl+O"), self, activated=lambda: self.stage_btn.toggle())
         stage_sc.setContext(Qt.ApplicationShortcut)
         f11_sc = QShortcut(QKeySequence(Qt.Key_F11), self, activated=lambda: self.stage_btn.toggle())
         f11_sc.setContext(Qt.ApplicationShortcut)
 
-        QShortcut(QKeySequence(Qt.Key_Space), self.cue_table, activated=self._trigger_go)
-        QShortcut(QKeySequence("L"), self.cue_table, activated=self._load_selected)
-        QShortcut(QKeySequence("S"), self.cue_table, activated=self._stop_selected)
-        QShortcut(QKeySequence("P"), self.cue_table, activated=self._pause_selected)
-        QShortcut(QKeySequence("V"), self.cue_table, activated=self._preview_selected)
-        QShortcut(QKeySequence(Qt.Key_Delete), self.cue_table, activated=self._delete_selected)
-        QShortcut(QKeySequence(Qt.Key_Backspace), self.cue_table, activated=self._delete_selected)
+        for key_seq, handler in (
+            (Qt.Key_Space, self._trigger_go),
+            ("L", self._load_selected),
+            ("S", self._stop_selected),
+            ("P", self._pause_selected),
+            ("V", self._preview_selected),
+            ("C", self._cycle_follow_selected),
+            ("G", self._jump_to_cue_dialog),
+            (Qt.Key_Delete, self._delete_selected),
+            (Qt.Key_Backspace, self._delete_selected),
+        ):
+            sc = QShortcut(QKeySequence(key_seq), self)
+            sc.setContext(Qt.ApplicationShortcut)
+            sc.activated.connect(lambda fn=handler: self._run_if_armed(fn))
+
         QShortcut(QKeySequence("Alt+Up"), self.cue_table, activated=lambda: self._nudge_selected_row(-1))
         QShortcut(QKeySequence("Alt+Down"), self.cue_table, activated=lambda: self._nudge_selected_row(1))
 
@@ -663,7 +799,7 @@ class ShowCueMainWindow(QMainWindow):
         t_idx = self.b_target.findData(cue.target_cue_id)
         self.b_target.setCurrentIndex(max(0, t_idx))
 
-        self.audio_inspector.bind_cue(cue if isinstance(cue, AudioCue) else None)
+        self.audio_inspector.bind_cue(cue if isinstance(cue, (AudioCue, VideoCue)) else None)
         self.surface_editor.bind_cue(cue if isinstance(cue, (VideoCue, ImageCue, TextCue)) else None)
         self.light_inspector.bind_cue(cue if isinstance(cue, LightCue) else None)
         self.group_inspector.bind_cue(
@@ -727,10 +863,23 @@ class ShowCueMainWindow(QMainWindow):
     def _on_focus_changed(self, _old, new) -> None:
         self._update_spacebar_indicator(new)
 
+    def _is_spacebar_armed(self) -> bool:
+        focus_widget = QApplication.focusWidget()
+        in_text = isinstance(
+            focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox)
+        )
+        return (not self._editor_active) and (not in_text)
+
+    def _run_if_armed(self, fn) -> None:
+        if self._is_spacebar_armed():
+            fn()
+
     def _update_spacebar_indicator(self, focus_widget=None) -> None:
         if focus_widget is None:
             focus_widget = QApplication.focusWidget()
-        in_text = isinstance(focus_widget, (QLineEdit, QTextEdit, QSpinBox, QComboBox))
+        in_text = isinstance(
+            focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox)
+        )
         armed = (not self._editor_active) and (not in_text)
         if armed:
             self.spacebar_led.setText("SPACEBAR ARMED")
@@ -781,6 +930,47 @@ class ShowCueMainWindow(QMainWindow):
         cue = self._selected_cue()
         if cue:
             self.engine.pause_resume_cue(cue.id)
+
+    def _cycle_follow_selected(self) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        cue = self._selected_cue()
+        if cue is None:
+            return
+        order = ["none", "auto_continue", "auto_follow"]
+        cur = cue.follow_mode if cue.follow_mode in order else "none"
+        nxt = order[(order.index(cur) + 1) % len(order)]
+        self.undo_stack.push(EditCueFieldCommand(self.cue_model, self.engine.show, cue.id, "follow_mode", cur, nxt))
+        self.b_follow.setCurrentText(nxt)
+        self.statusBar().showMessage(f"Follow Mode -> {nxt}", 2500)
+
+    def _on_engine_state_change(self, cue_id: str) -> None:
+        self.cue_model.refresh_cue(cue_id)
+        cue = self.engine.show.get_cue(cue_id)
+        if isinstance(cue, (VideoCue, ImageCue, TextCue)):
+            st = self.engine.get_state(cue_id)
+            if st in (CueState.COMPLETED, CueState.LOADED, CueState.STOPPED):
+                self._on_visual_layers_idle()
+
+    def _on_visual_layers_idle(self) -> None:
+        if self._display_blackout_active or self.video.test_pattern:
+            return
+        if not self.video.snapshot_layers(include_audition=True):
+            if self.stage_btn.isChecked():
+                self.stage_btn.setChecked(False)
+
+    def _toggle_display_blackout(self, enabled: bool) -> None:
+        self._display_blackout_active = bool(enabled)
+        if enabled:
+            self.stage_mode_combo.setCurrentText("Fullscreen")
+            if not self.stage_btn.isChecked():
+                self.stage_btn.setChecked(True)
+            elif self.stage_window is not None:
+                self.stage_window.showFullScreen()
+                self.stage_window.raise_()
+        else:
+            if not self.video.snapshot_layers(include_audition=True) and self.stage_btn.isChecked():
+                self.stage_btn.setChecked(False)
 
     def _preview_selected(self) -> None:
         cue = self._selected_cue()
@@ -894,6 +1084,17 @@ class ShowCueMainWindow(QMainWindow):
         if src_idx >= 0 and dst_idx >= 0:
             self.undo_stack.push(ReorderCueCommand(self.cue_model, self.engine, src_idx, dst_idx, self.cue_table))
 
+    def _on_drop_into_group(self, from_row: int, group_id: str) -> None:
+        if self.engine.show.settings.show_locked:
+            return
+        src_cue = self.cue_model.cue_at(from_row)
+        if src_cue is None or src_cue.id == group_id:
+            return
+        self.undo_stack.push(MoveIntoGroupCommand(self.cue_model, self.engine, src_cue.id, group_id))
+        row = self.cue_model.row_for_cue(src_cue.id)
+        if row >= 0:
+            self.cue_table.selectRow(row)
+
     def _on_group_modified(self) -> None:
         self.cue_model.refresh_all()
 
@@ -932,19 +1133,8 @@ class ShowCueMainWindow(QMainWindow):
             children=[c.id for c in chosen],
             expanded=True,
         )
-        for c in chosen:
-            self.engine.show.remove_from_all_groups(c.id)
+        self.undo_stack.push(GroupCuesCommand(self.cue_model, self.engine, grp, [c.id for c in chosen]))
 
-        if chosen:
-            first_idx = min(self.engine.show.cue_index(c.id) for c in chosen)
-            chosen_ids = {c.id for c in chosen}
-            remaining = [c for c in self.engine.show.cues if c.id not in chosen_ids]
-            insert_at = max(0, min(first_idx, len(remaining)))
-            self.engine.show.cues = remaining[:insert_at] + [grp] + chosen + remaining[insert_at:]
-        else:
-            self.engine.show.cues.append(grp)
-
-        self.cue_model.refresh_all()
         g_row = self.cue_model.row_for_cue(grp.id)
         if g_row >= 0:
             self.cue_table.selectRow(g_row)
@@ -966,12 +1156,10 @@ class ShowCueMainWindow(QMainWindow):
     def _ungroup_group_id(self, group_id: str) -> None:
         if self.engine.show.settings.show_locked:
             return
-        idx = self.engine.show.cue_index(group_id)
         grp = self.engine.show.get_cue(group_id)
-        if idx >= 0 and isinstance(grp, GroupCue):
+        if isinstance(grp, GroupCue):
             first_child_id = grp.children[0] if grp.children else None
-            self.engine.show.cues.pop(idx)
-            self.cue_model.refresh_all()
+            self.undo_stack.push(UngroupCommand(self.cue_model, self.engine, group_id))
             self.group_inspector.bind_cue(None)
             if first_child_id:
                 r = self.cue_model.row_for_cue(first_child_id)
@@ -1187,13 +1375,78 @@ class ShowCueMainWindow(QMainWindow):
     def _delete_selected(self) -> None:
         if self.engine.show.settings.show_locked:
             return
-        cue = self._selected_cue()
-        if cue is None:
+        sel = self.cue_table.selectionModel()
+        rows = sorted({idx.row() for idx in sel.selectedRows()}) if sel else []
+        cues: list[BaseCue] = []
+        for r in rows:
+            c = self.cue_model.cue_at(r)
+            if c is not None and c not in cues:
+                cues.append(c)
+        if not cues:
+            cur = self._selected_cue()
+            if cur is not None:
+                cues = [cur]
+        if not cues:
             return
-        self.engine.show.remove_from_all_groups(cue.id)
-        idx = self.engine.show.cue_index(cue.id)
-        if idx >= 0:
-            self.undo_stack.push(DeleteCueCommand(self.cue_model, self.engine, cue, idx))
+
+        entries: list[tuple[BaseCue, int, list[str]]] = []
+        for c in cues:
+            idx = self.engine.show.cue_index(c.id)
+            gids = [
+                g.id
+                for g in self.engine.show.cues
+                if isinstance(g, GroupCue) and c.id in g.children
+            ]
+            if idx >= 0:
+                entries.append((c, idx, gids))
+        if entries:
+            self.undo_stack.push(DeleteCueCommand(self.cue_model, self.engine, entries))
+
+    def _export_show_bundle_dialog(self) -> None:
+        default_name = f"{self.engine.show.show_name.replace(' ', '_')}_bundle.zip"
+        path, _ = QFileDialog.getSaveFileName(self, "Export Show Bundle (.zip)", default_name, "Zip Archive (*.zip)")
+        if path:
+            count = self.export_show_bundle(Path(path))
+            self.statusBar().showMessage(f"Exported show bundle with {count} media file(s) -> {Path(path).name}", 5000)
+
+    def export_show_bundle(self, zip_path: Path) -> int:
+        """Export a portable .zip bundle containing show.cueshow + all referenced media files."""
+        import copy
+        import json
+        import tempfile
+        from core.show_model import show_to_dict
+
+        root = self._show_path.parent if self._show_path else None
+        bundled_show = copy.deepcopy(self.engine.show)
+        copied_files = 0
+        seen_names: set[str] = set()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            media_dir = tmp_dir / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            for cue in bundled_show.cues:
+                if not cue.file_path:
+                    continue
+                src = resolve_media_path(cue.file_path, root)
+                if src is not None and src.exists():
+                    dest_name = src.name
+                    if dest_name in seen_names:
+                        dest_name = f"{cue.id[:8]}_{src.name}"
+                    seen_names.add(dest_name)
+                    shutil.copy2(src, media_dir / dest_name)
+                    cue.file_path = f"media/{dest_name}"
+                    copied_files += 1
+
+            show_file = tmp_dir / f"{bundled_show.show_name or 'show'}.cueshow"
+            show_file.write_text(json.dumps(show_to_dict(bundled_show), indent=2), encoding="utf-8")
+
+            zip_path.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(show_file, arcname=show_file.name)
+                for mf in media_dir.iterdir():
+                    zf.write(mf, arcname=f"media/{mf.name}")
+        return copied_files
 
     def _jump_to_cue_dialog(self) -> None:
         text, ok = QInputDialog.getText(self, "Jump to Cue", "Cue Number:")

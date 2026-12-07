@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -40,6 +41,7 @@ from core.show_model import (
     resolve_media_path,
 )
 
+os.environ.setdefault("GST_DEBUG", "1")
 try:
     import gi
 
@@ -47,6 +49,7 @@ try:
     from gi.repository import Gst  # type: ignore
 
     Gst.init(None)
+    Gst.debug_set_default_threshold(Gst.DebugLevel.ERROR)
     GST_AVAILABLE = True
 except (ImportError, ValueError):
     Gst = None  # type: ignore
@@ -370,23 +373,22 @@ def render_vignette_mask(
         cfg.update(vignette)
 
     style = str(cfg.get("style", "radial_ellipse"))
-    size = max(0.05, min(1.5, float(cfg.get("size", 0.82))))
-    w_scale = max(0.15, min(2.0, float(cfg.get("width_scale", 1.0))))
-    h_scale = max(0.15, min(2.0, float(cfg.get("height_scale", 1.0))))
+    size = max(0.05, min(1.0, float(cfg.get("size", 0.82))))
+    w_scale = max(0.15, min(1.0, float(cfg.get("width_scale", 1.0))))
+    h_scale = max(0.15, min(1.0, float(cfg.get("height_scale", 1.0))))
     depth = max(0.0, min(1.0, float(cfg.get("depth", 0.85))))
     softness = max(0.01, min(1.0, float(cfg.get("softness", 0.35))))
     sides = cfg.get("sides") or {}
-    s_left = max(0.0, min(0.8, float(sides.get("left", 0.15))))
-    s_right = max(0.0, min(0.8, float(sides.get("right", 0.15))))
-    s_top = max(0.0, min(0.8, float(sides.get("top", 0.15))))
-    s_bot = max(0.0, min(0.8, float(sides.get("bottom", 0.15))))
+    s_left = max(0.0, min(0.5, float(sides.get("left", 0.15))))
+    s_right = max(0.0, min(0.5, float(sides.get("right", 0.15))))
+    s_top = max(0.0, min(0.5, float(sides.get("top", 0.15))))
+    s_bot = max(0.0, min(0.5, float(sides.get("bottom", 0.15))))
 
     xs = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
     ys = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
 
-    # Asymmetric center shifted slightly by opposing side weights
-    cx = 0.5 + (s_left - s_right) * 0.25
-    cy = 0.5 + (s_top - s_bot) * 0.25
+    cx = 0.5
+    cy = 0.5
     rx = max(0.05, 0.5 * size * w_scale)
     ry = max(0.05, 0.5 * size * h_scale)
 
@@ -583,6 +585,10 @@ class VideoStageManager:
         self._master_opacity = 1.0
         self._vignette_cache: dict[str, tuple[str, QImage]] = {}
         self._test_card_cache: dict[str, tuple[str, QImage]] = {}
+        self._on_visual_idle: Callable[[], None] | None = None
+
+    def set_on_visual_idle(self, cb: Callable[[], None] | None) -> None:
+        self._on_visual_idle = cb
 
     def configure(self, show: Show, project_root: str | Path | None = None) -> None:
         with self._lock:
@@ -912,6 +918,8 @@ class VideoStageManager:
 
         for cid in eos_cues:
             self.stop_cue(cid)
+        if eos_cues and not self.snapshot_layers(include_audition=True) and self._on_visual_idle is not None:
+            self._on_visual_idle()
 
     def snapshot_layers(self, include_audition: bool = False) -> list[_ActiveVisualLayer]:
         with self._lock:
@@ -1241,6 +1249,7 @@ class StageOutputWindow(QOpenGLWidget):
         self._manager = manager
         self._display_index = display_index
         self._fullscreen = fullscreen
+        self.setCursor(Qt.BlankCursor)
         self.setWindowTitle("ShowCue Stage Output (Press Ctrl+O or F11 to hide)")
         self.position_on_display(display_index, fullscreen=fullscreen)
 
@@ -1299,22 +1308,55 @@ class StageOutputWindow(QOpenGLWidget):
 
 
 class StagePreviewWidget(QWidget):
-    """Operator thumbnail preview reusing VideoStageManager state (zero extra decode)."""
+    """Operator thumbnail preview matching the selected output display's exact aspect ratio."""
 
     def __init__(self, manager: VideoStageManager, parent=None) -> None:
         super().__init__(parent)
         self._manager = manager
         self._show: Show | None = None
+        self._display_index: int = 0
         self.setMinimumSize(240, 135)
 
     def set_show(self, show: Show) -> None:
         self._show = show
+        self.update()
+
+    def set_display_index(self, idx: int) -> None:
+        self._display_index = max(0, int(idx))
+        self.update()
+
+    def target_aspect_ratio(self) -> float:
+        screens = QGuiApplication.screens()
+        if screens:
+            idx = max(0, min(self._display_index, len(screens) - 1))
+            g = screens[idx].geometry()
+            if g.height() > 0:
+                return max(0.5, g.width() / g.height())
+        return 16.0 / 9.0
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        paint_surfaces_onto_qpainter(
-            painter, QRectF(self.rect()), self._show, self._manager, include_audition=True
+        outer = QRectF(self.rect())
+        painter.fillRect(outer, QColor("#040605"))
+
+        ar = self.target_aspect_ratio()
+        avail_w = max(1.0, outer.width() - 4.0)
+        avail_h = max(1.0, outer.height() - 4.0)
+        if avail_w / avail_h > ar:
+            draw_h = avail_h
+            draw_w = draw_h * ar
+        else:
+            draw_w = avail_w
+            draw_h = draw_w / ar
+        stage_rect = QRectF(
+            outer.center().x() - draw_w / 2.0,
+            outer.center().y() - draw_h / 2.0,
+            draw_w,
+            draw_h,
         )
-        painter.setPen(QPen(QColor("#1F2A22"), 1))
-        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        paint_surfaces_onto_qpainter(
+            painter, stage_rect, self._show, self._manager, include_audition=True
+        )
+        painter.setPen(QPen(QColor("#2E7D4B"), 1))
+        painter.drawRect(stage_rect.adjusted(0, 0, -0.5, -0.5))
         painter.end()

@@ -54,13 +54,13 @@ class GroupingTimelinePlaylistTests(unittest.TestCase):
         self.assertEqual(eng.get_state(c2.id), CueState.COMPLETED)
         self.assertEqual(eng.get_state(grp.id), CueState.COMPLETED)
 
-        # Stopping a running Timeline Group stops active children too
+        # Stopping a running Timeline Group stops active children and auto-loads them ready to re-fire
         eng.trigger_out_of_band(grp.id)
         self.assertEqual(eng.get_state(c1.id), CueState.RUNNING)
         eng.stop_cue(grp.id)
-        self.assertEqual(eng.get_state(grp.id), CueState.STOPPED)
-        self.assertEqual(eng.get_state(c1.id), CueState.STOPPED)
-        self.assertEqual(eng.get_state(c2.id), CueState.STOPPED)
+        self.assertEqual(eng.get_state(grp.id), CueState.LOADED)
+        self.assertEqual(eng.get_state(c1.id), CueState.LOADED)
+        self.assertEqual(eng.get_state(c2.id), CueState.LOADED)
 
     def test_playlist_group_sequential_and_loop(self) -> None:
         clk = _FakeClock()
@@ -144,6 +144,46 @@ class GroupingTimelinePlaylistTests(unittest.TestCase):
         self.assertIsNone(win.engine.show.get_cue(grp.id))
         self.assertEqual(win.cue_model.rowCount(), orig_rows)
         self.assertLessEqual(win.minimumSizeHint().width(), 1200)
+        win.close()
+
+    def test_drop_into_group_multi_delete_undo_and_cycle_follow_hotkey(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QItemSelectionModel
+        from PySide6.QtWidgets import QApplication
+        from ui.main_window import ShowCueMainWindow
+
+        _app = QApplication.instance() or QApplication([])
+        win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+
+        # Create empty GroupCue and drop cue 0 inside it
+        grp = GroupCue(number="90", name="DropTarget")
+        win.engine.show.cues.append(grp)
+        win.cue_model.refresh_all()
+        moved_id = win.cue_model.cue_at(0).id
+        win._on_drop_into_group(0, grp.id)
+        self.assertIn(moved_id, grp.children)
+        win.undo_stack.undo()
+        self.assertNotIn(moved_id, grp.children)
+
+        # Cycle follow mode ('C' hotkey) and undo
+        win.cue_table.selectRow(0)
+        c0 = win.cue_model.cue_at(0)
+        orig_follow = c0.follow_mode
+        win._cycle_follow_selected()
+        self.assertNotEqual(c0.follow_mode, orig_follow)
+        win.undo_stack.undo()
+        self.assertEqual(c0.follow_mode, orig_follow)
+
+        # Multi-select Delete + Ctrl+Z undo restores all deleted cues
+        before_count = len(win.engine.show.cues)
+        sel = win.cue_table.selectionModel()
+        sel.clearSelection()
+        sel.select(win.cue_model.index(0, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        sel.select(win.cue_model.index(1, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        win._delete_selected()
+        self.assertEqual(len(win.engine.show.cues), before_count - 2)
+        win.undo_stack.undo()
+        self.assertEqual(len(win.engine.show.cues), before_count)
         win.close()
 
 
