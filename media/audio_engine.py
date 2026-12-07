@@ -172,6 +172,7 @@ class _AudioPipelineHandle:
     audition: bool = False
     started_ns: int = 0
     paused_pos_ms: float = 0.0
+    pending_seek_ms: float | None = None
     current_db: float = 0.0
     devamp_armed: bool = False
     active_fade: _AudioFade | None = None
@@ -256,14 +257,20 @@ class AudioEngine:
             self._panic_active = False
             self._master_scale = 1.0
             handle = self._handles.get(cue.id)
-            if handle is None or handle.audition != audition:
+            prev_pending = handle.pending_seek_ms if handle else None
+            if handle is None or handle.audition != audition or (GST_AVAILABLE and handle.pipeline is None):
                 if not self.load_cue(cue, audition=audition):
                     return False
                 handle = self._handles[cue.id]
+                if prev_pending is not None:
+                    handle.pending_seek_ms = prev_pending
 
             if not _is_loop_restart:
                 handle.loops_completed = 0
             start_ms = max(float(cue.start_time_ms), float(start_offset_ms))
+            if handle.pending_seek_ms is not None and start_offset_ms == 0 and not _is_loop_restart:
+                start_ms = max(float(cue.start_time_ms), float(handle.pending_seek_ms))
+                handle.pending_seek_ms = None
             handle.paused_pos_ms = start_ms
             handle.started_ns = time.monotonic_ns() - int((start_ms / max(0.1, cue.playback_rate)) * 1_000_000)
             handle.state = "PLAYING"
@@ -272,14 +279,17 @@ class AudioEngine:
             handle.current_db = interpolate_volume_db(cue.volume_points, start_ms)
 
             if handle.pipeline is not None and GST_AVAILABLE:
-                if start_ms > 0:
-                    handle.pipeline.seek_simple(
-                        Gst.Format.TIME,
-                        Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                        int(start_ms * Gst.MSECOND),
-                    )
                 self._apply_handle_gain(handle)
                 handle.pipeline.set_state(Gst.State.PLAYING)
+                if start_ms > 0:
+                    # Wait briefly for preroll before seeking so decodebin pads are linked
+                    ret, cur_st, _pend = handle.pipeline.get_state(200 * Gst.MSECOND)
+                    if cur_st in (Gst.State.PLAYING, Gst.State.PAUSED) and ret != Gst.StateChangeReturn.FAILURE:
+                        handle.pipeline.seek_simple(
+                            Gst.Format.TIME,
+                            Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                            int(start_ms * Gst.MSECOND),
+                        )
         return True
 
     def pause_cue(self, cue_id: str) -> None:
@@ -292,23 +302,41 @@ class AudioEngine:
                     h.pipeline.set_state(Gst.State.PAUSED)
 
     def seek_ms(self, cue_id: str, pos_ms: float) -> None:
-        """Scrub / seek a loaded, playing, or paused AudioCue to pos_ms."""
+        """Scrub / seek safely without crashing un-prerolled GStreamer pipelines."""
         with self._lock:
             h = self._handles.get(cue_id)
-            if not h:
-                return
             clamped = max(0.0, float(pos_ms))
+            if not h:
+                if self._show is not None:
+                    cue = self._show.get_cue(cue_id)
+                    if isinstance(cue, AudioCue):
+                        h = _AudioPipelineHandle(cue=cue, pipeline_str="", state="STOPPED")
+                        h.paused_pos_ms = clamped
+                        h.pending_seek_ms = clamped
+                        self._handles[cue_id] = h
+                return
+
             rate = max(0.1, float(h.cue.playback_rate or 1.0))
             h.paused_pos_ms = clamped
             h.started_ns = time.monotonic_ns() - int((clamped / rate) * 1_000_000)
-            if h.pipeline is not None and GST_AVAILABLE:
-                h.pipeline.seek_simple(
-                    Gst.Format.TIME,
-                    Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                    int(clamped * Gst.MSECOND),
-                )
             h.current_db = interpolate_volume_db(h.cue.volume_points, clamped)
             self._apply_handle_gain(h)
+
+            if h.state not in ("PLAYING", "PAUSED"):
+                # Store seek position to apply safely once started
+                h.pending_seek_ms = clamped
+                return
+
+            if h.pipeline is not None and GST_AVAILABLE:
+                ret, cur_st, _pend = h.pipeline.get_state(0)
+                if ret == Gst.StateChangeReturn.SUCCESS and cur_st in (Gst.State.PLAYING, Gst.State.PAUSED):
+                    h.pipeline.seek_simple(
+                        Gst.Format.TIME,
+                        Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                        int(clamped * Gst.MSECOND),
+                    )
+                else:
+                    h.pending_seek_ms = clamped
 
     def resume_cue(self, cue_id: str) -> None:
         with self._lock:

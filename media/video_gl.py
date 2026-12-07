@@ -440,11 +440,11 @@ def render_vignette_mask(
 
 
 def build_video_gst_pipeline(media_path: str | Path, deinterlace: bool = False) -> str:
-    """Build VA-API-capable decodebin pipeline with queue + RGBA appsink output."""
+    """Build VA-API-capable decodebin pipeline isolating video/x-raw pads into RGBA appsink."""
     escaped = str(media_path).replace('"', '\\"')
     deint = " ! deinterlace" if deinterlace else ""
     return (
-        f'filesrc location="{escaped}" ! decodebin ! queue max-size-buffers=4 ! videoconvert{deint} '
+        f'filesrc location="{escaped}" ! decodebin ! video/x-raw ! queue max-size-buffers=4 ! videoconvert{deint} '
         "! video/x-raw,format=RGBA ! appsink name=vsink emit-signals=true max-buffers=2 drop=true sync=true"
     )
 

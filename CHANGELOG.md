@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.5.1] - 2026-12-06
+### Fixed
+- **Audio Pre-Play Scrub Crash (`media/audio_engine.py`):** Guarded `seek_ms()` so scrubbing before playback stores `pending_seek_ms` safely and waits for GStreamer preroll (`get_state(200ms)`) on `start_cue()` instead of flushing an un-linked `decodebin` / `pipewiresink` buffer pool.
+- **Dedicated Effect Tabs (`ui/waveform_widget.py`):** Split Audio DSP into 6 individual tabs (`EQ`, `Filters`, `Pitch`, `Comp`, `Delay`, `Reverb`).
+- **Video Pipeline & VA-API Driver (`media/video_gl.py`, `start.sh`):** Filtered `decodebin ! video/x-raw ! queue` to prevent audio pads from reaching `videoconvert` (`gst_video_info_from_caps: wrong name 'audio/x-raw'`), and defaulted `LIBVA_DRIVER_NAME=i965` in `start.sh` for 2012 Ivy Bridge HD 4000.
+
 ## [1.5.0] - 2026-12-06
 ### Fixed & Added
 - **Cue List Drag-to-Reorder (`ui/cue_table.py`, `ui/main_window.py`):** Added `Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled`, `supportedDropActions()`, `mimeTypes()`, and `viewport().setAcceptDrops(True)` on `CueTableModel` / `CueTableView` so dragging cues up/down in the cuelist works reliably (plus `Alt+Up` / `Alt+Down` keyboard reordering with `QUndoStack` support).

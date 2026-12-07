@@ -573,10 +573,10 @@ class AudioInspectorWidget(QWidget):
         left.addWidget(self.waveform, 1)
         root.addLayout(left, 3)
 
-        # Right (40%): Compact Sub-Tabbed DSP Box (Parametric EQ Curve | Pitch & Comp | Delay & Reverb)
-        dsp_tabs = QTabWidget()
+        # Right (40%): Dedicated tab per audio effect (EQ | Filters | Pitch | Comp | Delay | Reverb)
+        self.dsp_tabs = QTabWidget()
 
-        # Sub-Tab 1: Interactive Parametric EQ + Band Width + HPF/LPF
+        # Tab 1: Interactive Parametric EQ + Band Width
         eq_tab = QWidget()
         eq_l = QVBoxLayout(eq_tab)
         eq_l.setContentsMargins(4, 4, 4, 4)
@@ -584,7 +584,7 @@ class AudioInspectorWidget(QWidget):
         eq_l.addWidget(self.eq_widget, 1)
 
         band_row = QHBoxLayout()
-        self.eq_readout = QLabel("Band 1: 100 Hz | 0.0 dB | W: 60 Hz")
+        self.eq_readout = QLabel("B1: 100 Hz | 0.0 dB | W: 60 Hz")
         self.eq_width_slider = QSlider(Qt.Horizontal)
         self.eq_width_slider.setRange(15, 4000)
         self.eq_width_slider.setValue(60)
@@ -592,42 +592,53 @@ class AudioInspectorWidget(QWidget):
         band_row.addWidget(QLabel("Width:"))
         band_row.addWidget(self.eq_width_slider, 1)
         eq_l.addLayout(band_row)
+        self.dsp_tabs.addTab(eq_tab, "EQ")
 
-        filt_row = QHBoxLayout()
-        self.hpf_chk = QCheckBox("HPF")
+        # Tab 2: High-Pass & Low-Pass Filters
+        filt_tab = QWidget()
+        filt_form = QFormLayout(filt_tab)
+        self.hpf_chk = QCheckBox("Enable High-Pass Filter")
         self.hpf_freq_spin = QSpinBox()
         self.hpf_freq_spin.setRange(20, 2000)
         self.hpf_freq_spin.setSuffix(" Hz")
-        self.lpf_chk = QCheckBox("LPF")
+        self.lpf_chk = QCheckBox("Enable Low-Pass Filter")
         self.lpf_freq_spin = QSpinBox()
         self.lpf_freq_spin.setRange(1000, 20000)
         self.lpf_freq_spin.setSingleStep(500)
         self.lpf_freq_spin.setSuffix(" Hz")
-        for w in (self.hpf_chk, self.hpf_freq_spin, self.lpf_chk, self.lpf_freq_spin):
-            filt_row.addWidget(w)
-        eq_l.addLayout(filt_row)
-        dsp_tabs.addTab(eq_tab, "Parametric EQ")
+        filt_form.addRow(self.hpf_chk)
+        filt_form.addRow("HPF Cutoff:", self.hpf_freq_spin)
+        filt_form.addRow(self.lpf_chk)
+        filt_form.addRow("LPF Cutoff:", self.lpf_freq_spin)
+        self.dsp_tabs.addTab(filt_tab, "Filters")
 
-        # Sub-Tab 2: Pitch & Compressor Dials
-        dyn_tab = QWidget()
-        dyn_form = QFormLayout(dyn_tab)
+        # Tab 3: Pitch Shift
+        pitch_tab = QWidget()
+        pitch_form = QFormLayout(pitch_tab)
         self.pitch_slider = self._make_slider(-120, 120, 0)  # tenths of semitone
         self.pitch_lbl = QLabel("0.0 st")
+        self.pitch_reset_btn = QPushButton("Reset 0.0 st")
+        self.pitch_reset_btn.clicked.connect(lambda: self.pitch_slider.setValue(0))
+        pitch_form.addRow("Pitch Shift:", self._pair(self.pitch_slider, self.pitch_lbl))
+        pitch_form.addRow("", self.pitch_reset_btn)
+        self.dsp_tabs.addTab(pitch_tab, "Pitch")
+
+        # Tab 4: Compressor
+        comp_tab = QWidget()
+        comp_form = QFormLayout(comp_tab)
         self.comp_chk = QCheckBox("Enable Compressor")
         self.comp_thresh_slider = self._make_slider(-40, 0, -12)
         self.comp_thresh_lbl = QLabel("-12 dB")
         self.comp_ratio_slider = self._make_slider(10, 120, 30)  # tenths
         self.comp_ratio_lbl = QLabel("3.0:1")
+        comp_form.addRow(self.comp_chk)
+        comp_form.addRow("Threshold:", self._pair(self.comp_thresh_slider, self.comp_thresh_lbl))
+        comp_form.addRow("Ratio:", self._pair(self.comp_ratio_slider, self.comp_ratio_lbl))
+        self.dsp_tabs.addTab(comp_tab, "Comp")
 
-        dyn_form.addRow("Pitch Shift:", self._pair(self.pitch_slider, self.pitch_lbl))
-        dyn_form.addRow(self.comp_chk)
-        dyn_form.addRow("Comp Thresh:", self._pair(self.comp_thresh_slider, self.comp_thresh_lbl))
-        dyn_form.addRow("Comp Ratio:", self._pair(self.comp_ratio_slider, self.comp_ratio_lbl))
-        dsp_tabs.addTab(dyn_tab, "Pitch & Comp")
-
-        # Sub-Tab 3: Delay & Reverb Dials
-        fx_tab = QWidget()
-        fx_form = QFormLayout(fx_tab)
+        # Tab 5: Delay / Echo
+        delay_tab = QWidget()
+        delay_form = QFormLayout(delay_tab)
         self.delay_chk = QCheckBox("Enable Delay / Echo")
         self.delay_ms_slider = self._make_slider(10, 2000, 250)
         self.delay_ms_lbl = QLabel("250 ms")
@@ -635,7 +646,15 @@ class AudioInspectorWidget(QWidget):
         self.delay_fb_lbl = QLabel("30%")
         self.delay_mix_slider = self._make_slider(0, 100, 20)
         self.delay_mix_lbl = QLabel("20%")
+        delay_form.addRow(self.delay_chk)
+        delay_form.addRow("Delay Time:", self._pair(self.delay_ms_slider, self.delay_ms_lbl))
+        delay_form.addRow("Feedback:", self._pair(self.delay_fb_slider, self.delay_fb_lbl))
+        delay_form.addRow("Wet Mix:", self._pair(self.delay_mix_slider, self.delay_mix_lbl))
+        self.dsp_tabs.addTab(delay_tab, "Delay")
 
+        # Tab 6: Reverb
+        rev_tab = QWidget()
+        rev_form = QFormLayout(rev_tab)
         self.reverb_chk = QCheckBox("Enable Reverb")
         self.rev_room_slider = self._make_slider(0, 100, 50)
         self.rev_room_lbl = QLabel("50%")
@@ -643,18 +662,13 @@ class AudioInspectorWidget(QWidget):
         self.rev_damp_lbl = QLabel("50%")
         self.rev_wet_slider = self._make_slider(0, 100, 30)
         self.rev_wet_lbl = QLabel("30%")
+        rev_form.addRow(self.reverb_chk)
+        rev_form.addRow("Room Size:", self._pair(self.rev_room_slider, self.rev_room_lbl))
+        rev_form.addRow("Damping:", self._pair(self.rev_damp_slider, self.rev_damp_lbl))
+        rev_form.addRow("Wet / Dry:", self._pair(self.rev_wet_slider, self.rev_wet_lbl))
+        self.dsp_tabs.addTab(rev_tab, "Reverb")
 
-        fx_form.addRow(self.delay_chk)
-        fx_form.addRow("Delay Time:", self._pair(self.delay_ms_slider, self.delay_ms_lbl))
-        fx_form.addRow("Feedback:", self._pair(self.delay_fb_slider, self.delay_fb_lbl))
-        fx_form.addRow("Delay Mix:", self._pair(self.delay_mix_slider, self.delay_mix_lbl))
-        fx_form.addRow(self.reverb_chk)
-        fx_form.addRow("Room Size:", self._pair(self.rev_room_slider, self.rev_room_lbl))
-        fx_form.addRow("Damping:", self._pair(self.rev_damp_slider, self.rev_damp_lbl))
-        fx_form.addRow("Wet / Dry:", self._pair(self.rev_wet_slider, self.rev_wet_lbl))
-        dsp_tabs.addTab(fx_tab, "Delay & Reverb")
-
-        root.addWidget(dsp_tabs, 2)
+        root.addWidget(self.dsp_tabs, 2)
 
         # Wire signals
         self.browse_btn.clicked.connect(self._browse_file)

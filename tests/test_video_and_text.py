@@ -9,6 +9,7 @@ from core.show_model import ProjectionSurface, Show, TextCue, default_control_po
 from media.video_gl import (
     VideoStageManager,
     build_mesh_geometry,
+    build_video_gst_pipeline,
     compute_homography_matrix,
     interpolate_opacity,
     project_point,
@@ -70,6 +71,9 @@ class VideoAndTextTests(unittest.TestCase):
         layer.active_fade.start_ns -= 200_000_000
         mgr.tick()
         self.assertEqual(len(mgr.snapshot_layers()), 0)
+
+        p_str = build_video_gst_pipeline("/tmp/movie.mp4")
+        self.assertIn("decodebin ! video/x-raw ! queue", p_str)
 
 
 if __name__ == "__main__":

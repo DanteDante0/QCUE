@@ -208,6 +208,28 @@ class AudioAndWaveformTests(unittest.TestCase):
         insp.loop_inf_chk.setChecked(True)
         self.assertEqual(cue.loop_count, -1)
 
+        # Verify each audio effect has its own dedicated tab
+        tab_names = [insp.dsp_tabs.tabText(i) for i in range(insp.dsp_tabs.count())]
+        self.assertEqual(tab_names, ["EQ", "Filters", "Pitch", "Comp", "Delay", "Reverb"])
+
+    def test_scrub_before_play_preserves_offset_without_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "pre_scrub.wav"
+            _write_test_wav(wav, duration_s=1.0)
+            cue = AudioCue(name="PreScrub", file_path="pre_scrub.wav", duration_ms=1000, end_time_ms=1000)
+            from core.show_model import Show
+
+            show = Show(cues=[cue])
+            eng = AudioEngine(show)
+            eng.configure(show, project_root=tmp)
+
+            # Scrub BEFORE playing or loading (never touches un-prerolled GStreamer seek)
+            eng.seek_ms(cue.id, 450.0)
+            self.assertEqual(eng._handles[cue.id].pending_seek_ms, 450.0)
+            self.assertTrue(eng.start_cue(cue))
+            self.assertIsNone(eng._handles[cue.id].pending_seek_ms)
+            self.assertGreaterEqual(eng.query_position_ms(cue.id), 440.0)
+
 
 if __name__ == "__main__":
     unittest.main()
