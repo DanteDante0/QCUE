@@ -61,7 +61,7 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertIn("audio/x-raw,format=F32LE", minimal)
         self.assertIn("pitch name=cue_pitch", minimal)  # always present for real-time speed changes
         self.assertIn("equalizer-nbands num-bands=5 name=cue_eq", minimal)
-        self.assertIn("threshold=1.0000 ratio=1.00", minimal)
+        self.assertIn("identity name=cue_limiter", minimal)
         self.assertIn("volume name=cue_comp_gain volume=1.0000", minimal)
         self.assertNotIn("audiomixer", minimal)
         self.assertIn("audioecho name=cue_delay max-delay=2000000000 delay=1000000 intensity=0.000 feedback=0.000", minimal)
@@ -77,7 +77,7 @@ class AudioAndWaveformTests(unittest.TestCase):
         full = build_gst_pipeline_string(cue, "/tmp/tone.wav")
         self.assertIn("audiocheblimit name=cue_hpf", full)
         self.assertIn("equalizer-nbands num-bands=5 name=cue_eq", full)
-        self.assertIn("audiodynamic name=cue_limiter", full)
+        self.assertIn("identity name=cue_limiter", full)
         self.assertIn("volume name=cue_comp_gain volume=3.9811", full)
         self.assertIn("audioecho name=cue_delay", full)
         self.assertIn("freeverb name=cue_reverb", full)
@@ -559,14 +559,14 @@ class AudioAndWaveformTests(unittest.TestCase):
         cue.fx["compressor"]["ceiling_db"] = -1.5
         cue.fx["compressor"]["makeup_db"] = 10.0
 
-        # Transfer curve boosts quiet input by Input Boost and clamps hot peaks at Max Amplitude ceiling_db
+        # Transfer curve boosts quiet input by Input Boost and clamps hot peaks at Max Amplitude ceiling_db (down to -80 dB)
         self.assertAlmostEqual(evaluate_limiter_transfer_db(cue.fx["compressor"], -40.0), -30.0)
         self.assertLessEqual(evaluate_limiter_transfer_db(cue.fx["compressor"], 0.0), -1.5)
+        self.assertAlmostEqual(evaluate_limiter_transfer_db({"enabled": True, "ceiling_db": -80.0, "makeup_db": 0.0}, -10.0), -80.0)
 
         pstr = build_gst_pipeline_string(cue, "/tmp/test.wav")
         self.assertIn("volume name=cue_comp_gain", pstr)
-        self.assertIn("audiodynamic name=cue_limiter", pstr)
-        self.assertIn("ratio=0.02", pstr)
+        self.assertIn("identity name=cue_limiter", pstr)
         # Delay and Reverb are always included (bypassed when disabled, with max-delay=2s preallocated)
         self.assertIn("audioecho name=cue_delay max-delay=2000000000", pstr)
         self.assertIn("freeverb name=cue_reverb", pstr)
@@ -682,9 +682,22 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertIn("…", txt)
         self.assertIn("00:03 / -00:07", txt)
 
-        # Panic resets running cue straight back to LOADED (never stuck in STOPPED)
+        # Panic resets running cue straight back to LOADED while detaching audio fade-out into _panic_tails
         win.engine.panic()
         self.assertEqual(win.engine.get_state(vc.id), CueState.LOADED)
+        self.assertEqual(len(win.audio._panic_tails), 1)
+        # Starting a new cue during the 1500ms panic fade leaves the old cue fading out independently
+        ac2 = AudioCue(number="78", name="NextDuringPanic", file_path="/tmp/other.wav", duration_ms=5000, playback_rate=2.0)
+        win.engine.show.cues.insert(0, ac2)
+        win.engine.trigger_out_of_band(ac2.id)
+        self.assertEqual(len(win.audio._panic_tails), 1)
+        self.assertAlmostEqual(win.audio._handles[ac2.id].fade_env, 1.0)
+        # Playhead position scales by playback_rate (2.0x)
+        h2 = win.audio._handles[ac2.id]
+        pos_fast = win.audio._handle_pos_ms(h2, now_ns=h2.started_ns + 500 * 1_000_000)
+        self.assertAlmostEqual(pos_fast, 1000.0, delta=5.0)
+        win.engine.hard_blackout()
+        self.assertEqual(len(win.audio._panic_tails), 0)
         win.close()
 
 

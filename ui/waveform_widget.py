@@ -92,13 +92,13 @@ def evaluate_eq_response_db(fx: dict[str, Any], freq_hz: float) -> float:
 
 
 def evaluate_limiter_transfer_db(comp: dict[str, Any], input_db: float) -> float:
-    """Adobe Audition-style True Peak Limiter transfer function: Input Boost -> Max Amplitude ceiling."""
-    x = max(-48.0, min(0.0, float(input_db)))
+    """Adobe Audition-style True Peak Limiter transfer function: Input Boost -> Max Amplitude ceiling (-80..0 dB)."""
+    x = max(-80.0, min(0.0, float(input_db)))
     if not comp.get("enabled"):
         return x
     makeup = float(comp.get("makeup_db", 0.0))
     ceiling = float(comp.get("ceiling_db", -0.3))
-    return max(-48.0, min(ceiling, x + makeup))
+    return max(-80.0, min(ceiling, x + makeup))
 
 
 class DynamicsCurveWidget(QWidget):
@@ -123,22 +123,22 @@ class DynamicsCurveWidget(QWidget):
 
     def _db_to_x(self, db: float) -> float:
         w = max(20.0, self.width() - 32.0)
-        return 8.0 + ((max(-48.0, min(0.0, db)) + 48.0) / 48.0) * w
+        return 8.0 + ((max(-80.0, min(0.0, db)) + 80.0) / 80.0) * w
 
     def _x_to_db(self, x: float) -> float:
         w = max(20.0, self.width() - 32.0)
         norm = max(0.0, min(1.0, (x - 8.0) / w))
-        return round(-48.0 + norm * 48.0, 1)
+        return round(-80.0 + norm * 80.0, 1)
 
     def _db_to_y(self, db: float) -> float:
         h = max(20.0, self.height() - 16.0)
-        norm = (0.0 - max(-48.0, min(0.0, db))) / 48.0
+        norm = (0.0 - max(-80.0, min(0.0, db))) / 80.0
         return 8.0 + norm * h
 
     def _y_to_db(self, y: float) -> float:
         h = max(20.0, self.height() - 16.0)
         norm = max(0.0, min(1.0, (y - 8.0) / h))
-        return round(0.0 - norm * 48.0, 1)
+        return round(0.0 - norm * 80.0, 1)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
@@ -147,23 +147,23 @@ class DynamicsCurveWidget(QWidget):
 
         # Grid & 1:1 unity reference
         p.setPen(QPen(QColor("#141C17"), 1))
-        for db in (-36.0, -24.0, -12.0):
+        for db in (-60.0, -40.0, -20.0):
             gx, gy = self._db_to_x(db), self._db_to_y(db)
             p.drawLine(int(gx), 8, int(gx), self.height() - 8)
             p.drawLine(8, int(gy), self.width() - 24, int(gy))
         p.setPen(QPen(QColor("#34443A"), 1, Qt.DashLine))
         p.drawLine(
-            int(self._db_to_x(-48.0)),
-            int(self._db_to_y(-48.0)),
+            int(self._db_to_x(-80.0)),
+            int(self._db_to_y(-80.0)),
             int(self._db_to_x(0.0)),
             int(self._db_to_y(0.0)),
         )
 
         comp = self._comp or {}
         path = QPainterPath()
-        steps = 48
+        steps = 80
         for i in range(steps + 1):
-            in_db = -48.0 + i
+            in_db = -80.0 + i
             out_db = evaluate_limiter_transfer_db(comp, in_db)
             pt = QPointF(self._db_to_x(in_db), self._db_to_y(out_db))
             if i == 0:
@@ -181,7 +181,7 @@ class DynamicsCurveWidget(QWidget):
         p.setPen(QPen(QColor("#FF3B30"), 1.2, Qt.DashLine))
         p.drawLine(8, int(cy), self.width() - 24, int(cy))
 
-        knee_in_db = max(-48.0, min(0.0, ceiling - boost))
+        knee_in_db = max(-80.0, min(0.0, ceiling - boost))
         tx = self._db_to_x(knee_in_db)
         p.setBrush(QColor("#FFD166"))
         p.setPen(QPen(QColor("#000000"), 1.5))
@@ -219,7 +219,7 @@ class DynamicsCurveWidget(QWidget):
         if self._comp is None:
             return
         self._comp["enabled"] = True
-        ceiling = max(-24.0, min(0.0, self._y_to_db(pos.y())))
+        ceiling = max(-80.0, min(0.0, self._y_to_db(pos.y())))
         in_db = self._x_to_db(pos.x())
         boost = round(max(0.0, min(24.0, ceiling - in_db)), 0)
         self._comp["ceiling_db"] = ceiling
@@ -1181,7 +1181,7 @@ class AudioInspectorWidget(QWidget):
         comp_form = QFormLayout()
         comp_form.setContentsMargins(2, 2, 2, 2)
         self.comp_chk = self._make_toggle_btn("Enable True Peak Limiter")
-        self.comp_ceiling_slider = self._make_slider(-240, 0, -3)  # tenths of dB -> -24.0..0.0 dB
+        self.comp_ceiling_slider = self._make_slider(-800, 0, -3)  # tenths of dB -> -80.0..0.0 dB
         self.comp_ceiling_lbl = QLabel("-0.3 dB")
         self.comp_makeup_slider = self._make_slider(0, 24, 0)
         self.comp_makeup_lbl = QLabel("+0 dB")

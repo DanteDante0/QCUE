@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.3] - 2026-12-07
+### Fixed
+- **Distortion-Free Envelope True Peak Limiter (`media/audio_engine.py`, `ui/waveform_widget.py`):** Replaced the instantaneous `audiodynamic` sample clipper with a smooth envelope-following NumPy peak limiter pad probe on `identity name=cue_limiter` (fast attack + smooth ~70 ms release) and expanded `Max Amplitude` down to `-80.0 dB` with zero square-wave distortion.
+- **1500 ms Panic Fade Isolation (`media/audio_engine.py`, `media/video_gl.py`):** Detached active audio/visual layers into `_panic_tails` / `__panic_*` layers during `panic_fade()` so `load_cue()` resetting the cue to `Loaded` and triggering `GO` / `Preview` mid-fade never cancels the 1500 ms fade-out or revives the panicked track's volume.
+- **Playhead Speed Compensation (`media/audio_engine.py`, `ui/main_window.py`):** Scaled `_handle_pos_ms()` and `VideoCue` playhead fallback by `playback_rate` so the waveform playhead tracks `0.25x–4.0x` playback speed accurately.
+
 ## [1.10.2] - 2026-12-07
 ### Fixed & Added
 - **True Peak Limiter Compression Ratio (`media/audio_engine.py`):** Fixed `cue_limiter` (`audiodynamic`) `ratio` from `20.0` (which expanded overshoots) to `0.02` (50:1 downward brickwall limiting) when enabled and `1.0` when bypassed, so lowering `Max Amplitude` cleanly limits peaks without boosting volume.

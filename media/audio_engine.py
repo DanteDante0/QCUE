@@ -233,22 +233,14 @@ def build_gst_pipeline_string(
     eq_bands = fx.get("eq_bands") or []
     parts.append(f"equalizer-nbands num-bands={max(5, len(eq_bands))} name=cue_eq")
 
-    # Adobe Audition-style True Peak Limiter: Input Boost (cue_comp_gain) -> Brickwall Ceiling (cue_limiter)
-    # Note: GStreamer audiodynamic uses ratio as overshoot multiplier (0.02 = 50:1 brickwall limit, 1.0 = bypass)
+    # Adobe Audition-style True Peak Limiter: Input Boost (cue_comp_gain) -> Envelope-Following Brickwall Limiter (cue_limiter)
     comp = fx.get("compressor") or {}
     if comp.get("enabled"):
         makeup = max(1.0, min(16.0, db_to_linear(float(comp.get("makeup_db", 0.0)))))
-        ceiling = max(0.01, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
-        lim_ratio = 0.02
     else:
         makeup = 1.0
-        ceiling = 1.0
-        lim_ratio = 1.0
     parts.append(f"volume name=cue_comp_gain volume={makeup:.4f}")
-    parts.append(
-        f"audiodynamic name=cue_limiter characteristics=hard-knee mode=compressor "
-        f"threshold={ceiling:.4f} ratio={lim_ratio:.2f}"
-    )
+    parts.append("identity name=cue_limiter")
 
     # Delay / Echo (pre-allocate max-delay=2s ring buffer so live enable/disable & delay time changes work)
     delay = fx.get("delay") or {}
@@ -339,6 +331,7 @@ class _AudioPipelineHandle:
     xfade_gain: float = 1.0
     fade_env: float = 1.0
     last_rate: float = 1.0
+    limiter_env_gain: float = 1.0
 
 
 class AudioEngine:
@@ -349,6 +342,7 @@ class AudioEngine:
         self._project_root: Path | None = None
         self._handles: dict[str, _AudioPipelineHandle] = {}
         self._xfade_tails: list[_AudioPipelineHandle] = []
+        self._panic_tails: list[_AudioPipelineHandle] = []
         self._lock = threading.RLock()
         self._master_scale: float = 1.0
         self._stage_muted: bool = False
@@ -399,6 +393,7 @@ class AudioEngine:
                 handle.vol_elem = pipeline.get_by_name("cue_vol")
                 handle.vol2_elem = pipeline.get_by_name("cue_vol2")
                 handle.pan_elem = pipeline.get_by_name("cue_pan")
+                self._attach_limiter_probe(pipeline, handle)
             except Exception as exc:
                 if self._on_error:
                     self._on_error(cue.id, str(exc))
@@ -613,18 +608,44 @@ class AudioEngine:
             return True
 
     def panic_fade(self, duration_ms: int = 1500) -> None:
+        """Detach active cues into _panic_tails so they fade out smoothly even if new cues start or reload."""
         with self._lock:
             if duration_ms <= 0:
                 self.hard_stop_all()
                 return
-            self._panic_active = True
-            self._panic_start_ns = time.monotonic_ns()
-            self._panic_duration_ms = int(duration_ms)
+            now = time.monotonic_ns()
+            for cid in list(self._handles.keys()):
+                h = self._handles.pop(cid)
+                if h.state in ("PLAYING", "PAUSED"):
+                    h.active_fade = _AudioFade(
+                        start_ns=now,
+                        duration_ms=int(duration_ms),
+                        curve=FadeCurve.S_CURVE.value,
+                        start_db=h.current_db,
+                        target_db=-72.0,
+                        stop_when_done=True,
+                    )
+                    h.xfade_out_end_ms = float(duration_ms)
+                    h.xfade_out_ms = float(duration_ms)
+                    self._panic_tails.append(h)
+                elif h.pipeline is not None and GST_AVAILABLE:
+                    h.pipeline.set_state(Gst.State.NULL)
+            for th in self._xfade_tails:
+                th.active_fade = _AudioFade(
+                    start_ns=now,
+                    duration_ms=int(duration_ms),
+                    curve=FadeCurve.S_CURVE.value,
+                    start_db=th.current_db,
+                    target_db=-72.0,
+                    stop_when_done=True,
+                )
+                self._panic_tails.append(th)
+            self._xfade_tails.clear()
 
     def hard_stop_all(self) -> None:
         with self._lock:
             self._panic_active = False
-            self._master_scale = 0.0
+            self._master_scale = 1.0
             for cid in list(self._handles.keys()):
                 self.stop_cue(cid)
             for th in self._xfade_tails:
@@ -632,19 +653,25 @@ class AudioEngine:
                 if th.pipeline is not None and GST_AVAILABLE:
                     th.pipeline.set_state(Gst.State.NULL)
             self._xfade_tails.clear()
+            for ph in self._panic_tails:
+                ph.state = "STOPPED"
+                if ph.pipeline is not None and GST_AVAILABLE:
+                    ph.pipeline.set_state(Gst.State.NULL)
+            self._panic_tails.clear()
 
     def _handle_pos_ms(self, h: _AudioPipelineHandle, now_ns: int | None = None) -> float:
         if h.state == "PAUSED":
             return h.paused_pos_ms
         if h.state != "PLAYING":
             return float(h.cue.start_time_ms)
-        if h.pipeline is not None and GST_AVAILABLE:
+        rate = max(0.1, float(h.cue.playback_rate or 1.0))
+        if abs(rate - 1.0) <= 1e-3 and h.pipeline is not None and GST_AVAILABLE:
             ok, pos_ns = h.pipeline.query_position(Gst.Format.TIME)
             if ok and pos_ns >= 0:
                 return pos_ns / 1_000_000.0
         now_clock = time.monotonic_ns() if now_ns is None else now_ns
         elapsed_ms = (now_clock - h.started_ns) / 1_000_000.0
-        return elapsed_ms * max(0.1, h.cue.playback_rate)
+        return elapsed_ms * rate
 
     def query_position_ms(self, cue_id: str, now_ns: int | None = None) -> float:
         """Return live GStreamer position in ms (or monotonic fallback)."""
@@ -732,18 +759,10 @@ class AudioEngine:
                 lpf_el.set_property("cutoff", float(lpf.get("freq_hz", 20000.0)) if lpf.get("enabled") else 22000.0)
 
             comp_gain_el = h.pipeline.get_by_name("cue_comp_gain")
-            lim_el = h.pipeline.get_by_name("cue_limiter")
             comp = fx.get("compressor") or {}
             if comp_gain_el is not None:
                 makeup = db_to_linear(float(comp.get("makeup_db", 0.0))) if comp.get("enabled") else 1.0
                 comp_gain_el.set_property("volume", max(1.0, min(16.0, makeup)))
-            if lim_el is not None:
-                if comp.get("enabled"):
-                    lim_el.set_property("threshold", max(0.01, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3))))))
-                    lim_el.set_property("ratio", 0.02)
-                else:
-                    lim_el.set_property("threshold", 1.0)
-                    lim_el.set_property("ratio", 1.0)
 
             delay_el = h.pipeline.get_by_name("cue_delay")
             delay = fx.get("delay") or {}
@@ -799,6 +818,26 @@ class AudioEngine:
                     self._apply_handle_gain(th)
                     active_tails.append(th)
             self._xfade_tails = active_tails
+
+            # Advance & dispose detached panic fade-out tails independently of newly started cues
+            active_panic: list[_AudioPipelineHandle] = []
+            for ph in self._panic_tails:
+                f = ph.active_fade
+                if f is None or f.duration_ms <= 0:
+                    p = 1.0
+                else:
+                    p = min(1.0, ((now - f.start_ns) / 1_000_000.0) / f.duration_ms)
+                eased = smoothstep(p)
+                ph.current_db = f.start_db + (f.target_db - f.start_db) * eased if f else -72.0
+                ph.fade_env = max(0.0, 1.0 - eased)
+                self._apply_handle_gain(ph)
+                if p >= 1.0:
+                    ph.state = "STOPPED"
+                    if ph.pipeline is not None and GST_AVAILABLE:
+                        ph.pipeline.set_state(Gst.State.NULL)
+                else:
+                    active_panic.append(ph)
+            self._panic_tails = active_panic
 
             for cid, h in list(self._handles.items()):
                 if h.state != "PLAYING":
@@ -987,6 +1026,57 @@ class AudioEngine:
             child.set_property("bandwidth", float(band.get("bandwidth_hz", 200.0)))
             gain = float(band.get("gain_db", 0.0)) if (eq_on and band.get("enabled")) else 0.0
             child.set_property("gain", gain)
+
+    def _attach_limiter_probe(self, pipeline: Any, handle: _AudioPipelineHandle) -> None:
+        """Attach smooth envelope-following True Peak Limiter probe on cue_limiter pad (zero clipping distortion)."""
+        if not GST_AVAILABLE:
+            return
+        lim_el = pipeline.get_by_name("cue_limiter")
+        if lim_el is None:
+            return
+        pad = lim_el.get_static_pad("src")
+        if pad is None:
+            return
+        try:
+            import numpy as np
+        except ImportError:
+            return
+
+        def _probe_cb(_pad, info):
+            comp = (handle.cue.fx or {}).get("compressor") or {}
+            if not comp.get("enabled"):
+                handle.limiter_env_gain = 1.0
+                return Gst.PadProbeReturn.OK
+            buf = info.get_buffer()
+            if buf is None:
+                return Gst.PadProbeReturn.OK
+            ok, map_info = buf.map(Gst.MapFlags.READ | Gst.MapFlags.WRITE)
+            if not ok:
+                return Gst.PadProbeReturn.OK
+            try:
+                ceiling = max(1e-4, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
+                arr = np.frombuffer(map_info.data, dtype=np.float32).reshape(-1, 2)
+                n = len(arr)
+                if n == 0:
+                    return Gst.PadProbeReturn.OK
+                env_g = handle.limiter_env_gain
+                blk_sz = 32
+                for start in range(0, n, blk_sz):
+                    blk = arr[start : start + blk_sz]
+                    pk = float(np.max(np.abs(blk)))
+                    tgt = min(1.0, ceiling / pk) if pk > ceiling else 1.0
+                    prev_g = env_g
+                    # Instant/fast attack on transients, smooth ~70ms release (no square-wave distortion)
+                    env_g = tgt if tgt < env_g else env_g + (tgt - env_g) * 0.015
+                    if prev_g < 0.9999 or env_g < 0.9999:
+                        ramp = np.linspace(prev_g, env_g, len(blk), dtype=np.float32)[:, None]
+                        blk *= ramp
+                handle.limiter_env_gain = env_g
+            finally:
+                buf.unmap(map_info)
+            return Gst.PadProbeReturn.OK
+
+        pad.add_probe(Gst.PadProbeType.BUFFER, _probe_cb)
 
     def _on_bus_sync(self, _bus, message, cue_id: str):
         """Leave EOS/ERROR handling on the main thread via tick_50hz() to avoid streaming-thread UI crashes."""

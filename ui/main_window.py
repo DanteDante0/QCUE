@@ -1537,7 +1537,8 @@ class ShowCueMainWindow(QMainWindow):
                 pos = self.audio.query_position_ms(play_cue.id)
                 if pos <= 0.0:
                     rt = self.engine.get_runtime(play_cue.id)
-                    pos = float(rt.elapsed_ms(self.engine._clock_ns()))
+                    rate = max(0.1, float(play_cue.playback_rate or 1.0))
+                    pos = float(play_cue.start_time_ms) + float(rt.elapsed_ms(self.engine._clock_ns())) * rate
                 self.audio_inspector.waveform.set_playhead_ms(pos)
         self.surface_editor.preview_widget.update()
         if self.stage_window is not None and self.stage_window.isVisible():

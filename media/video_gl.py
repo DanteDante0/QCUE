@@ -923,9 +923,20 @@ class VideoStageManager:
             if duration_ms <= 0:
                 self.hard_blackout()
                 return
-            self._panic_active = True
-            self._panic_start_ns = time.monotonic_ns()
-            self._panic_duration_ms = int(duration_ms)
+            now = time.monotonic_ns()
+            for cid in list(self._layers.keys()):
+                if cid.startswith("__panic_"):
+                    continue
+                layer = self._layers.pop(cid)
+                layer.active_fade = _VideoFade(
+                    start_ns=now,
+                    duration_ms=int(duration_ms),
+                    curve=FadeCurve.S_CURVE.value,
+                    start_opacity=layer.current_opacity,
+                    target_opacity=0.0,
+                    stop_when_done=True,
+                )
+                self._layers[f"__panic_{now}_{cid}"] = layer
 
     def hard_blackout(self) -> None:
         with self._lock:
