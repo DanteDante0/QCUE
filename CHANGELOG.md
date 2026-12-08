@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.6] - 2026-12-07
+### Fixed
+- **Enter Applies & Exits Textboxes (`ui/main_window.py`):** Pressing `Enter`/`Return` in any `QLineEdit`, `QSpinBox`, or `QDoubleSpinBox` now commits the edited value, clears focus, and returns focus to the cue table (`SPACEBAR ARMED`).
+- **Limiter Probe `Gst.Buffer` Safe Copy (`media/audio_engine.py`):** Replaced `buf.is_writable()`/`buf.copy()` with `buf.map(Gst.MapFlags.READ)` + `Gst.Buffer.new_wrapped(arr.tobytes())` in `_attach_limiter_probe()`, eliminating all `Gst.Buffer` attribute/permission crashes.
+- **Slice Split Model & Double-Click Signal (`core/show_model.py`, `media/audio_engine.py`, `ui/waveform_widget.py`):** Implemented true `K` dividers -> `K+1` parts (`S1..SK+1`, where `slice_head_repeat` controls Part 1 and each divider controls the part following it, so setting `S2` to `0` skips from `S1` straight to `S3`) and fixed `mouseDoubleClickEvent` to emit `volume_points_changed`.
+
 ## [1.10.5] - 2026-12-07
 ### Fixed
 - **Limiter Probe `Gst.Buffer` Crash (`media/audio_engine.py`):** Replaced `buf.make_writable()` (unavailable on PyGObject `Gst.Buffer`) with `buf if buf.is_writable() else buf.copy()` + `info.set_buffer()`, eliminating the `AttributeError` and segfault when enabling the True Peak Limiter.

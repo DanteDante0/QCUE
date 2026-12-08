@@ -741,7 +741,7 @@ class AudioAndWaveformTests(unittest.TestCase):
             self.assertAlmostEqual(ae._handles[tc.id].fade_env, 0.0)
             ae.stop_cue(tc.id)
 
-            # 4. Slice repeat counts: 0=skip, 2=loop twice, None=loop until devamped
+            # 4. Slice split model: 2 dividers -> 3 parts; S1 repeats 2x, S2=0 skips straight to S3
             sc = AudioCue(
                 number="12",
                 name="SliceRepeats",
@@ -749,26 +749,23 @@ class AudioAndWaveformTests(unittest.TestCase):
                 start_time_ms=0,
                 end_time_ms=1000,
                 duration_ms=1000,
+                slice_head_repeat=2,
                 slices=[
-                    {"time_ms": 200, "label": "S1", "repeat": 2},
-                    {"time_ms": 500, "label": "S2", "repeat": None},
+                    {"time_ms": 200, "label": "S2", "repeat": 0},
+                    {"time_ms": 500, "label": "S3", "repeat": 1},
                 ],
             )
             ae2 = AudioEngine(Show(cues=[sc]))
             ae2.configure(Show(cues=[sc]), project_root=tmp)
             ae2.start_cue(sc, _now_ns=1_000_000_000)
             h_sc = ae2._handles[sc.id]
-            # Cross 200ms -> loops back to 0ms once (count 1 < 2)
+            # Crossing 200ms (end of S1) -> S1 loops back to 0ms once (count 1 < 2)
             ae2.tick_50hz(now_ns=1_000_000_000 + 210 * 1_000_000)
             self.assertEqual(h_sc.slice_counts.get(0), 1)
-            # Cross 500ms with repeat=None -> loops until devamp_armed
-            h_sc.last_slice_pos_ms = 450.0
-            ae2.tick_50hz(now_ns=h_sc.started_ns + 510 * 1_000_000)
-            self.assertLess(ae2._handle_pos_ms(h_sc), 300.0)
-            ae2.arm_devamp(sc.id)
-            h_sc.last_slice_pos_ms = 450.0
-            exited = ae2.tick_50hz(now_ns=h_sc.started_ns + 510 * 1_000_000)
-            self.assertIn(sc.id, exited)
+            # Second pass enters S2 (200..500) which has repeat=0 -> skips straight to S3 (>= 500ms)
+            h_sc.last_slice_pos_ms = 210.0
+            ae2.tick_50hz(now_ns=h_sc.started_ns + 220 * 1_000_000)
+            self.assertGreaterEqual(ae2._handle_pos_ms(h_sc), 500.0)
             ae2.stop_cue(sc.id)
 
         # 5. Scrubbing at 2.0x speed updates CueEngine & Active Cues timer; end of list clears selection

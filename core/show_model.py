@@ -154,6 +154,7 @@ class MediaCue(BaseCue):
     loop_count: int = 0
     loop_crossfade_enabled: bool = False
     loop_crossfade_ms: int = 500
+    slice_head_repeat: int | None = 1
     slices: list[dict[str, Any]] = field(default_factory=list)
     volume_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "db_value": 0.0, "curve": "linear"}]

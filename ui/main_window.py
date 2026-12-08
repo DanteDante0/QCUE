@@ -886,6 +886,22 @@ class ShowCueMainWindow(QMainWindow):
             fn()
 
     def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            fw = QApplication.focusWidget()
+            if fw is not None and self.isAncestorOf(fw):
+                spin = fw.parent() if isinstance(fw.parent(), (QSpinBox, QDoubleSpinBox)) else (
+                    fw if isinstance(fw, (QSpinBox, QDoubleSpinBox)) else None
+                )
+                if spin is not None:
+                    spin.interpretText()
+                    spin.clearFocus()
+                    self.cue_table.setFocus(Qt.OtherFocusReason)
+                    return True
+                if isinstance(fw, QLineEdit):
+                    fw.editingFinished.emit()
+                    fw.clearFocus()
+                    self.cue_table.setFocus(Qt.OtherFocusReason)
+                    return True
         if (
             event.type() == QEvent.KeyPress
             and self._is_spacebar_armed()

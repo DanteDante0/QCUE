@@ -904,28 +904,37 @@ class AudioEngine:
                 h.current_pan = interpolate_pan(h.cue.pan_points, pos_ms)
                 self._apply_handle_pan(h)
 
-                # Slice repeat / skip / devamp logic:
-                # repeat: 0 = skip slice, 1 = play once (default), >=2 = loop N times, None = loop until devamped
+                # Slice split model: K dividers split [start_ms, end_ms] into K+1 parts:
+                # Part 0 = [start_ms, m_0] (repeat = cue.slice_head_repeat), Part i = [m_{i-1}, m_i] (repeat = slices[i-1]["repeat"])
+                # repeat: 0 = skip part, 1 = play once (default), >=2 = loop N times, None = loop until devamped
                 slices = sorted(h.cue.slices or [], key=lambda s: float(s.get("time_ms", 0)))
                 if slices:
+                    parts: list[tuple[float, float, int | None]] = []
+                    prev_t = start_ms
+                    head_rep = getattr(h.cue, "slice_head_repeat", 1)
+                    parts.append((prev_t, float(slices[0].get("time_ms", end_ms)), head_rep))
+                    for i, sl in enumerate(slices):
+                        s_t = float(sl.get("time_ms", start_ms))
+                        e_t = float(slices[i + 1].get("time_ms", end_ms)) if i + 1 < len(slices) else end_ms
+                        parts.append((s_t, e_t, sl.get("repeat", 1)))
+
                     prev_pos = h.last_slice_pos_ms
                     h.last_slice_pos_ms = pos_ms
                     jumped = False
-                    for idx, sl in enumerate(slices):
-                        t_ms = float(sl.get("time_ms", 0))
-                        seg_start = start_ms if idx == 0 else float(slices[idx - 1].get("time_ms", start_ms))
-                        next_t = float(slices[idx + 1].get("time_ms", end_ms)) if idx + 1 < len(slices) else end_ms
-                        rep = sl.get("repeat", 1)
-
-                        # Entering slice with repeat == 0 skips straight to next slice / end
-                        if rep == 0 and prev_pos < seg_start <= pos_ms < t_ms:
-                            self.seek_ms(cid, t_ms + 5.0)
-                            h.last_slice_pos_ms = t_ms + 5.0
+                    for pidx, (seg_start, seg_end, rep) in enumerate(parts):
+                        if rep == 0 and seg_start <= pos_ms < seg_end:
+                            # Skip this part -> jump to next non-skipped part (or end_ms)
+                            target_ms = seg_end + 2.0
+                            for n_start, n_end, n_rep in parts[pidx + 1 :]:
+                                if n_rep != 0:
+                                    target_ms = n_start + 2.0
+                                    break
+                                target_ms = n_end + 2.0
+                            self.seek_ms(cid, min(end_ms, target_ms))
+                            h.last_slice_pos_ms = min(end_ms, target_ms)
                             jumped = True
                             break
-
-                        # Crossing slice end marker
-                        if prev_pos < t_ms <= pos_ms:
+                        if prev_pos < seg_end <= pos_ms and pidx < len(parts) - 1:
                             if rep is None:
                                 if h.devamp_armed:
                                     h.devamp_armed = False
@@ -936,14 +945,14 @@ class AudioEngine:
                                     jumped = True
                                     break
                             elif isinstance(rep, int) and rep >= 2:
-                                done = h.slice_counts.get(idx, 0) + 1
+                                done = h.slice_counts.get(pidx, 0) + 1
                                 if done < rep:
-                                    h.slice_counts[idx] = done
+                                    h.slice_counts[pidx] = done
                                     self.seek_ms(cid, seg_start)
                                     h.last_slice_pos_ms = seg_start
                                     jumped = True
                                     break
-                                h.slice_counts[idx] = 0
+                                h.slice_counts[pidx] = 0
                             elif h.devamp_armed:
                                 h.devamp_armed = False
                                 devamp_exited.append(cid)
@@ -1097,34 +1106,39 @@ class AudioEngine:
             buf = info.get_buffer()
             if buf is None:
                 return Gst.PadProbeReturn.OK
-            wbuf = buf if buf.is_writable() else buf.copy()
-            if wbuf is not buf:
-                info.set_buffer(wbuf)
-            ok, map_info = wbuf.map(Gst.MapFlags.READ | Gst.MapFlags.WRITE)
+            ok, map_info = buf.map(Gst.MapFlags.READ)
             if not ok:
                 return Gst.PadProbeReturn.OK
             try:
                 ceiling = max(1e-4, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
-                arr = np.frombuffer(map_info.data, dtype=np.float32).reshape(-1, 2)
-                n = len(arr)
-                if n == 0:
-                    return Gst.PadProbeReturn.OK
-                env_g = handle.limiter_env_gain
-                blk_sz = 32
-                for start in range(0, n, blk_sz):
-                    blk = arr[start : start + blk_sz]
-                    pk = float(np.max(np.abs(blk)))
-                    tgt = min(1.0, ceiling / pk) if pk > ceiling else 1.0
-                    prev_g = env_g
-                    # Instant/fast attack on transients, smooth ~70ms release (no square-wave distortion)
-                    env_g = tgt if tgt < env_g else env_g + (tgt - env_g) * 0.015
-                    if prev_g < 0.9999 or env_g < 0.9999:
-                        ramp = np.linspace(prev_g, env_g, len(blk), dtype=np.float32)[:, None]
-                        blk *= ramp
-                np.clip(arr, -ceiling, ceiling, out=arr)
-                handle.limiter_env_gain = env_g
+                arr = np.frombuffer(map_info.data, dtype=np.float32).reshape(-1, 2).copy()
             finally:
-                wbuf.unmap(map_info)
+                buf.unmap(map_info)
+
+            n = len(arr)
+            if n == 0:
+                return Gst.PadProbeReturn.OK
+            env_g = handle.limiter_env_gain
+            blk_sz = 32
+            for start in range(0, n, blk_sz):
+                blk = arr[start : start + blk_sz]
+                pk = float(np.max(np.abs(blk)))
+                tgt = min(1.0, ceiling / pk) if pk > ceiling else 1.0
+                prev_g = env_g
+                # Instant/fast attack on transients, smooth ~70ms release (no square-wave distortion)
+                env_g = tgt if tgt < env_g else env_g + (tgt - env_g) * 0.015
+                if prev_g < 0.9999 or env_g < 0.9999:
+                    ramp = np.linspace(prev_g, env_g, len(blk), dtype=np.float32)[:, None]
+                    blk *= ramp
+            np.clip(arr, -ceiling, ceiling, out=arr)
+            handle.limiter_env_gain = env_g
+
+            new_buf = Gst.Buffer.new_wrapped(arr.tobytes())
+            new_buf.pts = buf.pts
+            new_buf.dts = buf.dts
+            new_buf.duration = buf.duration
+            new_buf.offset = buf.offset
+            info.set_buffer(new_buf)
             return Gst.PadProbeReturn.OK
 
         pad.add_probe(Gst.PadProbeType.BUFFER, _probe_cb)
