@@ -2,6 +2,12 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.13.0] - 2026-12-08
+### Fixed & Added
+- **FadeCue Parameter Persistence (`ui/main_window.py`):** Guarded `_apply_fade_inspector()` with `_syncing_fade` around `refresh_cue()` and auto-enabled `f_audio_chk`/`f_video_chk` when editing `f_audio_db`/`f_video_op` so parameters never reset.
+- **Quick Hide/Show Inspector Arrow (`ui/main_window.py`):** Added `▾ Hide Inspector` / `▸ Show Inspector` toggle button above the bottom inspector panel.
+- **Default Cue & App Presets (`core/show_model.py`, `ui/main_window.py`):** Added persisted default presets (`default_fade_ms`, `default_fade_curve`, `default_fade_audio_db`, `default_fade_video_opacity`, `default_fade_stop`, `default_audio_gain_db`, `default_follow_mode`, `default_light_fade_ms`) to `ShowSettings` & `ShowSettingsDialog`, applied automatically to new cues.
+
 ## [1.12.2] - 2026-12-08
 ### Added
 - **FadeCue Group Targeting (`core/engine.py`):** `FadeCue` now recursively targets all audio and visual cues inside a `GroupCue` when aimed at a group.

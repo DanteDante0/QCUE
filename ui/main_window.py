@@ -370,6 +370,44 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Panic Fade Duration:", self.panic_spin)
         layout.addRow("GO Double-Tap Guard:", self.debounce_spin)
 
+        self.def_fade_ms = QSpinBox()
+        self.def_fade_ms.setRange(0, 60000)
+        self.def_fade_ms.setSuffix(" ms")
+        self.def_fade_ms.setValue(show.settings.default_fade_ms)
+        self.def_fade_curve = QComboBox()
+        self.def_fade_curve.addItems(["s_curve", "linear"])
+        self.def_fade_curve.setCurrentText(show.settings.default_fade_curve)
+        self.def_fade_db = QDoubleSpinBox()
+        self.def_fade_db.setRange(-60.0, 24.0)
+        self.def_fade_db.setSuffix(" dB")
+        self.def_fade_db.setValue(show.settings.default_fade_audio_db)
+        self.def_fade_op = QSpinBox()
+        self.def_fade_op.setRange(0, 100)
+        self.def_fade_op.setSuffix("%")
+        self.def_fade_op.setValue(int(round(show.settings.default_fade_video_opacity * 100)))
+        self.def_fade_stop = QCheckBox("Stop target after fade")
+        self.def_fade_stop.setChecked(show.settings.default_fade_stop)
+        self.def_aud_gain = QSpinBox()
+        self.def_aud_gain.setRange(-55, 24)
+        self.def_aud_gain.setSuffix(" dB")
+        self.def_aud_gain.setValue(int(round(show.settings.default_audio_gain_db)))
+        self.def_follow = QComboBox()
+        self.def_follow.addItems(["none", "auto_continue", "auto_follow"])
+        self.def_follow.setCurrentText(show.settings.default_follow_mode)
+        self.def_light_fade = QSpinBox()
+        self.def_light_fade.setRange(0, 60000)
+        self.def_light_fade.setSuffix(" ms")
+        self.def_light_fade.setValue(show.settings.default_light_fade_ms)
+
+        layout.addRow("Default Fade Duration:", self.def_fade_ms)
+        layout.addRow("Default Fade Curve:", self.def_fade_curve)
+        layout.addRow("Default Fade Audio Target:", self.def_fade_db)
+        layout.addRow("Default Fade Video Opacity:", self.def_fade_op)
+        layout.addRow("", self.def_fade_stop)
+        layout.addRow("Default Audio Gain:", self.def_aud_gain)
+        layout.addRow("Default Follow Mode:", self.def_follow)
+        layout.addRow("Default Light Fade:", self.def_light_fade)
+
         btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
@@ -382,6 +420,14 @@ class ShowSettingsDialog(QDialog):
         self._show.settings.audio_buses["Stage Monitor"] = self.bus_mon_edit.text().strip() or "default"
         self._show.settings.panic_fade_ms = self.panic_spin.value()
         self._show.settings.go_debounce_ms = self.debounce_spin.value()
+        self._show.settings.default_fade_ms = self.def_fade_ms.value()
+        self._show.settings.default_fade_curve = self.def_fade_curve.currentText()
+        self._show.settings.default_fade_audio_db = float(self.def_fade_db.value())
+        self._show.settings.default_fade_video_opacity = self.def_fade_op.value() / 100.0
+        self._show.settings.default_fade_stop = self.def_fade_stop.isChecked()
+        self._show.settings.default_audio_gain_db = float(self.def_aud_gain.value())
+        self._show.settings.default_follow_mode = self.def_follow.currentText()
+        self._show.settings.default_light_fade_ms = self.def_light_fade.value()
 
 
 class ShowCueMainWindow(QMainWindow):
@@ -652,6 +698,12 @@ class ShowCueMainWindow(QMainWindow):
         insp_layout.addWidget(self.inspector_tabs)
 
         v_split.addWidget(h_split)
+        self.toggle_inspector_btn = QPushButton("▾ Hide Inspector")
+        self.toggle_inspector_btn.setCheckable(True)
+        self.toggle_inspector_btn.setMaximumHeight(22)
+        self.toggle_inspector_btn.toggled.connect(self._toggle_inspector_panel)
+        outer.addWidget(self.toggle_inspector_btn)
+        self._inspector_frame = inspector_frame
         v_split.addWidget(inspector_frame)
         v_split.setStretchFactor(0, 3)
         v_split.setStretchFactor(1, 2)
@@ -732,15 +784,29 @@ class ShowCueMainWindow(QMainWindow):
 
         for sig in (
             self.f_audio_chk.toggled,
-            self.f_audio_db.valueChanged,
             self.f_video_chk.toggled,
-            self.f_video_op.valueChanged,
             self.f_dur_spin.valueChanged,
             self.f_curve_combo.currentTextChanged,
             self.f_stop_chk.toggled,
         ):
             sig.connect(lambda *_a: self._apply_fade_inspector())
+        self.f_audio_db.valueChanged.connect(lambda _v: self._on_fade_audio_db_changed())
+        self.f_video_op.valueChanged.connect(lambda _v: self._on_fade_video_op_changed())
         return w
+
+    def _on_fade_audio_db_changed(self) -> None:
+        if not getattr(self, "_syncing_fade", False) and not self.f_audio_chk.isChecked():
+            self.f_audio_chk.blockSignals(True)
+            self.f_audio_chk.setChecked(True)
+            self.f_audio_chk.blockSignals(False)
+        self._apply_fade_inspector()
+
+    def _on_fade_video_op_changed(self) -> None:
+        if not getattr(self, "_syncing_fade", False) and not self.f_video_chk.isChecked():
+            self.f_video_chk.blockSignals(True)
+            self.f_video_chk.setChecked(True)
+            self.f_video_chk.blockSignals(False)
+        self._apply_fade_inspector()
 
     def _apply_fade_inspector(self) -> None:
         if getattr(self, "_syncing_fade", False):
@@ -752,13 +818,17 @@ class ShowCueMainWindow(QMainWindow):
             self.show_lock_toast()
             self._sync_inspector_to_cue(cue)
             return
-        cue.audio_volume_db = float(self.f_audio_db.value()) if self.f_audio_chk.isChecked() else None
-        cue.video_opacity = (self.f_video_op.value() / 100.0) if self.f_video_chk.isChecked() else None
-        cue.fade_duration_ms = self.f_dur_spin.value()
-        cue.duration_ms = cue.fade_duration_ms
-        cue.fade_curve = self.f_curve_combo.currentText()
-        cue.stop_target_when_done = self.f_stop_chk.isChecked()
-        self.cue_model.refresh_cue(cue.id)
+        self._syncing_fade = True
+        try:
+            cue.audio_volume_db = float(self.f_audio_db.value()) if self.f_audio_chk.isChecked() else None
+            cue.video_opacity = (self.f_video_op.value() / 100.0) if self.f_video_chk.isChecked() else None
+            cue.fade_duration_ms = self.f_dur_spin.value()
+            cue.duration_ms = cue.fade_duration_ms
+            cue.fade_curve = self.f_curve_combo.currentText()
+            cue.stop_target_when_done = self.f_stop_chk.isChecked()
+            self.cue_model.refresh_cue(cue.id)
+        finally:
+            self._syncing_fade = False
 
     def _build_basics_tab(self) -> QWidget:
         w = QWidget()
@@ -1680,6 +1750,21 @@ class ShowCueMainWindow(QMainWindow):
             "memo": lambda: MemoCue(number=num, name=u(f"Memo {num or 'New'}")),
         }
         cue = builders.get(cue_type, lambda: MemoCue(number=num, name=u(f"Cue {num or 'New'}")))()
+        st = self.engine.show.settings
+        cue.follow_mode = st.default_follow_mode
+        if isinstance(cue, FadeCue):
+            cue.fade_duration_ms = st.default_fade_ms
+            cue.duration_ms = st.default_fade_ms
+            cue.fade_curve = st.default_fade_curve
+            cue.audio_volume_db = st.default_fade_audio_db
+            cue.video_opacity = st.default_fade_video_opacity
+            cue.stop_target_when_done = st.default_fade_stop
+        elif isinstance(cue, AudioCue):
+            cue.gain_db = st.default_audio_gain_db
+            cue.fade_in_ms = st.default_audio_fade_in_ms
+            cue.fade_out_ms = st.default_audio_fade_out_ms
+        elif isinstance(cue, LightCue):
+            cue.fade_time_ms = st.default_light_fade_ms
         if cue_type in ("start", "fade", "devamp", "load", "stop", "goto") and sel is not None:
             cue.target_cue_id = sel.id
         insert_idx = len(self.engine.show.cues)
@@ -1770,6 +1855,10 @@ class ShowCueMainWindow(QMainWindow):
                 row = self.cue_model.row_for_cue(cid)
                 if row >= 0:
                     self.cue_table.selectRow(row)
+
+    def _toggle_inspector_panel(self, hidden: bool) -> None:
+        self._inspector_frame.setVisible(not hidden)
+        self.toggle_inspector_btn.setText("▸ Show Inspector" if hidden else "▾ Hide Inspector")
 
     def _open_settings_dialog(self) -> None:
         dlg = ShowSettingsDialog(self.engine.show, self)

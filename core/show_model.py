@@ -478,6 +478,16 @@ class ShowSettings:
     auto_number_cues: bool = True
     go_debounce_ms: int = 250
     autosave_interval_s: int = 60
+    default_fade_ms: int = 1500
+    default_fade_curve: str = FadeCurve.S_CURVE.value
+    default_fade_audio_db: float = -60.0
+    default_fade_video_opacity: float = 0.0
+    default_fade_stop: bool = False
+    default_audio_gain_db: float = 0.0
+    default_audio_fade_in_ms: int = 0
+    default_audio_fade_out_ms: int = 0
+    default_follow_mode: str = FollowMode.NONE.value
+    default_light_fade_ms: int = 1000
     artnet_targets: dict[str, str] = field(default_factory=lambda: {"0": "2.255.255.255"})
     audio_buses: dict[str, str] = field(
         default_factory=lambda: {

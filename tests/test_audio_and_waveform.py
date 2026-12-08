@@ -951,6 +951,19 @@ class AudioAndWaveformTests(unittest.TestCase):
         win.engine.trigger_out_of_band(fc_grp.id)
         self.assertIsNotNone(win.audio._handles[c0.id].active_fade)
         self.assertIsNotNone(win.audio._handles[c1.id].active_fade)
+
+        # Quick hide/show Inspector toggle button & Default Presets in ShowSettings
+        win.toggle_inspector_btn.setChecked(True)
+        self.assertTrue(win._inspector_frame.isHidden())
+        win.toggle_inspector_btn.setChecked(False)
+        self.assertFalse(win._inspector_frame.isHidden())
+
+        win.engine.show.settings.default_fade_ms = 2750
+        win.engine.show.settings.default_audio_gain_db = -9.0
+        win._add_cue("fade")
+        self.assertEqual(win.engine.show.cues[-1].fade_duration_ms, 2750)
+        win._add_cue("audio")
+        self.assertAlmostEqual(win.engine.show.cues[-1].gain_db, -9.0)
         win.engine.trigger_out_of_band(stc.id)
         self.assertEqual(win.engine.get_state(c1.id), CueState.LOADED)
         win.engine.trigger_out_of_band(lc.id)
