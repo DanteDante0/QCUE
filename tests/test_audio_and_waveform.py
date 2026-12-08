@@ -790,6 +790,9 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertEqual(win.engine.get_state(fast.id), CueState.LOADED)
         self.assertIsNone(win.engine.standby_cue_id)
         self.assertEqual(len(win.cue_table.selectionModel().selectedRows()), 0)
+        # Clicking the last cue row immediately re-arms standby_cue_id without clicking another row first
+        win._on_table_clicked(win.cue_model.index(0, 0))
+        self.assertEqual(win.engine.standby_cue_id, fast.id)
         win.close()
 
 

@@ -588,6 +588,7 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_table.remove_from_group_requested.connect(self._remove_selected_from_group)
         self.cue_table.toggle_group_expanded_requested.connect(self._toggle_group_expanded)
         self.cue_table.selectionModel().currentRowChanged.connect(self._on_table_row_changed)
+        self.cue_table.clicked.connect(self._on_table_clicked)
 
         sidebar = QFrame()
         sidebar.setObjectName("ActiveSidebar")
@@ -777,6 +778,13 @@ class ShowCueMainWindow(QMainWindow):
             return self.cue_model.cue_at(idx.row())
         return self.engine.show.get_cue(self.engine.standby_cue_id)
 
+    def _on_table_clicked(self, index) -> None:
+        if index.isValid():
+            cue = self.cue_model.cue_at(index.row())
+            if cue is not None:
+                self.engine.set_standby(cue.id)
+                self._sync_inspector_to_cue(cue)
+
     def _on_table_row_changed(self, current, _previous) -> None:
         cue = self.cue_model.cue_at(current.row()) if current.isValid() else None
         if cue is not None:
@@ -930,6 +938,7 @@ class ShowCueMainWindow(QMainWindow):
                 self.cue_table.selectRow(row)
         else:
             self.cue_table.clearSelection()
+            self.cue_table.selectionModel().clearCurrentIndex()
 
     def _on_escape_pressed(self) -> None:
         if self._editor_active:

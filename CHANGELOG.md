@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.5] - 2026-12-07
+### Fixed
+- **Limiter Probe `Gst.Buffer` Crash (`media/audio_engine.py`):** Replaced `buf.make_writable()` (unavailable on PyGObject `Gst.Buffer`) with `buf if buf.is_writable() else buf.copy()` + `info.set_buffer()`, eliminating the `AttributeError` and segfault when enabling the True Peak Limiter.
+- **Scrub Seek Position at Non-1x Speeds (`media/audio_engine.py`):** Pre-divided `seek_simple` target timestamps by `playback_rate` so GStreamer's `pitch` element (`tempo * rate` upstream seek scaling) lands on the exact waveform click position instead of jumping to the end at `2x`.
+- **Re-clicking Last Cue After Completion (`ui/main_window.py`):** Cleared `currentIndex()` alongside `clearSelection()` at the end of the cuelist and connected `cue_table.clicked` to `_on_table_clicked()`, so clicking the final cue immediately re-arms `standby_cue_id` for replay.
+
 ## [1.10.4] - 2026-12-07
 ### Fixed & Added
 - **End-of-Chain True Peak Limiter (`media/audio_engine.py`):** Moved `cue_comp_gain` (Input Boost) and `cue_limiter` (Max Amplitude) to the very end of the audio chain (post-EQ, Delay, Reverb, Gain, and Volume Dots) and ensured `buf.make_writable()` + peak safety clamp in `_attach_limiter_probe()`.

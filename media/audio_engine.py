@@ -460,10 +460,12 @@ class AudioEngine:
                 if start_ms > 0:
                     ret, cur_st, _pend = handle.pipeline.get_state(200 * Gst.MSECOND)
                     if cur_st in (Gst.State.PLAYING, Gst.State.PAUSED) and ret != Gst.StateChangeReturn.FAILURE:
+                        # GstPitch multiplies upstream SEEK positions by tempo/rate, so pre-divide by last_rate
+                        gst_seek_ms = start_ms / max(0.1, handle.last_rate)
                         handle.pipeline.seek_simple(
                             Gst.Format.TIME,
                             Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                            int(start_ms * Gst.MSECOND),
+                            int(gst_seek_ms * Gst.MSECOND),
                         )
                 handle.pipeline.set_state(Gst.State.PLAYING)
         return True
@@ -507,10 +509,11 @@ class AudioEngine:
             if h.pipeline is not None and GST_AVAILABLE:
                 ret, cur_st, _pend = h.pipeline.get_state(0)
                 if ret == Gst.StateChangeReturn.SUCCESS and cur_st in (Gst.State.PLAYING, Gst.State.PAUSED):
+                    gst_seek_ms = clamped / rate
                     h.pipeline.seek_simple(
                         Gst.Format.TIME,
                         Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                        int(clamped * Gst.MSECOND),
+                        int(gst_seek_ms * Gst.MSECOND),
                     )
                 else:
                     h.pending_seek_ms = clamped
@@ -1094,8 +1097,9 @@ class AudioEngine:
             buf = info.get_buffer()
             if buf is None:
                 return Gst.PadProbeReturn.OK
-            wbuf = buf.make_writable()
-            info.set_buffer(wbuf)
+            wbuf = buf if buf.is_writable() else buf.copy()
+            if wbuf is not buf:
+                info.set_buffer(wbuf)
             ok, map_info = wbuf.map(Gst.MapFlags.READ | Gst.MapFlags.WRITE)
             if not ok:
                 return Gst.PadProbeReturn.OK
