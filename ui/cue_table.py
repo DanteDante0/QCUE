@@ -352,10 +352,10 @@ class CueRowDelegate(QStyledItemDelegate):
         if cue is None or rt is None:
             return
 
-        # Distinct selected outline across all columns
+        # Distinct selected outline across all columns (drawn inside rect to avoid bleeding)
         if is_selected:
             painter.save()
-            painter.setPen(QPen(QColor("#4DA3FF"), 1.5))
+            painter.setPen(QPen(QColor("#4DA3FF"), 1))
             painter.drawLine(opt.rect.left(), opt.rect.top(), opt.rect.right(), opt.rect.top())
             painter.drawLine(opt.rect.left(), opt.rect.bottom(), opt.rect.right(), opt.rect.bottom())
             painter.restore()
@@ -437,6 +437,18 @@ class CueTableView(QTableView):
         super().setModel(model)
         self.setColumnWidth(COL_ARMED, 32)
         self.setColumnWidth(COL_NUMBER, 64)
+
+    def selectionChanged(self, selected, deselected) -> None:
+        super().selectionChanged(selected, deselected)
+        self.viewport().update()
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.viewport().update()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.viewport().update()
 
     def set_locked(self, locked: bool) -> None:
         self._locked = bool(locked)

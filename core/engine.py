@@ -674,6 +674,8 @@ class CueEngine:
         rt.state = CueState.COMPLETED
         if isinstance(cue, (VideoCue, ImageCue, TextCue)) and self._video is not None:
             self._video.stop_cue(cue.id)
+        if isinstance(cue, FadeCue) and cue.stop_target_when_done and cue.target_cue_id:
+            self.stop_cue(cue.target_cue_id, auto_load=False)
         self._emit_state(cue.id)
 
         # Playlist-sequential group advancement (with optional QLab Playlist loop)

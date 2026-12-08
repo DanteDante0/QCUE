@@ -2,6 +2,11 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.1] - 2026-12-08
+### Fixed
+- **FadeCue Stop Target on Completion (`core/engine.py`):** Calling `stop_cue(cue.target_cue_id, auto_load=False)` in `_complete_cue` when a `FadeCue` with `stop_target_when_done` finishes, so the targeted cue and Active Running Cues clear their progress bars.
+- **Cue Table Selection Highlighting (`ui/cue_table.py`):** Triggered `viewport().update()` on `selectionChanged`, `focusInEvent`, and `focusOutEvent`, and tightened the selection border pen to 1px so stale highlights and partial column artifacts no longer linger.
+
 ## [1.14.0] - 2026-12-08
 ### Added
 - **Non-Modal Tabbed Show Settings (`ui/main_window.py`):** Made `ShowSettingsDialog` non-modal with `Apply` / `Ok` / `Cancel` so the cue list remains accessible while editing settings, organized into `General & Buses`, `Per-Cue Defaults`, and `OSC Patches` tabs.
