@@ -2,6 +2,12 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.12.0] - 2026-12-08
+### Fixed & Added
+- **Isolated `Armed` Checkboxes & Uniform Row Highlight (`ui/cue_table.py`):** Intercepted `COL_ARMED` left-clicks directly in `CueTableView.mousePressEvent()` so toggling one cue never affects other selected cues, and cleared `QStyle.State_Selected` after painting our uniform full-row fill so all columns (including `Status`) highlight consistently.
+- **Copy & Paste Cues (`ui/main_window.py`):** Added `Ctrl+C` / `Ctrl+V` cue duplication with fresh UUIDs, unique cue numbers, and unique cue names.
+- **Interactive Cues, Auto-Targeting & Drag-to-Retarget (`core/engine.py`, `ui/cue_table.py`, `ui/main_window.py`):** Fixed `FadeCue` default fade-out and `VideoCue` audio fading, auto-targeted newly added interactive cues (`Fade`, `Start`, `Stop`, `Load`, `Goto`, `Devamp`) to the currently selected cue, and added drag-and-drop onto any target cue row with a green `"↳ Target this Cue"` visual guide.
+
 ## [1.11.3] - 2026-12-07
 ### Fixed & Polished
 - **Cue List Columns, Checkboxes & Row Highlighting (`ui/cue_table.py`):** Widened `Cue #` to `64 px` with center alignment (`Qt.AlignCenter`), isolated `COL_ARMED` checkbox clicks via `CueRowDelegate.editorEvent()` so toggling one cue never affects other selected cues, and painted a uniform full-row selection fill across all columns.

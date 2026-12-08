@@ -573,19 +573,24 @@ class CueEngine:
         if target is None:
             return
         dur = max(0, int(cue.fade_duration_ms or cue.duration_ms))
-        if isinstance(target, AudioCue) and self._audio is not None and cue.audio_volume_db is not None:
+        aud_db = cue.audio_volume_db
+        vid_op = cue.video_opacity
+        if aud_db is None and vid_op is None:
+            aud_db = -60.0
+            vid_op = 0.0
+        if isinstance(target, (AudioCue, VideoCue)) and self._audio is not None and aud_db is not None:
             self._audio.start_fade(
                 target.id,
-                target_db=float(cue.audio_volume_db),
+                target_db=float(aud_db),
                 duration_ms=dur,
                 curve=cue.fade_curve,
                 relative=cue.audio_relative,
                 stop_when_done=cue.stop_target_when_done,
             )
-        if isinstance(target, (VideoCue, ImageCue, TextCue)) and self._video is not None and cue.video_opacity is not None:
+        if isinstance(target, (VideoCue, ImageCue, TextCue)) and self._video is not None and vid_op is not None:
             self._video.start_fade(
                 target.id,
-                target_opacity=float(cue.video_opacity),
+                target_opacity=float(vid_op),
                 duration_ms=dur,
                 curve=cue.fade_curve,
                 stop_when_done=cue.stop_target_when_done,

@@ -345,6 +345,7 @@ class CueRowDelegate(QStyledItemDelegate):
                 fill = QColor("#57400A")
             painter.fillRect(opt.rect, fill)
             opt.backgroundBrush = QBrush(fill) if hasattr(opt, "backgroundBrush") else opt.backgroundBrush
+            opt.state &= ~QStyle.State_Selected
             opt.state &= ~QStyle.State_HasFocus
 
         super().paint(painter, opt, index)
@@ -397,6 +398,7 @@ class CueTableView(QTableView):
     ungroup_selected_requested = Signal()
     remove_from_group_requested = Signal()
     toggle_group_expanded_requested = Signal(str)  # group_cue_id
+    retarget_cue_requested = Signal(str, str)  # interactive_cue_id, target_cue_id
 
     INTERNAL_ROW_MIME = "application/x-showcue-row"
 
@@ -406,6 +408,8 @@ class CueTableView(QTableView):
         self._locked = False
         self._drop_indicator_row: int | None = None
         self._drop_into_group_id: str | None = None
+        self._retarget_cue_id: str | None = None
+        self._dragging_row: int | None = None
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -450,10 +454,12 @@ class CueTableView(QTableView):
                 return
             idx = selected[0]
         mime = QMimeData()
+        self._dragging_row = idx.row()
         mime.setData(self.INTERNAL_ROW_MIME, str(idx.row()).encode("utf-8"))
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.exec(Qt.MoveAction)
+        self._dragging_row = None
 
     def dragEnterEvent(self, event) -> None:
         if self._locked:
@@ -482,20 +488,35 @@ class CueTableView(QTableView):
         super().dragLeaveEvent(event)
 
     def _clear_drop_preview(self) -> None:
-        if self._drop_indicator_row is not None or self._drop_into_group_id is not None:
+        if self._drop_indicator_row is not None or self._drop_into_group_id is not None or self._retarget_cue_id is not None:
             self._drop_indicator_row = None
             self._drop_into_group_id = None
+            self._retarget_cue_id = None
             self.viewport().update()
 
     def _update_drop_preview(self, pos, is_internal: bool = True) -> None:
         idx = self.indexAt(pos)
         self._drop_into_group_id = None
+        self._retarget_cue_id = None
         if idx.isValid():
             cue = idx.data(Qt.UserRole)
             rect = self.visualRect(idx)
+            rel_y = (pos.y() - rect.top()) / max(1, rect.height())
+            if is_internal and self._dragging_row is not None and 0 <= self._dragging_row < self.model().rowCount():
+                dragged = self.model().cue_at(self._dragging_row)
+                if (
+                    dragged is not None
+                    and cue is not None
+                    and dragged.id != cue.id
+                    and dragged.type in ("fade", "start", "stop", "load", "goto", "devamp")
+                    and 0.2 <= rel_y <= 0.8
+                ):
+                    self._retarget_cue_id = cue.id
+                    self._drop_indicator_row = idx.row()
+                    self.viewport().update()
+                    return
             if is_internal and isinstance(cue, GroupCue):
                 # Middle 60% of a Group row drops inside the group; edges reorder before/after
-                rel_y = (pos.y() - rect.top()) / max(1, rect.height())
                 if 0.2 <= rel_y <= 0.8:
                     self._drop_into_group_id = cue.id
                     self._drop_indicator_row = idx.row()
@@ -508,12 +529,19 @@ class CueTableView(QTableView):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        if self._drop_indicator_row is None and self._drop_into_group_id is None:
+        if self._drop_indicator_row is None and self._drop_into_group_id is None and self._retarget_cue_id is None:
             return
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.Antialiasing)
         vw = self.viewport().width()
-        if self._drop_into_group_id is not None and self._drop_indicator_row is not None:
+        if self._retarget_cue_id is not None and self._drop_indicator_row is not None:
+            rect = self.visualRect(self.model().index(self._drop_indicator_row, 0))
+            full_rect = QRect(2, rect.top() + 1, vw - 4, rect.height() - 2)
+            painter.setPen(QPen(QColor("#50C878"), 2))
+            painter.setBrush(QColor(80, 200, 120, 40))
+            painter.drawRoundedRect(full_rect, 4, 4)
+            painter.drawText(full_rect.adjusted(0, 0, -10, 0), Qt.AlignRight | Qt.AlignVCenter, "↳ Target this Cue")
+        elif self._drop_into_group_id is not None and self._drop_indicator_row is not None:
             rect = self.visualRect(self.model().index(self._drop_indicator_row, 0))
             full_rect = QRect(2, rect.top() + 1, vw - 4, rect.height() - 2)
             painter.setPen(QPen(QColor("#FFD166"), 2))
@@ -545,6 +573,7 @@ class CueTableView(QTableView):
         pos = event.position().toPoint()
         self._update_drop_preview(pos, is_internal=mime.hasFormat(self.INTERNAL_ROW_MIME))
         into_group = self._drop_into_group_id
+        retarget_id = self._retarget_cue_id
         target_row = self._drop_indicator_row if self._drop_indicator_row is not None else self.model().rowCount()
         self._clear_drop_preview()
 
@@ -553,6 +582,12 @@ class CueTableView(QTableView):
                 from_row = int(bytes(mime.data(self.INTERNAL_ROW_MIME)).decode("utf-8"))
             except ValueError:
                 event.ignore()
+                return
+            if retarget_id is not None and 0 <= from_row < self.model().rowCount():
+                src_cue = self.model().cue_at(from_row)
+                if src_cue is not None:
+                    self.retarget_cue_requested.emit(src_cue.id, retarget_id)
+                event.acceptProposedAction()
                 return
             if into_group is not None and 0 <= from_row < self.model().rowCount():
                 self.drop_into_group_requested.emit(from_row, into_group)
@@ -614,6 +649,17 @@ class CueTableView(QTableView):
             act_rem = menu.addAction("Remove from Group")
             act_rem.triggered.connect(self.remove_from_group_requested.emit)
         menu.exec(self.viewport().mapToGlobal(pos))
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            idx = self.indexAt(event.position().toPoint())
+            if idx.isValid() and idx.column() == COL_ARMED:
+                cur = idx.data(Qt.CheckStateRole)
+                nxt = Qt.Unchecked if cur == Qt.Checked else Qt.Checked
+                self.model().setData(idx, nxt.value, Qt.CheckStateRole)
+                event.accept()
+                return
+        super().mousePressEvent(event)
 
     def edit(self, index: QModelIndex, trigger: QAbstractItemView.EditTrigger, event) -> bool:
         started = super().edit(index, trigger, event)

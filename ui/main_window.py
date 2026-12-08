@@ -602,6 +602,7 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_table.ungroup_selected_requested.connect(self._ungroup_selected)
         self.cue_table.remove_from_group_requested.connect(self._remove_selected_from_group)
         self.cue_table.toggle_group_expanded_requested.connect(self._toggle_group_expanded)
+        self.cue_table.retarget_cue_requested.connect(self._on_retarget_cue)
         self.cue_table.selectionModel().currentRowChanged.connect(self._on_table_row_changed)
         self.cue_table.clicked.connect(self._on_table_clicked)
 
@@ -760,6 +761,8 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_stack.undo)
         QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.undo_stack.redo)
         QShortcut(QKeySequence("Ctrl+G"), self, activated=lambda: self._group_selected_cues(GroupMode.TIMELINE.value))
+        QShortcut(QKeySequence("Ctrl+C"), self, activated=self._copy_selected_cues)
+        QShortcut(QKeySequence("Ctrl+V"), self, activated=self._paste_copied_cues)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_blackout)
         stage_sc = QShortcut(QKeySequence("Ctrl+O"), self, activated=lambda: self.stage_btn.toggle())
@@ -1532,9 +1535,57 @@ class ShowCueMainWindow(QMainWindow):
         else:
             QMessageBox.critical(self, "Re-encode Failed", msg)
 
+    def _on_retarget_cue(self, src_id: str, tgt_id: str) -> None:
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        src = self.engine.show.get_cue(src_id)
+        tgt = self.engine.show.get_cue(tgt_id)
+        if src is None or tgt is None:
+            return
+        src.target_cue_id = tgt.id
+        self.cue_model.refresh_cue(src.id)
+        sel = self._selected_cue()
+        if sel is not None and sel.id == src.id:
+            self._sync_inspector_to_cue(src)
+        self.statusBar().showMessage(f"Targeted '{src.name}' → {tgt.number}: {tgt.name}", 3000)
+
+    def _copy_selected_cues(self) -> None:
+        from dataclasses import asdict
+
+        sel_rows = sorted({i.row() for i in self.cue_table.selectionModel().selectedRows()}) if self.cue_table.selectionModel() else []
+        cues = [self.cue_model.cue_at(r) for r in sel_rows]
+        self._copied_cues = [asdict(c) for c in cues if c is not None]
+        if self._copied_cues:
+            self.statusBar().showMessage(f"Copied {len(self._copied_cues)} cue(s)", 2000)
+
+    def _paste_copied_cues(self) -> None:
+        import copy
+        import uuid
+        from core.show_model import cue_from_dict
+
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        copied = getattr(self, "_copied_cues", [])
+        if not copied:
+            return
+        idx = self.cue_table.currentIndex()
+        insert_pos = (idx.row() + 1) if idx.isValid() else len(self.engine.show.cues)
+        for offset, raw in enumerate(copied):
+            d = copy.deepcopy(raw)
+            d["id"] = str(uuid.uuid4())
+            d["number"] = self.engine.show.next_cue_number()
+            d["name"] = self.engine.show.unique_cue_name(str(d.get("name", "Cue")))
+            new_cue = cue_from_dict(d)
+            self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, new_cue, insert_pos + offset))
+        self.statusBar().showMessage(f"Pasted {len(copied)} cue(s)", 2000)
+
     def _add_cue(self, cue_type: str) -> None:
         if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
             return
+        sel = self._selected_cue()
         num = self.engine.show.next_cue_number()
         u = self.engine.show.unique_cue_name
         builders = {
@@ -1554,6 +1605,8 @@ class ShowCueMainWindow(QMainWindow):
             "memo": lambda: MemoCue(number=num, name=u(f"Memo {num or 'New'}")),
         }
         cue = builders.get(cue_type, lambda: MemoCue(number=num, name=u(f"Cue {num or 'New'}")))()
+        if cue_type in ("start", "fade", "devamp", "load", "stop", "goto") and sel is not None:
+            cue.target_cue_id = sel.id
         insert_idx = len(self.engine.show.cues)
         self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, insert_idx))
         self.cue_table.selectRow(insert_idx)

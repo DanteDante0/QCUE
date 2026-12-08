@@ -884,6 +884,53 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertFalse(win._lock_toast.isHidden())
         self.assertTrue(win._lock_toast_timer.isActive())
         win.lock_btn.setChecked(False)
+
+        # 10. Isolated Armed checkbox click, Copy/Paste cues, Interactive cues, & Drag-to-Retarget
+        from core.show_model import FadeCue, GotoCue, LoadCue, StartCue, StopCue, WaitCue
+
+        win.cue_table.selectRow(0)
+        win._copy_selected_cues()
+        win._paste_copied_cues()
+        self.assertEqual(len(win.engine.show.cues), 3)
+        c0, c1 = win.engine.show.cues[0], win.engine.show.cues[1]
+        c0_armed_before = c0.armed
+        c1_armed_before = c1.armed
+        # Clicking COL_ARMED on row 1 toggles ONLY row 1 without affecting row 0
+        idx1 = win.cue_model.index(1, COL_ARMED)
+        win.cue_table.model().setData(idx1, Qt.Unchecked.value if c1_armed_before else Qt.Checked.value, Qt.CheckStateRole)
+        self.assertEqual(c0.armed, c0_armed_before)
+        self.assertEqual(c1.armed, not c1_armed_before)
+
+        # Adding interactive cue auto-targets selected cue, and _on_retarget_cue retargets cleanly
+        win.cue_table.selectRow(0)
+        win._add_cue("fade")
+        fc = win.engine.show.cues[-1]
+        self.assertIsInstance(fc, FadeCue)
+        self.assertEqual(fc.target_cue_id, c0.id)
+        win._on_retarget_cue(fc.id, c1.id)
+        self.assertEqual(fc.target_cue_id, c1.id)
+
+        # Test all interactive cues: StartCue, FadeCue (default fade), StopCue, LoadCue, GotoCue, WaitCue
+        c1.armed = True
+        sc = StartCue(number="91", name="StartTarget", target_cue_id=c1.id)
+        lc = LoadCue(number="92", name="LoadTarget", target_cue_id=c1.id)
+        stc = StopCue(number="93", name="StopTarget", target_cue_id=c1.id)
+        gc = GotoCue(number="94", name="GotoTarget", target_cue_id=c0.id)
+        wc = WaitCue(number="95", name="WaitShort", duration_ms=10)
+        win.engine.show.cues.extend([sc, lc, stc, gc, wc])
+        win.engine.trigger_out_of_band(sc.id)
+        self.assertEqual(win.engine.get_state(c1.id), CueState.RUNNING)
+        win.engine.trigger_out_of_band(fc.id)
+        self.assertIsNotNone(win.audio._handles[c1.id].active_fade)
+        win.engine.trigger_out_of_band(stc.id)
+        self.assertEqual(win.engine.get_state(c1.id), CueState.LOADED)
+        win.engine.trigger_out_of_band(lc.id)
+        self.assertEqual(win.engine.get_state(c1.id), CueState.LOADED)
+        win.engine.trigger_out_of_band(gc.id)
+        self.assertEqual(win.engine.standby_cue_id, c0.id)
+        win.engine.trigger_out_of_band(wc.id)
+        self.assertEqual(win.engine.get_state(wc.id), CueState.RUNNING)
+        win.engine.hard_blackout()
         win.close()
 
 
