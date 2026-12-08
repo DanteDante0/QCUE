@@ -851,8 +851,24 @@ class AudioAndWaveformTests(unittest.TestCase):
         win.b_armed.setChecked(True)
         self.assertTrue(fast.armed)
         win.b_dur.setText("01:23:450")
-        win._apply_basics_to_selected()
+        self._apply_res = win._apply_basics_to_selected()
         self.assertEqual(fast.duration_ms, 83450)
+
+        # Bidirectional Basics <-> Cue List mirroring (including separate Hotkey & OSC)
+        win.b_hotkey.setText("9")
+        win.b_hotkey.editingFinished.emit()
+        self.assertEqual(fast.hotkey, "9")
+        win._on_cue_field_edited(fast.id, "hotkey", "9", "7")
+        self.assertEqual(win.b_hotkey.text(), "7")
+
+        # External Start/End MM:SS:MS editors in Audio tab
+        win.audio_inspector.bind_cue(fast)
+        win.audio_inspector.start_time_edit.setText("00:01:500")
+        win.audio_inspector.start_time_edit.editingFinished.emit()
+        win.audio_inspector.end_time_edit.setText("00:08:250")
+        win.audio_inspector.end_time_edit.editingFinished.emit()
+        self.assertEqual(fast.start_time_ms, 1500)
+        self.assertEqual(fast.end_time_ms, 8250)
 
         # Selecting an item from any QComboBox dropdown keeps/returns SPACEBAR ARMED
         win.b_follow.setFocus()

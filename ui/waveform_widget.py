@@ -48,6 +48,22 @@ def format_mm_ss_ms(ms: float | int) -> str:
     return f"{m:02d}:{s:02d}:{ms_rem:03d}"
 
 
+def parse_mm_ss_ms(text: str) -> int | None:
+    """Parse MM:SS:MS (or MM:SS / ms) into integer milliseconds."""
+    s = text.strip()
+    if not s:
+        return None
+    parts = s.split(":")
+    try:
+        if len(parts) == 3:
+            return max(0, int(parts[0]) * 60_000 + int(parts[1]) * 1000 + int(parts[2]))
+        if len(parts) == 2:
+            return max(0, int(parts[0]) * 60_000 + int(float(parts[1]) * 1000))
+        return max(0, int(float(s)))
+    except ValueError:
+        return None
+
+
 def format_volume_dot_label(db_value: float) -> str:
     """Format volume dot level with explicit #.# dB unit."""
     return f"{float(db_value):+.1f} dB"
@@ -1297,6 +1313,21 @@ class AudioInspectorWidget(QWidget):
         left.addLayout(top_bar1)
         left.addLayout(top_bar2)
 
+        trim_bar = QHBoxLayout()
+        trim_bar.setContentsMargins(0, 0, 0, 0)
+        self.start_time_edit = QLineEdit("00:00:000")
+        self.start_time_edit.setFixedWidth(74)
+        self.start_time_edit.setToolTip("Trim Start Time (MM:SS:MS)")
+        self.end_time_edit = QLineEdit("00:00:000")
+        self.end_time_edit.setFixedWidth(74)
+        self.end_time_edit.setToolTip("Trim End Time (MM:SS:MS)")
+        trim_bar.addWidget(QLabel("Start:"))
+        trim_bar.addWidget(self.start_time_edit)
+        trim_bar.addWidget(QLabel("End:"))
+        trim_bar.addWidget(self.end_time_edit)
+        trim_bar.addStretch(1)
+        left.addLayout(trim_bar)
+
         wave_row = QHBoxLayout()
         wave_row.setSpacing(4)
         gain_col = QVBoxLayout()
@@ -1502,7 +1533,9 @@ class AudioInspectorWidget(QWidget):
 
         self.waveform.volume_points_changed.connect(self._on_volume_edited)
         self.waveform.pan_points_changed.connect(self._on_pan_edited)
-        self.waveform.trim_changed.connect(lambda _s, _e: self.cue_modified.emit())
+        self.waveform.trim_changed.connect(self._on_waveform_trim_changed)
+        self.start_time_edit.editingFinished.connect(self._on_trim_text_edited)
+        self.end_time_edit.editingFinished.connect(self._on_trim_text_edited)
         self.waveform.scrub_requested.connect(self._on_scrub_requested)
         self.waveform.zoom_changed.connect(self._on_waveform_zoom_changed)
         self.zoom_in_btn.clicked.connect(lambda: self.waveform.set_zoom(self.waveform._zoom * 1.5))
@@ -1744,6 +1777,9 @@ class AudioInspectorWidget(QWidget):
             self.gain_spin.setValue(max(-55, min(24, g_db)))
             self.fade_in_edit.setText(f"{max(0, int(getattr(cue, 'fade_in_ms', 0))) / 1000.0:.2f}")
             self.fade_out_edit.setText(f"{max(0, int(getattr(cue, 'fade_out_ms', 0))) / 1000.0:.2f}")
+            self.start_time_edit.setText(format_mm_ss_ms(cue.start_time_ms))
+            eff_end = cue.end_time_ms if cue.end_time_ms > 0 else cue.duration_ms
+            self.end_time_edit.setText(format_mm_ss_ms(eff_end))
             self.loop_chk.setChecked(cue.loop_enabled)
             is_inf = cue.loop_count < 0
             self.loop_inf_chk.setChecked(is_inf)
@@ -1851,6 +1887,35 @@ class AudioInspectorWidget(QWidget):
             return
         ms = int(self.waveform._playhead_ms)
         self._cue.slices.append({"time_ms": ms, "label": f"S{len(self._cue.slices) + 1}", "repeat": 1})
+        self.waveform.update()
+        self.cue_modified.emit()
+
+    def _on_waveform_trim_changed(self, s_ms: int, e_ms: int) -> None:
+        self._updating = True
+        try:
+            self.start_time_edit.setText(format_mm_ss_ms(s_ms))
+            self.end_time_edit.setText(format_mm_ss_ms(e_ms))
+        finally:
+            self._updating = False
+        self.cue_modified.emit()
+
+    def _on_trim_text_edited(self) -> None:
+        if self._updating or self._cue is None:
+            return
+        dur = max(50, int(self._cue.duration_ms or self.waveform._duration_ms()))
+        s_val = parse_mm_ss_ms(self.start_time_edit.text())
+        e_val = parse_mm_ss_ms(self.end_time_edit.text())
+        cur_end = self._cue.end_time_ms if self._cue.end_time_ms > 0 else dur
+        new_s = max(0, min(dur - 50, s_val if s_val is not None else self._cue.start_time_ms))
+        new_e = max(new_s + 50, min(dur, e_val if e_val is not None else cur_end))
+        self._cue.start_time_ms = new_s
+        self._cue.end_time_ms = new_e
+        self._updating = True
+        try:
+            self.start_time_edit.setText(format_mm_ss_ms(new_s))
+            self.end_time_edit.setText(format_mm_ss_ms(new_e))
+        finally:
+            self._updating = False
         self.waveform.update()
         self.cue_modified.emit()
 

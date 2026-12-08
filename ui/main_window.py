@@ -700,8 +700,10 @@ class ShowCueMainWindow(QMainWindow):
     def _build_basics_tab(self) -> QWidget:
         w = QWidget()
         layout = QFormLayout(w)
+        self._syncing_basics = False
         self.b_armed = QCheckBox("Armed (Enable cue playback)")
         self.b_armed.toggled.connect(self._on_basics_armed_toggled)
+        self.b_number = QLineEdit()
         self.b_name = QLineEdit()
         self.b_notes = QLineEdit()
         self.b_pre_wait = QSpinBox()
@@ -716,22 +718,32 @@ class ShowCueMainWindow(QMainWindow):
         self.b_follow = QComboBox()
         self.b_follow.addItems(["none", "auto_continue", "auto_follow"])
         self.b_hotkey = QLineEdit()
+        self.b_hotkey.setPlaceholderText("e.g. 9, F1")
         self.b_osc = QLineEdit()
         self.b_osc.setPlaceholderText("/cue/1/start")
         self.b_target = QComboBox()
         self.b_skip = QCheckBox("Skip automatically when disarmed")
 
         layout.addRow("Status:", self.b_armed)
+        layout.addRow("Cue #:", self.b_number)
         layout.addRow("Cue Name:", self.b_name)
         layout.addRow("SM Notes:", self.b_notes)
         layout.addRow("Pre-Wait:", self.b_pre_wait)
         layout.addRow("Duration (MM:SS:MS):", self.b_dur)
         layout.addRow("Post-Wait:", self.b_post_wait)
         layout.addRow("Follow Mode:", self.b_follow)
-        layout.addRow("Hotkey / OSC:", self.b_hotkey)
+        layout.addRow("Hotkey:", self.b_hotkey)
         layout.addRow("OSC Trigger:", self.b_osc)
         layout.addRow("Target Cue:", self.b_target)
         layout.addRow("", self.b_skip)
+
+        for le in (self.b_number, self.b_name, self.b_notes, self.b_dur, self.b_hotkey, self.b_osc):
+            le.editingFinished.connect(lambda: self._apply_basics_to_selected(keep_focus=True))
+        for sp in (self.b_pre_wait, self.b_post_wait):
+            sp.valueChanged.connect(lambda _v: self._apply_basics_to_selected(keep_focus=True))
+        self.b_follow.currentTextChanged.connect(lambda _t: self._apply_basics_to_selected(keep_focus=True))
+        self.b_target.currentIndexChanged.connect(lambda _i: self._apply_basics_to_selected(keep_focus=True))
+        self.b_skip.toggled.connect(lambda _c: self._apply_basics_to_selected(keep_focus=True))
 
         apply_btn = QPushButton("Apply Basics")
         apply_btn.clicked.connect(self._apply_basics_to_selected)
@@ -810,26 +822,29 @@ class ShowCueMainWindow(QMainWindow):
             self._sync_inspector_to_cue(cue)
 
     def _sync_inspector_to_cue(self, cue: BaseCue) -> None:
-        self.b_armed.blockSignals(True)
-        self.b_armed.setChecked(bool(cue.armed))
-        self.b_armed.blockSignals(False)
-        self.b_name.setText(cue.name)
-        self.b_notes.setText(cue.notes)
-        self.b_pre_wait.setValue(cue.pre_wait_ms)
-        self.b_dur.setText(format_mm_ss_ms(cue.duration_ms))
-        self.b_post_wait.setValue(cue.post_wait_ms)
-        self.b_follow.setCurrentText(cue.follow_mode)
-        self.b_hotkey.setText(cue.hotkey or "")
-        self.b_osc.setText(cue.osc_trigger or "")
-        self.b_skip.setChecked(cue.skip_if_disarmed)
+        self._syncing_basics = True
+        try:
+            self.b_armed.setChecked(bool(cue.armed))
+            self.b_number.setText(cue.number)
+            self.b_name.setText(cue.name)
+            self.b_notes.setText(cue.notes)
+            self.b_pre_wait.setValue(cue.pre_wait_ms)
+            self.b_dur.setText(format_mm_ss_ms(cue.duration_ms))
+            self.b_post_wait.setValue(cue.post_wait_ms)
+            self.b_follow.setCurrentText(cue.follow_mode)
+            self.b_hotkey.setText(cue.hotkey or "")
+            self.b_osc.setText(cue.osc_trigger or "")
+            self.b_skip.setChecked(cue.skip_if_disarmed)
 
-        self.b_target.clear()
-        self.b_target.addItem("(None)", None)
-        for c in self.engine.show.cues:
-            if c.id != cue.id:
-                self.b_target.addItem(f"{c.number}: {c.name}", c.id)
-        t_idx = self.b_target.findData(cue.target_cue_id)
-        self.b_target.setCurrentIndex(max(0, t_idx))
+            self.b_target.clear()
+            self.b_target.addItem("(None)", None)
+            for c in self.engine.show.cues:
+                if c.id != cue.id:
+                    self.b_target.addItem(f"{c.number}: {c.name}", c.id)
+            t_idx = self.b_target.findData(cue.target_cue_id)
+            self.b_target.setCurrentIndex(max(0, t_idx))
+        finally:
+            self._syncing_basics = False
 
         self.audio_inspector.bind_cue(cue if isinstance(cue, (AudioCue, VideoCue)) else None)
         self.surface_editor.bind_cue(cue if isinstance(cue, (VideoCue, ImageCue, TextCue)) else None)
@@ -875,30 +890,49 @@ class ShowCueMainWindow(QMainWindow):
         cue.armed = bool(checked)
         self.cue_model.refresh_cue(cue.id)
 
-    def _apply_basics_to_selected(self) -> None:
+    def _apply_basics_to_selected(self, keep_focus: bool = False) -> None:
+        if getattr(self, "_syncing_basics", False):
+            return
         cue = self._selected_cue()
         if cue is None:
             return
         if self.engine.show.settings.show_locked:
             self.show_lock_toast()
+            self._sync_inspector_to_cue(cue)
+            return
+        new_num = self.b_number.text().strip()
+        if new_num and self.engine.show.is_number_taken(new_num, exclude_id=cue.id):
+            self.statusBar().showMessage(f"Cue number '{new_num}' is already in use.", 4000)
+            self._syncing_basics = True
+            self.b_number.setText(cue.number)
+            self._syncing_basics = False
             return
         new_name = self.b_name.text().strip()
         if not new_name:
-            QMessageBox.warning(self, "Invalid Name", "Cue name cannot be blank.")
+            if not keep_focus:
+                QMessageBox.warning(self, "Invalid Name", "Cue name cannot be blank.")
+            self._syncing_basics = True
             self.b_name.setText(cue.name)
+            self._syncing_basics = False
             return
         if self.engine.show.is_name_taken(new_name, exclude_id=cue.id):
-            QMessageBox.warning(self, "Duplicate Cue Name", f"Another cue is already named '{new_name}'.")
+            if not keep_focus:
+                QMessageBox.warning(self, "Duplicate Cue Name", f"Another cue is already named '{new_name}'.")
+            self._syncing_basics = True
             self.b_name.setText(cue.name)
+            self._syncing_basics = False
             return
         cue.armed = self.b_armed.isChecked()
+        cue.number = new_num
         cue.name = new_name
         cue.notes = self.b_notes.text().strip()
         cue.pre_wait_ms = self.b_pre_wait.value()
         parsed_dur = self._parse_mm_ss_ms(self.b_dur.text())
         if parsed_dur is not None:
             cue.duration_ms = parsed_dur
+        self._syncing_basics = True
         self.b_dur.setText(format_mm_ss_ms(cue.duration_ms))
+        self._syncing_basics = False
         cue.post_wait_ms = self.b_post_wait.value()
         cue.follow_mode = self.b_follow.currentText()
         cue.hotkey = self.b_hotkey.text().strip() or None
@@ -906,7 +940,8 @@ class ShowCueMainWindow(QMainWindow):
         cue.target_cue_id = self.b_target.currentData()
         cue.skip_if_disarmed = self.b_skip.isChecked()
         self.cue_model.refresh_cue(cue.id)
-        self.cue_table.setFocus(Qt.OtherFocusReason)
+        if not keep_focus:
+            self.cue_table.setFocus(Qt.OtherFocusReason)
 
     def _on_cue_field_edited(self, cue_id: str, field: str, old_val: Any, new_val: Any) -> None:
         if field == "number" and self.engine.show.is_number_taken(str(new_val), exclude_id=cue_id):
@@ -922,6 +957,9 @@ class ShowCueMainWindow(QMainWindow):
             new_val = cleaned
         cmd = EditCueFieldCommand(self.cue_model, self.engine.show, cue_id, field, old_val, new_val)
         self.undo_stack.push(cmd)
+        sel = self._selected_cue()
+        if sel is not None and sel.id == cue_id:
+            self._sync_inspector_to_cue(sel)
 
     def _on_editor_active_changed(self, active: bool) -> None:
         self._editor_active = active

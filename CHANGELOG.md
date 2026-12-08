@@ -2,6 +2,11 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.11.2] - 2026-12-07
+### Fixed & Added
+- **Separate Hotkey / OSC & Live Bidirectional Basics <-> Cue List Sync (`ui/main_window.py`):** Separated `Hotkey:` and `OSC Trigger:` labels, added `Cue #:`, and wired live bidirectional mirroring so any edit in `Basics` updates the `Cue List` immediately and any `Cue List` edit updates `Basics`.
+- **External Start & End Time Inputs (`ui/waveform_widget.py`):** Added `Start:` and `End:` `MM:SS:MS` textboxes above the waveform graph, synced bidirectionally with the drag trim handles.
+
 ## [1.11.1] - 2026-12-07
 ### Fixed
 - **Spacebar Re-Arms After Dropdown Selection (`ui/main_window.py`):** Non-editable `QComboBox` dropdowns no longer block `SPACEBAR ARMED`, and selecting any dropdown item (`activated`) automatically returns focus to `cue_table`.
