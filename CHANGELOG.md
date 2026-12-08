@@ -2,6 +2,11 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.12.1] - 2026-12-08
+### Fixed & Added
+- **FadeCue Level Hold (`media/audio_engine.py`):** Added `fade_hold_db` on `_AudioPipelineHandle` so completed `FadeCue`s hold their target dB level instead of reverting to the original volume on the next 50 Hz tick.
+- **Per-Cue FadeCue Inspector (`ui/main_window.py`):** Added the `Fade Cue` inspector tab with per-cue `Fade Audio Level (dB)`, `Fade Video / Image Opacity (%)`, `Fade Duration`, `Fade Curve`, and `Stop Target Cue When Fade Completes`.
+
 ## [1.12.0] - 2026-12-08
 ### Fixed & Added
 - **Isolated `Armed` Checkboxes & Uniform Row Highlight (`ui/cue_table.py`):** Intercepted `COL_ARMED` left-clicks directly in `CueTableView.mousePressEvent()` so toggling one cue never affects other selected cues, and cleared `QStyle.State_Selected` after painting our uniform full-row fill so all columns (including `Status`) highlight consistently.

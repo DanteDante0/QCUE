@@ -640,12 +640,14 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor = SurfaceEditorWidget(self.video, self)
         self.light_inspector = LightInspectorWidget(self.artnet, self)
         self.group_inspector = GroupInspectorWidget(self)
+        self.fade_inspector = self._build_fade_tab()
 
         self.inspector_tabs.addTab(self.basics_tab, "Basics & Triggers")
         self.inspector_tabs.addTab(self.audio_inspector, "Audio & DSP")
         self.inspector_tabs.addTab(self.surface_editor, "Video Surfaces")
         self.inspector_tabs.addTab(self.light_inspector, "Lighting & Patch")
         self.inspector_tabs.addTab(self.group_inspector, "Group Cue")
+        self.inspector_tabs.addTab(self.fade_inspector, "Fade Cue")
 
         insp_layout.addWidget(self.inspector_tabs)
 
@@ -697,6 +699,66 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.blackout_display_toggled.connect(self._toggle_display_blackout)
 
         self.statusBar().showMessage("QCue ready")
+
+    def _build_fade_tab(self) -> QWidget:
+        w = QWidget()
+        layout = QFormLayout(w)
+        self._syncing_fade = False
+        self.f_audio_chk = QCheckBox("Fade Audio Level (dB)")
+        self.f_audio_db = QDoubleSpinBox()
+        self.f_audio_db.setRange(-60.0, 24.0)
+        self.f_audio_db.setSingleStep(1.0)
+        self.f_audio_db.setValue(-60.0)
+        self.f_audio_db.setSuffix(" dB")
+        self.f_video_chk = QCheckBox("Fade Video / Image Opacity (%)")
+        self.f_video_op = QSpinBox()
+        self.f_video_op.setRange(0, 100)
+        self.f_video_op.setValue(0)
+        self.f_video_op.setSuffix("%")
+        self.f_dur_spin = QSpinBox()
+        self.f_dur_spin.setRange(0, 60000)
+        self.f_dur_spin.setSingleStep(250)
+        self.f_dur_spin.setValue(1500)
+        self.f_dur_spin.setSuffix(" ms")
+        self.f_curve_combo = QComboBox()
+        self.f_curve_combo.addItems(["s_curve", "linear"])
+        self.f_stop_chk = QCheckBox("Stop Target Cue When Fade Completes")
+
+        layout.addRow(self.f_audio_chk, self.f_audio_db)
+        layout.addRow(self.f_video_chk, self.f_video_op)
+        layout.addRow("Fade Duration:", self.f_dur_spin)
+        layout.addRow("Fade Curve:", self.f_curve_combo)
+        layout.addRow("", self.f_stop_chk)
+
+        for sig in (
+            self.f_audio_chk.toggled,
+            self.f_audio_db.valueChanged,
+            self.f_video_chk.toggled,
+            self.f_video_op.valueChanged,
+            self.f_dur_spin.valueChanged,
+            self.f_curve_combo.currentTextChanged,
+            self.f_stop_chk.toggled,
+        ):
+            sig.connect(lambda *_a: self._apply_fade_inspector())
+        return w
+
+    def _apply_fade_inspector(self) -> None:
+        if getattr(self, "_syncing_fade", False):
+            return
+        cue = self._selected_cue()
+        if not isinstance(cue, FadeCue):
+            return
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            self._sync_inspector_to_cue(cue)
+            return
+        cue.audio_volume_db = float(self.f_audio_db.value()) if self.f_audio_chk.isChecked() else None
+        cue.video_opacity = (self.f_video_op.value() / 100.0) if self.f_video_chk.isChecked() else None
+        cue.fade_duration_ms = self.f_dur_spin.value()
+        cue.duration_ms = cue.fade_duration_ms
+        cue.fade_curve = self.f_curve_combo.currentText()
+        cue.stop_target_when_done = self.f_stop_chk.isChecked()
+        self.cue_model.refresh_cue(cue.id)
 
     def _build_basics_tab(self) -> QWidget:
         w = QWidget()
@@ -864,6 +926,19 @@ class ShowCueMainWindow(QMainWindow):
             self.inspector_tabs.setCurrentWidget(self.light_inspector)
         elif isinstance(cue, GroupCue):
             self.inspector_tabs.setCurrentWidget(self.group_inspector)
+        elif isinstance(cue, FadeCue):
+            self._syncing_fade = True
+            try:
+                self.f_audio_chk.setChecked(cue.audio_volume_db is not None)
+                self.f_audio_db.setValue(float(cue.audio_volume_db) if cue.audio_volume_db is not None else -60.0)
+                self.f_video_chk.setChecked(cue.video_opacity is not None)
+                self.f_video_op.setValue(int(round((cue.video_opacity if cue.video_opacity is not None else 0.0) * 100)))
+                self.f_dur_spin.setValue(int(cue.fade_duration_ms or cue.duration_ms))
+                self.f_curve_combo.setCurrentText(cue.fade_curve)
+                self.f_stop_chk.setChecked(bool(cue.stop_target_when_done))
+            finally:
+                self._syncing_fade = False
+            self.inspector_tabs.setCurrentWidget(self.fade_inspector)
 
     @staticmethod
     def _parse_mm_ss_ms(text: str) -> int | None:

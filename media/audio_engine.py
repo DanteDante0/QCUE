@@ -324,6 +324,7 @@ class _AudioPipelineHandle:
     current_pan: float = 0.0
     devamp_armed: bool = False
     active_fade: _AudioFade | None = None
+    fade_hold_db: float | None = None
     loops_completed: int = 0
     xfade_fadein_ms: float = 0.0
     xfade_out_end_ms: float = 0.0
@@ -447,6 +448,7 @@ class AudioEngine:
             handle.state = "PLAYING"
             handle.devamp_armed = False
             handle.active_fade = None
+            handle.fade_hold_db = None
             fi_ms = int(getattr(cue, "fade_in_ms", 0) or 0)
             handle.fade_env = 0.0 if (fi_ms > 0 and start_ms <= float(cue.start_time_ms) + 1.0 and not _is_loop_restart) else 1.0
             handle.slice_counts.clear()
@@ -860,6 +862,9 @@ class AudioEngine:
                         if f.stop_when_done:
                             self.stop_cue(cid)
                             continue
+                        h.fade_hold_db = f.target_db
+                elif h.fade_hold_db is not None:
+                    h.current_db = h.fade_hold_db
                 else:
                     h.current_db = float(getattr(h.cue, "gain_db", 0.0)) + interpolate_volume_db(h.cue.volume_points, pos_ms)
 
