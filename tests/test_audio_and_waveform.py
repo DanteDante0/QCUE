@@ -546,6 +546,44 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertEqual(cue.fx["compressor"]["makeup_db"], 14.0)
         self.assertEqual(insp.comp_makeup_lbl.text(), "+14 dB")
 
+    def test_peak_limiter_curve_ceiling_attack_and_gst_pipeline(self) -> None:
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        from ui.waveform_widget import AudioInspectorWidget, evaluate_limiter_transfer_db
+
+        _app = QApplication.instance() or QApplication([])
+        cue = AudioCue(name="PeakLim", file_path="/tmp/test.wav", duration_ms=5000, end_time_ms=5000)
+        cue.fx["compressor"]["enabled"] = True
+        cue.fx["compressor"]["threshold_db"] = -18.0
+        cue.fx["compressor"]["ceiling_db"] = -1.5
+        cue.fx["compressor"]["makeup_db"] = 10.0
+        cue.fx["compressor"]["attack_ms"] = 8.0
+
+        # Transfer curve boosts quiet input by makeup gain and clamps hot peaks at ceiling_db
+        self.assertAlmostEqual(evaluate_limiter_transfer_db(cue.fx["compressor"], -40.0), -30.0)
+        self.assertLessEqual(evaluate_limiter_transfer_db(cue.fx["compressor"], 0.0), -1.5)
+
+        pstr = build_gst_pipeline_string(cue, "/tmp/test.wav")
+        self.assertIn("audiodynamic name=cue_limiter", pstr)
+
+        insp = AudioInspectorWidget(AudioEngine())
+        insp.resize(900, 340)
+        insp.comp_curve.resize(260, 120)
+        insp.bind_cue(cue)
+
+        # Attack slider updates attack_ms (slider uses tenths of ms)
+        insp.comp_attack_slider.setValue(250)
+        self.assertAlmostEqual(cue.fx["compressor"]["attack_ms"], 25.0)
+
+        # Dragging DynamicsCurveWidget updates both threshold_db and ceiling_db
+        dest = QPointF(insp.comp_curve._db_to_x(-24.0), insp.comp_curve._db_to_y(-3.0))
+        insp.comp_curve.mousePressEvent(QMouseEvent(QMouseEvent.MouseButtonPress, dest, dest, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        insp.comp_curve.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, dest, dest, Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        insp.comp_curve.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, dest, dest, Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+        self.assertAlmostEqual(cue.fx["compressor"]["threshold_db"], -24.0, delta=0.6)
+        self.assertAlmostEqual(cue.fx["compressor"]["ceiling_db"], -3.0, delta=0.6)
+
 
 if __name__ == "__main__":
     unittest.main()

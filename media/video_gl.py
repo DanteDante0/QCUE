@@ -13,7 +13,7 @@ import time
 from typing import Any, Callable
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -502,6 +502,82 @@ def _create_video_gst_pipeline(media_path: Path, deinterlace: bool = False) -> t
     return pipeline, vsink
 
 
+def proxy_video_path(media_path: Path, project_root: Path | None = None) -> Path:
+    """Return cache path for a tiny 320p all-intra preview proxy in .showcue_cache/."""
+    src = Path(media_path).resolve()
+    try:
+        mtime_ns = src.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+    digest = hashlib.sha1(f"{src}:{mtime_ns}".encode("utf-8")).hexdigest()[:10]
+    root = Path(project_root).resolve() if project_root else src.parent
+    return root / ".showcue_cache" / f"{src.stem}_{digest}_proxy.mp4"
+
+
+_PROXY_JOBS: set[str] = set()
+
+
+def ensure_preview_proxy_async(
+    media_path: Path,
+    project_root: Path | None = None,
+    on_ready: Callable[[Path], None] | None = None,
+) -> Path | None:
+    """Return existing 320p keyframe-every-frame proxy, or build it asynchronously in background."""
+    p_path = proxy_video_path(media_path, project_root)
+    if p_path.exists():
+        return p_path
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not media_path.exists():
+        return None
+    key = str(p_path)
+    if key in _PROXY_JOBS:
+        return None
+    _PROXY_JOBS.add(key)
+
+    def _worker() -> None:
+        try:
+            p_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p_path.with_suffix(".tmp.mp4")
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(media_path),
+                    "-vf",
+                    "scale=320:-2",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-crf",
+                    "28",
+                    "-g",
+                    "1",
+                    "-an",
+                    str(tmp),
+                ],
+                capture_output=True,
+                timeout=60.0,
+                check=False,
+            )
+            if proc.returncode == 0 and tmp.exists():
+                tmp.replace(p_path)
+                if on_ready is not None:
+                    on_ready(p_path)
+            elif tmp.exists():
+                tmp.unlink(missing_ok=True)
+        except (subprocess.SubprocessError, OSError):
+            pass
+        finally:
+            _PROXY_JOBS.discard(key)
+
+    threading.Thread(target=_worker, daemon=True, name="ShowCueProxyGen").start()
+    return None
+
+
 def extract_video_thumbnail(media_path: Path, pos_sec: float = 0.2) -> QImage | None:
     """Decode a single preview frame via ffmpeg at pos_sec for instant preview & scrubbing."""
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -953,8 +1029,9 @@ def transform_layer_image(
     crop_right: float = 0.0,
     translate_x: float = 0.0,
     translate_y: float = 0.0,
+    target_aspect: float | None = None,
 ) -> QImage:
-    """Apply crop (T/B/L/R), translation (X/Y), and scale, rotate, and flip cleanly."""
+    """Apply aspect-preserving canvas fit, crop (T/B/L/R), translation (X/Y), scale, rotate, and flip."""
     sx = max(0.05, min(5.0, float(scale_x))) * (-1.0 if flip_h else 1.0)
     sy = max(0.05, min(5.0, float(scale_y))) * (-1.0 if flip_v else 1.0)
     rot = float(rotation_deg)
@@ -966,19 +1043,37 @@ def transform_layer_image(
     cb = max(0.0, min(0.48, float(crop_bottom)))
     has_crop = (cl > 1e-4 or cr > 1e-4 or ct > 1e-4 or cb > 1e-4)
     has_trans = (abs(tx_n) > 1e-4 or abs(ty_n) > 1e-4)
-    if abs(sx - 1.0) < 1e-4 and abs(sy - 1.0) < 1e-4 and abs(rot) < 0.01 and not has_crop and not has_trans:
-        return img
+
     w, h = img.width(), img.height()
-    out = QImage(w, h, QImage.Format_RGBA8888)
+    if w <= 0 or h <= 0:
+        return img
+    img_aspect = w / float(h)
+    need_aspect_pad = target_aspect is not None and abs(img_aspect - target_aspect) > 0.02
+
+    if abs(sx - 1.0) < 1e-4 and abs(sy - 1.0) < 1e-4 and abs(rot) < 0.01 and not has_crop and not has_trans and not need_aspect_pad:
+        return img
+
+    if need_aspect_pad and target_aspect is not None:
+        if img_aspect < target_aspect:
+            ch = h
+            cw = max(w, int(round(h * target_aspect)))
+        else:
+            cw = w
+            ch = max(h, int(round(w / max(0.1, target_aspect))))
+    else:
+        cw, ch = w, h
+
+    out = QImage(cw, ch, QImage.Format_RGBA8888)
     out.fill(QColor(0, 0, 0, 0))
     crop_w = max(0.0, (1.0 - cl - cr) * w)
     crop_h = max(0.0, (1.0 - ct - cb) * h)
     if crop_w < 1.0 or crop_h < 1.0:
         return out
+
     p = QPainter(out)
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.SmoothPixmapTransform)
-    p.translate(w / 2.0 + tx_n * w, h / 2.0 + ty_n * h)
+    p.translate(cw / 2.0 + tx_n * cw, ch / 2.0 + ty_n * ch)
     p.rotate(rot)
     p.scale(sx, sy)
     p.translate(-w / 2.0, -h / 2.0)
@@ -1189,6 +1284,7 @@ def paint_surfaces_onto_qpainter(
                 crop_right=float(getattr(cue, "crop_right", 0.0)),
                 translate_x=float(getattr(cue, "translate_x", 0.0)),
                 translate_y=float(getattr(cue, "translate_y", 0.0)),
+                target_aspect=rect.width() / max(1.0, rect.height()),
             )
             _draw_image_warped_to_surface(painter, rect, surf, img_to_draw)
         else:
@@ -1293,7 +1389,9 @@ class StageOutputWindow(QOpenGLWidget):
 
 
 class StagePreviewWidget(QWidget):
-    """Operator thumbnail preview matching output display aspect, with live & offline scrub preview."""
+    """Operator thumbnail preview matching output display aspect, with fast 320p proxy video scrub."""
+
+    _frame_ready = Signal(str, object)
 
     def __init__(self, manager: VideoStageManager, parent=None) -> None:
         super().__init__(parent)
@@ -1303,6 +1401,12 @@ class StagePreviewWidget(QWidget):
         self._preview_cue: VideoCue | ImageCue | TextCue | None = None
         self._preview_image: QImage | None = None
         self._preview_sig: str = ""
+        self._pending_vid_req: tuple[Path, Path | None, float, str] | None = None
+        self._scrub_timer = QTimer(self)
+        self._scrub_timer.setSingleShot(True)
+        self._scrub_timer.setInterval(40)
+        self._scrub_timer.timeout.connect(self._run_async_video_frame)
+        self._frame_ready.connect(self._on_async_frame_ready)
         self.setMinimumSize(240, 135)
 
     def set_show(self, show: Show) -> None:
@@ -1312,6 +1416,26 @@ class StagePreviewWidget(QWidget):
     def set_display_index(self, idx: int) -> None:
         self._display_index = max(0, int(idx))
         self.update()
+
+    def _on_async_frame_ready(self, sig: str, img_obj: object) -> None:
+        if sig == self._preview_sig and isinstance(img_obj, QImage):
+            self._preview_image = img_obj
+            self.update()
+
+    def _run_async_video_frame(self) -> None:
+        req = self._pending_vid_req
+        if req is None:
+            return
+        resolved, project_root, pos_sec, sig = req
+        proxy = ensure_preview_proxy_async(resolved, project_root=project_root)
+        target_path = proxy if (proxy is not None and proxy.exists()) else resolved
+
+        def _fetch() -> None:
+            img = extract_video_thumbnail(target_path, pos_sec=pos_sec)
+            if img is not None:
+                self._frame_ready.emit(sig, img)
+
+        threading.Thread(target=_fetch, daemon=True, name="ShowCuePreviewScrub").start()
 
     def set_preview_cue(
         self,
@@ -1348,12 +1472,19 @@ class StagePreviewWidget(QWidget):
             bucket_ms = int(round(max(0.0, float(scrub_pos_ms))))
             sig = f"vid:{resolved}:{bucket_ms}"
             if sig != self._preview_sig:
-                self._preview_image = (
-                    extract_video_thumbnail(resolved, pos_sec=bucket_ms / 1000.0)
-                    if (resolved and resolved.exists())
-                    else None
-                )
                 self._preview_sig = sig
+                if resolved and resolved.exists():
+                    proxy = ensure_preview_proxy_async(resolved, project_root=project_root)
+                    if proxy is not None and proxy.exists():
+                        self._pending_vid_req = (resolved, project_root, bucket_ms / 1000.0, sig)
+                        self._scrub_timer.start()
+                    elif self._preview_image is None:
+                        self._preview_image = extract_video_thumbnail(resolved, pos_sec=bucket_ms / 1000.0)
+                    else:
+                        self._pending_vid_req = (resolved, project_root, bucket_ms / 1000.0, sig)
+                        self._scrub_timer.start()
+                else:
+                    self._preview_image = None
         self.update()
 
     def target_aspect_ratio(self) -> float:
@@ -1413,6 +1544,7 @@ class StagePreviewWidget(QWidget):
                         crop_right=float(getattr(cue, "crop_right", 0.0)),
                         translate_x=float(getattr(cue, "translate_x", 0.0)),
                         translate_y=float(getattr(cue, "translate_y", 0.0)),
+                        target_aspect=ar,
                     )
                     _draw_image_warped_to_surface(painter, stage_rect, surf, img_to_draw)
                     painter.restore()

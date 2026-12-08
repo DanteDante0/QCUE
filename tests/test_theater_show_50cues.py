@@ -151,7 +151,7 @@ class TheaterShow50CueTests(unittest.TestCase):
             self.assertEqual(eng.get_state(g_a.id), CueState.RUNNING)
             clk.advance_ms(60)
             eng.tick()
-            self.assertEqual(eng.get_state(g_a.id), CueState.COMPLETED)
+            self.assertEqual(eng.get_state(g_a.id), CueState.LOADED)
             self.assertEqual(eng.get_state(g_b.id), CueState.RUNNING)
 
             # Panic under load -> smooth fade -> double Escape hard blackout

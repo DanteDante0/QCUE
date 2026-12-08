@@ -50,9 +50,9 @@ class GroupingTimelinePlaylistTests(unittest.TestCase):
 
         clk.advance_ms(120)
         eng.tick()
-        self.assertEqual(eng.get_state(c1.id), CueState.COMPLETED)
-        self.assertEqual(eng.get_state(c2.id), CueState.COMPLETED)
-        self.assertEqual(eng.get_state(grp.id), CueState.COMPLETED)
+        self.assertEqual(eng.get_state(c1.id), CueState.LOADED)
+        self.assertEqual(eng.get_state(c2.id), CueState.LOADED)
+        self.assertEqual(eng.get_state(grp.id), CueState.LOADED)
 
         # Stopping a running Timeline Group stops active children and auto-loads them ready to re-fire
         eng.trigger_out_of_band(grp.id)
@@ -83,13 +83,13 @@ class GroupingTimelinePlaylistTests(unittest.TestCase):
 
         clk.advance_ms(70)
         eng.tick()
-        self.assertEqual(eng.get_state(p1.id), CueState.COMPLETED)
+        self.assertEqual(eng.get_state(p1.id), CueState.LOADED)
         self.assertEqual(eng.get_state(p2.id), CueState.RUNNING)
 
         # Looping Playlist wraps back to Track 1 automatically
         clk.advance_ms(70)
         eng.tick()
-        self.assertEqual(eng.get_state(p2.id), CueState.COMPLETED)
+        self.assertEqual(eng.get_state(p2.id), CueState.LOADED)
         self.assertEqual(eng.get_state(p1.id), CueState.RUNNING)
 
     def test_cue_table_grouping_collapse_and_group_inspector_ui(self) -> None:

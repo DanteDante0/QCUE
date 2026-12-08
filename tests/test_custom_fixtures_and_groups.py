@@ -115,8 +115,51 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         li._remove_member_from_group()
         self.assertEqual(li.group_members_list.count(), before_count)
 
+        # 1-click group_checklist toggles fixture membership cleanly
+        from PySide6.QtCore import Qt
+
+        self.assertGreater(li.group_checklist.count(), 0)
+        first_item = li.group_checklist.item(0)
+        fx_id = first_item.data(Qt.UserRole)
+        was_checked = first_item.checkState() == Qt.Checked
+        first_item.setCheckState(Qt.Unchecked if was_checked else Qt.Checked)
+        grp_obj = next(g for g in win.engine.show.fixture_groups if g.id == li.groups_list.currentItem().data(Qt.UserRole))
+        if was_checked:
+            self.assertNotIn(fx_id, grp_obj.channel_nums)
+        else:
+            self.assertIn(fx_id, grp_obj.channel_nums)
+
+        # Quick add/remove group buttons on Patch Fixtures tab
+        li.patch_table.selectRow(0)
+        li.quick_add_grp_btn.click()
+        li.quick_rem_grp_btn.click()
+
         li._select_group_fixtures()
         self.assertGreaterEqual(len(li._selected_channels), 1)
+        win.close()
+
+    def test_cue_hotkey_trigger_fires_when_spacebar_armed(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import CueState, LightCue
+        from ui.main_window import ShowCueMainWindow
+
+        _app = QApplication.instance() or QApplication([])
+        win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        lc = LightCue(number="90", name="HotkeyCue", duration_ms=5000, hotkey="9")
+        win.engine.show.cues.insert(0, lc)
+        win.cue_model.refresh_all()
+        win.cue_table.setFocus()
+        _app.processEvents()
+        self.assertTrue(win._is_spacebar_armed())
+
+        ev = QKeyEvent(QKeyEvent.KeyPress, Qt.Key_9, Qt.NoModifier, "9")
+        handled = win.eventFilter(win.cue_table, ev)
+        self.assertTrue(handled)
+        self.assertEqual(win.engine.get_state(lc.id), CueState.RUNNING)
+        win.engine.stop_cue(lc.id)
         win.close()
 
 

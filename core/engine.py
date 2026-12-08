@@ -655,6 +655,10 @@ class CueEngine:
         if cue.follow_mode == FollowMode.AUTO_FOLLOW.value:
             self._trigger_follow_after(cue, now_ns)
 
+        # Reset completed cue back to LOADED for immediate retesting during show setup
+        if rt.state == CueState.COMPLETED:
+            self.load_cue(cue.id)
+
     def _trigger_follow_after(self, cue: BaseCue, now_ns: int) -> None:
         idx = self._show.cue_index(cue.id)
         if idx < 0:

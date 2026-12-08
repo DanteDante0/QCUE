@@ -90,7 +90,14 @@ def default_audio_fx() -> dict[str, Any]:
             {"enabled": False, "freq_hz": 3500.0, "bandwidth_hz": 500.0, "gain_db": 0.0},
             {"enabled": False, "freq_hz": 10000.0, "bandwidth_hz": 1500.0, "gain_db": 0.0},
         ],
-        "compressor": {"enabled": False, "threshold_db": -12.0, "ratio": 3.0, "makeup_db": 0.0},
+        "compressor": {
+            "enabled": False,
+            "threshold_db": -12.0,
+            "ceiling_db": -0.3,
+            "ratio": 3.0,
+            "makeup_db": 0.0,
+            "attack_ms": 5.0,
+        },
         "delay": {"enabled": False, "delay_ms": 250, "feedback": 0.3, "mix": 0.2},
         "reverb": {"enabled": False, "room_size": 0.5, "damping": 0.5, "wet_dry": 0.3},
     }

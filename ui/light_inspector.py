@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -427,11 +428,14 @@ class LightInspectorWidget(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(8)
 
-        # Left column: Instant Patcher + Patch Table + Dedicated Fixture Groups Panel
-        left_col = QVBoxLayout()
+        # Left column: Spacious 2-tab Patcher & Groups + Quick-Assign & Checkable Membership
+        left_tabs = QTabWidget()
 
-        patch_box = QGroupBox("Fixture Patch & Custom Profiles")
-        patch_layout = QVBoxLayout(patch_box)
+        # Tab A: Fixture Patch & Quick Group Assignment
+        patch_tab = QWidget()
+        patch_layout = QVBoxLayout(patch_tab)
+        patch_layout.setContentsMargins(6, 6, 6, 6)
+        patch_layout.setSpacing(5)
 
         patch_row1 = QHBoxLayout()
         patch_row2 = QHBoxLayout()
@@ -449,8 +453,8 @@ class LightInspectorWidget(QWidget):
         self.next_free_btn = QPushButton("Next Free")
         self.label_edit = QLineEdit()
         self.label_edit.setPlaceholderText("Fixture Label")
-        self.add_patch_btn = QPushButton("Add")
-        self.remove_patch_btn = QPushButton("Remove")
+        self.add_patch_btn = QPushButton("+ Add")
+        self.remove_patch_btn = QPushButton("- Remove")
 
         patch_row1.addWidget(self.profile_combo, 1)
         patch_row1.addWidget(self.new_profile_btn)
@@ -474,6 +478,17 @@ class LightInspectorWidget(QWidget):
         self.patch_table.setMinimumWidth(220)
         patch_layout.addWidget(self.patch_table, 1)
 
+        # Quick add/remove selected fixtures to/from any existing group right from Patch tab
+        quick_grp_row = QHBoxLayout()
+        self.quick_group_combo = QComboBox()
+        self.quick_add_grp_btn = QPushButton("+ Add to Group")
+        self.quick_rem_grp_btn = QPushButton("- Remove from Group")
+        quick_grp_row.addWidget(QLabel("Group:"))
+        quick_grp_row.addWidget(self.quick_group_combo, 1)
+        quick_grp_row.addWidget(self.quick_add_grp_btn)
+        quick_grp_row.addWidget(self.quick_rem_grp_btn)
+        patch_layout.addLayout(quick_grp_row)
+
         gm_row = QHBoxLayout()
         self.locate_btn = QPushButton("Locate / Highlight")
         self.locate_btn.setCheckable(True)
@@ -482,50 +497,62 @@ class LightInspectorWidget(QWidget):
         self.gm_slider.setRange(0, 100)
         self.gm_slider.setValue(100)
         enable_right_click_reset(self.gm_slider, 100)
+        self.popout_btn = QPushButton("Pop-Out Window")
+        self.popout_btn.setToolTip("Open spacious external window for available fixtures, groups, export & update cue")
         gm_row.addWidget(self.locate_btn)
         gm_row.addWidget(self.gm_label)
         gm_row.addWidget(self.gm_slider, 1)
+        gm_row.addWidget(self.popout_btn)
         patch_layout.addLayout(gm_row)
-        left_col.addWidget(patch_box, 3)
+        left_tabs.addTab(patch_tab, "Patch Fixtures")
 
-        # Dedicated intuitive Fixture Groups Panel
-        grp_box = QGroupBox("Fixture Groups (Manage & Inspect Assigned Fixtures)")
-        grp_main = QHBoxLayout(grp_box)
+        # Tab B: Fixture Groups (Groups list + Assigned Members + 1-click Checkable Membership)
+        grp_tab = QWidget()
+        grp_main = QHBoxLayout(grp_tab)
+        grp_main.setContentsMargins(6, 6, 6, 6)
 
         grp_left = QVBoxLayout()
         self.groups_list = QListWidget()
         self.groups_list.setMinimumWidth(110)
         grp_btns = QHBoxLayout()
-        self.new_group_btn = QPushButton("+Grp")
+        self.new_group_btn = QPushButton("+ New")
         self.rename_group_btn = QPushButton("Rename")
-        self.del_group_btn = QPushButton("Del")
-        self.popout_btn = QPushButton("Pop-Out Fixtures & Groups")
-        self.popout_btn.setToolTip("Open spacious external window for available fixtures, groups, export & update cue")
+        self.del_group_btn = QPushButton("Delete")
         for b in (self.new_group_btn, self.rename_group_btn, self.del_group_btn):
             grp_btns.addWidget(b)
+        grp_left.addWidget(QLabel("Groups:"))
         grp_left.addWidget(self.groups_list, 1)
         grp_left.addLayout(grp_btns)
-        grp_left.addWidget(self.popout_btn)
 
         grp_right = QVBoxLayout()
         self.group_members_label = QLabel("Assigned Fixtures:")
         self.group_members_list = QListWidget()
         self.group_members_list.setMinimumWidth(120)
         mem_btns = QHBoxLayout()
-        self.assign_sel_btn = QPushButton("+Assign")
-        self.unassign_btn = QPushButton("-Remove")
-        self.select_group_btn = QPushButton("Select")
+        self.assign_sel_btn = QPushButton("+ Sel")
+        self.assign_sel_btn.setToolTip("Assign selected patched fixture(s) to this group")
+        self.unassign_btn = QPushButton("- Rem")
+        self.unassign_btn.setToolTip("Remove selected member from this group")
+        self.select_group_btn = QPushButton("Select All")
         for b in (self.assign_sel_btn, self.unassign_btn, self.select_group_btn):
+            b.setMinimumWidth(44)
             mem_btns.addWidget(b)
         grp_right.addWidget(self.group_members_label)
         grp_right.addWidget(self.group_members_list, 1)
         grp_right.addLayout(mem_btns)
 
+        grp_check_col = QVBoxLayout()
+        grp_check_col.addWidget(QLabel("Membership:"))
+        self.group_checklist = QListWidget()
+        self.group_checklist.setMinimumWidth(95)
+        grp_check_col.addWidget(self.group_checklist, 1)
+
         grp_main.addLayout(grp_left, 1)
         grp_main.addLayout(grp_right, 1)
-        left_col.addWidget(grp_box, 2)
+        grp_main.addLayout(grp_check_col, 1)
+        left_tabs.addTab(grp_tab, "Fixture Groups")
 
-        root.addLayout(left_col, 4)
+        root.addWidget(left_tabs, 4)
 
         # Middle column: Dimmer + HSV Wheel + RGBWAUV + Dynamic Extra/Effect Channels (Strobe, Sound Mode, etc.)
         mid_box = QGroupBox("Dimmer, Color & Effects")
@@ -605,6 +632,9 @@ class LightInspectorWidget(QWidget):
         self.assign_sel_btn.clicked.connect(self._assign_selected_to_group)
         self.unassign_btn.clicked.connect(self._remove_member_from_group)
         self.select_group_btn.clicked.connect(self._select_group_fixtures)
+        self.quick_add_grp_btn.clicked.connect(self._quick_add_selected_to_group)
+        self.quick_rem_grp_btn.clicked.connect(self._quick_remove_selected_from_group)
+        self.group_checklist.itemChanged.connect(self._on_group_checklist_changed)
         self.popout_btn.clicked.connect(self._open_fixtures_groups_window)
         self._popout_dlg: FixturesGroupsDialog | None = None
 
@@ -725,6 +755,7 @@ class LightInspectorWidget(QWidget):
             prev_id = self.groups_list.currentItem().data(Qt.UserRole)
 
         self.groups_list.clear()
+        self.quick_group_combo.clear()
         if self._show is None:
             return
         target_row = 0
@@ -732,6 +763,7 @@ class LightInspectorWidget(QWidget):
             item = QListWidgetItem(f"{grp.name} ({len(grp.channel_nums)} fixtures)")
             item.setData(Qt.UserRole, grp.id)
             self.groups_list.addItem(item)
+            self.quick_group_combo.addItem(grp.name, grp.id)
             if grp.id == prev_id:
                 target_row = idx
         if self._show.fixture_groups:
@@ -749,9 +781,12 @@ class LightInspectorWidget(QWidget):
 
     def _refresh_group_members(self) -> None:
         self.group_members_list.clear()
+        self.group_checklist.blockSignals(True)
+        self.group_checklist.clear()
         grp = self._current_group()
         if grp is None or self._show is None:
-            self.group_members_label.setText("Assigned Fixtures:")
+            self.group_members_label.setText("Assigned Fixtures: (select a group)")
+            self.group_checklist.blockSignals(False)
             return
         self.group_members_label.setText(f"Assigned to '{grp.name}':")
         patch_map = {fx.channel_num: fx for fx in self._show.patch}
@@ -761,6 +796,56 @@ class LightInspectorWidget(QWidget):
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, ch_num)
             self.group_members_list.addItem(item)
+
+        # Populate 1-click checkable membership list for ALL patched fixtures
+        for fx in self._show.patch:
+            chk_item = QListWidgetItem(f"Ch {fx.channel_num}: {fx.label}")
+            chk_item.setFlags(chk_item.flags() | Qt.ItemIsUserCheckable)
+            chk_item.setCheckState(Qt.Checked if fx.channel_num in grp.channel_nums else Qt.Unchecked)
+            chk_item.setData(Qt.UserRole, fx.channel_num)
+            self.group_checklist.addItem(chk_item)
+        self.group_checklist.blockSignals(False)
+
+    def _on_group_checklist_changed(self, item: QListWidgetItem) -> None:
+        grp = self._current_group()
+        if grp is None or self._locked:
+            return
+        ch_num = int(item.data(Qt.UserRole))
+        if item.checkState() == Qt.Checked:
+            if ch_num not in grp.channel_nums:
+                grp.channel_nums.append(ch_num)
+        else:
+            grp.channel_nums = [c for c in grp.channel_nums if c != ch_num]
+        self._refresh_groups(select_group_id=grp.id)
+        self._refresh_patch_table()
+        self.show_modified.emit()
+
+    def _quick_add_selected_to_group(self) -> None:
+        if self._show is None or self._locked or not self._selected_channels:
+            return
+        gid = self.quick_group_combo.currentData()
+        grp = next((g for g in self._show.fixture_groups if g.id == gid), None)
+        if grp is None:
+            return
+        for ch_num in self._selected_channels:
+            if ch_num not in grp.channel_nums:
+                grp.channel_nums.append(ch_num)
+        self._refresh_groups(select_group_id=grp.id)
+        self._refresh_patch_table()
+        self.show_modified.emit()
+
+    def _quick_remove_selected_from_group(self) -> None:
+        if self._show is None or self._locked or not self._selected_channels:
+            return
+        gid = self.quick_group_combo.currentData()
+        grp = next((g for g in self._show.fixture_groups if g.id == gid), None)
+        if grp is None:
+            return
+        sel_set = set(self._selected_channels)
+        grp.channel_nums = [c for c in grp.channel_nums if c not in sel_set]
+        self._refresh_groups(select_group_id=grp.id)
+        self._refresh_patch_table()
+        self.show_modified.emit()
 
     def _create_group(self) -> None:
         if self._show is None or self._locked:

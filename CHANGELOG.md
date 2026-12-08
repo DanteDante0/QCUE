@@ -2,6 +2,15 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.0] - 2026-12-07
+### Fixed & Added
+- **Unstretched Alpha Image Rotation (`media/video_gl.py`):** `transform_layer_image()` now accepts `target_aspect` and pads non-matching source images into a transparent target-aspect canvas before rotation so rotating alpha PNGs inside `16:9` surfaces never stretches or skews proportions.
+- **Auto-Reset Completed Cues to Loaded (`core/engine.py`):** `_complete_cue()` now calls `load_cue(cue.id)` on finished cues so completed cues immediately return to `Loaded` state for fast retesting during show setup.
+- **Adobe Audition-Style Peak Limiter (`core/show_model.py`, `media/audio_engine.py`, `ui/waveform_widget.py`):** Replaced the basic compressor with `DynamicsCurveWidget` (interactive Input/Output transfer curve, draggable Threshold/Ceiling node, live Gain Reduction & Output meter, Attack ms slider, Makeup Boost, and true brickwall `audiodynamic name=cue_limiter` ceiling stage).
+- **Reliable Cue Hotkey Triggers (`ui/main_window.py`):** Installed a window-level `eventFilter()` so assigned cue hotkeys (e.g. `9`) fire `trigger_out_of_band(..., source="hotkey")` reliably whenever `Spacebar Armed` is enabled and no text editor has focus.
+- **Reworked Lighting Patch & Group Management (`ui/light_inspector.py`):** Split the left column into spacious `Patch Fixtures` (with quick `+ Add to Group` / `- Remove from Group` controls) and `Fixture Groups` tabs (with a 1-click checkable `group_checklist` to add or remove any fixture from the selected group).
+- **Lag-Free Video Scrub Proxy Cache (`media/video_gl.py`):** Added `proxy_video_path()`, background 320p intra-only (`-g 1`) MP4 proxy generation in `.showcue_cache/`, and 40ms debounced async frame decoding in `StagePreviewWidget` for smooth, low-CPU stage preview scrubbing.
+
 ## [1.9.2] - 2026-12-07
 ### Fixed & Added
 - **Panic Auto-Exits Fullscreen Stage Output (`media/video_gl.py`):** `VideoStageManager.hard_blackout()` now triggers `_on_visual_idle()` so single-Esc panic fade completion and double-Esc hard blackout automatically exit fullscreen and hide `StageOutputWindow` instead of leaving the main display black.

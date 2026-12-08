@@ -90,6 +90,140 @@ def evaluate_eq_response_db(fx: dict[str, Any], freq_hz: float) -> float:
     return max(-24.0, min(24.0, total_db))
 
 
+def evaluate_limiter_transfer_db(comp: dict[str, Any], input_db: float) -> float:
+    """Adobe Audition-style Peak Limiter / Dynamics transfer function (-48..0 dB in -> out)."""
+    x = max(-48.0, min(0.0, float(input_db)))
+    if not comp.get("enabled"):
+        return x
+    thresh = float(comp.get("threshold_db", -12.0))
+    ratio = max(1.0, float(comp.get("ratio", 3.0)))
+    makeup = float(comp.get("makeup_db", 0.0))
+    ceiling = float(comp.get("ceiling_db", -0.3))
+    y = x if x <= thresh else thresh + (x - thresh) / ratio
+    y += makeup
+    return max(-48.0, min(ceiling, y))
+
+
+class DynamicsCurveWidget(QWidget):
+    """Adobe Audition-style Peak Limiter transfer curve with draggable Threshold/Ceiling & GR meter."""
+
+    dynamics_changed = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(105)
+        self._comp: dict[str, Any] | None = None
+        self._dragging = False
+        self._live_in_db: float = -48.0
+
+    def set_comp(self, comp: dict[str, Any] | None) -> None:
+        self._comp = comp
+        self.update()
+
+    def set_live_input_db(self, db: float) -> None:
+        self._live_in_db = max(-48.0, min(0.0, float(db)))
+        self.update()
+
+    def _db_to_x(self, db: float) -> float:
+        w = max(20.0, self.width() - 32.0)
+        return 8.0 + ((max(-48.0, min(0.0, db)) + 48.0) / 48.0) * w
+
+    def _x_to_db(self, x: float) -> float:
+        w = max(20.0, self.width() - 32.0)
+        norm = max(0.0, min(1.0, (x - 8.0) / w))
+        return round(-48.0 + norm * 48.0, 1)
+
+    def _db_to_y(self, db: float) -> float:
+        h = max(20.0, self.height() - 16.0)
+        norm = (0.0 - max(-48.0, min(0.0, db))) / 48.0
+        return 8.0 + norm * h
+
+    def _y_to_db(self, y: float) -> float:
+        h = max(20.0, self.height() - 16.0)
+        norm = max(0.0, min(1.0, (y - 8.0) / h))
+        return round(0.0 - norm * 48.0, 1)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor("#040605"))
+
+        # Grid & 1:1 unity reference
+        p.setPen(QPen(QColor("#141C17"), 1))
+        for db in (-36.0, -24.0, -12.0):
+            gx, gy = self._db_to_x(db), self._db_to_y(db)
+            p.drawLine(int(gx), 8, int(gx), self.height() - 8)
+            p.drawLine(8, int(gy), self.width() - 24, int(gy))
+        p.setPen(QPen(QColor("#34443A"), 1, Qt.DashLine))
+        p.drawLine(
+            int(self._db_to_x(-48.0)),
+            int(self._db_to_y(-48.0)),
+            int(self._db_to_x(0.0)),
+            int(self._db_to_y(0.0)),
+        )
+
+        comp = self._comp or {}
+        path = QPainterPath()
+        steps = 48
+        for i in range(steps + 1):
+            in_db = -48.0 + i
+            out_db = evaluate_limiter_transfer_db(comp, in_db)
+            pt = QPointF(self._db_to_x(in_db), self._db_to_y(out_db))
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        c_col = QColor("#50C878") if comp.get("enabled") else QColor("#4D5E53")
+        p.setPen(QPen(c_col, 2.2))
+        p.drawPath(path)
+
+        # Ceiling horizontal dashed line & draggable Threshold/Ceiling node
+        thresh = float(comp.get("threshold_db", -12.0))
+        ceiling = float(comp.get("ceiling_db", -0.3))
+        cy = self._db_to_y(ceiling)
+        p.setPen(QPen(QColor("#FF3B30"), 1.2, Qt.DashLine))
+        p.drawLine(8, int(cy), self.width() - 24, int(cy))
+
+        tx = self._db_to_x(thresh)
+        p.setBrush(QColor("#FFD166"))
+        p.setPen(QPen(QColor("#000000"), 1.5))
+        p.drawEllipse(QPointF(tx, cy), 5.5, 5.5)
+
+        # Right-side Output / Gain-Reduction visual feedback bar
+        bar_x = self.width() - 18
+        bar_h = max(10, self.height() - 16)
+        p.fillRect(bar_x, 8, 12, bar_h, QColor("#101713"))
+        out_live = evaluate_limiter_transfer_db(comp, self._live_in_db)
+        gr = max(0.0, self._live_in_db + float(comp.get("makeup_db", 0.0)) - out_live) if comp.get("enabled") else 0.0
+        out_frac = max(0.0, min(1.0, (out_live + 48.0) / 48.0))
+        fill_h = int(bar_h * out_frac)
+        p.fillRect(bar_x + 1, 8 + bar_h - fill_h, 5, fill_h, QColor("#50C878"))
+        gr_h = int(bar_h * min(1.0, gr / 24.0))
+        p.fillRect(bar_x + 7, 8, 4, gr_h, QColor("#FF9F1C"))
+
+    def mousePressEvent(self, event) -> None:
+        if self._comp is None or event.button() != Qt.LeftButton:
+            return
+        self._dragging = True
+        self._apply_pos(event.position())
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging and self._comp is not None:
+            self._apply_pos(event.position())
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._dragging = False
+
+    def _apply_pos(self, pos: QPointF) -> None:
+        if self._comp is None:
+            return
+        self._comp["enabled"] = True
+        self._comp["threshold_db"] = max(-40.0, min(0.0, self._x_to_db(pos.x())))
+        self._comp["ceiling_db"] = max(-24.0, min(0.0, self._y_to_db(pos.y())))
+        self.dynamics_changed.emit()
+        self.update()
+
+
 class ParametricEQWidget(QWidget):
     """Compact interactive 20Hz-20kHz logarithmic Parametric EQ curve editor."""
 
@@ -984,20 +1118,32 @@ class AudioInspectorWidget(QWidget):
         pitch_form.addRow("", self.pitch_reset_btn)
         self.dsp_tabs.addTab(pitch_tab, "Pitch")
 
-        # Tab 4: Compressor / Limiter + Makeup Gain
+        # Tab 4: Adobe Audition-style Peak Limiter + Visual Transfer Curve + Attack / Makeup / Ceiling
         comp_tab = QWidget()
-        comp_form = QFormLayout(comp_tab)
-        self.comp_chk = self._make_toggle_btn("Enable Compressor")
+        comp_l = QVBoxLayout(comp_tab)
+        comp_l.setContentsMargins(4, 4, 4, 4)
+        self.comp_curve = DynamicsCurveWidget()
+        comp_l.addWidget(self.comp_curve, 1)
+        comp_form = QFormLayout()
+        comp_form.setContentsMargins(2, 2, 2, 2)
+        self.comp_chk = self._make_toggle_btn("Enable Peak Limiter")
         self.comp_thresh_slider = self._make_slider(-40, 0, -12)
         self.comp_thresh_lbl = QLabel("-12 dB")
+        self.comp_ceiling_slider = self._make_slider(-240, 0, -3)  # tenths of dB -> -24.0..0.0 dB
+        self.comp_ceiling_lbl = QLabel("-0.3 dB")
         self.comp_ratio_slider = self._make_slider(10, 200, 30)  # tenths (up to 20.0:1 limiter)
         self.comp_ratio_lbl = QLabel("3.0:1")
         self.comp_makeup_slider = self._make_slider(0, 24, 0)
         self.comp_makeup_lbl = QLabel("+0 dB")
+        self.comp_attack_slider = self._make_slider(1, 500, 50)  # tenths of ms -> 0.1..50.0 ms
+        self.comp_attack_lbl = QLabel("5.0 ms")
         comp_form.addRow(self.comp_chk)
         comp_form.addRow("Threshold:", self._pair(self.comp_thresh_slider, self.comp_thresh_lbl))
-        comp_form.addRow("Ratio:", self._pair(self.comp_ratio_slider, self.comp_ratio_lbl))
-        comp_form.addRow("Makeup Gain:", self._pair(self.comp_makeup_slider, self.comp_makeup_lbl))
+        comp_form.addRow("Ceiling:", self._pair(self.comp_ceiling_slider, self.comp_ceiling_lbl))
+        comp_form.addRow("Makeup Boost:", self._pair(self.comp_makeup_slider, self.comp_makeup_lbl))
+        comp_form.addRow("Ratio / Attack:", self._pair(self.comp_ratio_slider, self.comp_ratio_lbl))
+        comp_form.addRow("Attack (ms):", self._pair(self.comp_attack_slider, self.comp_attack_lbl))
+        comp_l.addLayout(comp_form)
         self.dsp_tabs.addTab(comp_tab, "Comp")
 
         # Tab 5: Delay / Echo
@@ -1103,6 +1249,7 @@ class AudioInspectorWidget(QWidget):
 
         self.eq_widget.eq_changed.connect(self._on_eq_changed)
         self.eq_width_slider.valueChanged.connect(self._on_eq_width_slider)
+        self.comp_curve.dynamics_changed.connect(self._on_dynamics_curve_dragged)
 
         for w in (self.eq_enable_btn, self.hpf_chk, self.lpf_chk, self.comp_chk, self.delay_chk, self.reverb_chk):
             w.toggled.connect(self._apply_settings)
@@ -1111,8 +1258,10 @@ class AudioInspectorWidget(QWidget):
         for sl in (
             self.pitch_slider,
             self.comp_thresh_slider,
+            self.comp_ceiling_slider,
             self.comp_ratio_slider,
             self.comp_makeup_slider,
+            self.comp_attack_slider,
             self.delay_ms_slider,
             self.delay_fb_slider,
             self.delay_mix_slider,
@@ -1353,16 +1502,23 @@ class AudioInspectorWidget(QWidget):
                 self.pitch_lbl.setText(f"{pitch_st:+.1f} st")
 
                 comp = fx.get("compressor") or {}
+                self.comp_curve.set_comp(comp)
                 self.comp_chk.setChecked(bool(comp.get("enabled", False)))
                 t_db = int(round(float(comp.get("threshold_db", -12.0))))
+                ceil_db = float(comp.get("ceiling_db", -0.3))
                 ratio = float(comp.get("ratio", 3.0))
                 makeup = int(round(float(comp.get("makeup_db", 0.0))))
+                att_ms = float(comp.get("attack_ms", 5.0))
                 self.comp_thresh_slider.setValue(t_db)
                 self.comp_thresh_lbl.setText(f"{t_db} dB")
+                self.comp_ceiling_slider.setValue(int(round(ceil_db * 10)))
+                self.comp_ceiling_lbl.setText(f"{ceil_db:.1f} dB")
                 self.comp_ratio_slider.setValue(int(round(ratio * 10)))
                 self.comp_ratio_lbl.setText(f"{ratio:.1f}:1")
                 self.comp_makeup_slider.setValue(makeup)
                 self.comp_makeup_lbl.setText(f"+{makeup} dB")
+                self.comp_attack_slider.setValue(int(round(att_ms * 10)))
+                self.comp_attack_lbl.setText(f"{att_ms:.1f} ms")
 
                 delay = fx.get("delay") or {}
                 self.delay_chk.setChecked(bool(delay.get("enabled", False)))
@@ -1389,6 +1545,7 @@ class AudioInspectorWidget(QWidget):
                 self.rev_wet_lbl.setText(f"{r_wet}%")
             else:
                 self.eq_widget.set_fx(None)
+                self.comp_curve.set_comp(None)
 
             self.waveform.set_cue(cue, None)
             self._rebuild_sends_and_routing_ui()
@@ -1471,6 +1628,24 @@ class AudioInspectorWidget(QWidget):
             self.eq_width_slider.setValue(int(round(max(15, min(4000, bw)))))
             self.eq_width_slider.blockSignals(False)
 
+    def _on_dynamics_curve_dragged(self) -> None:
+        if not isinstance(self._cue, AudioCue):
+            return
+        comp = (self._cue.fx or {}).get("compressor") or {}
+        self._updating = True
+        try:
+            self.comp_chk.setChecked(bool(comp.get("enabled", True)))
+            t_db = int(round(float(comp.get("threshold_db", -12.0))))
+            ceil_db = float(comp.get("ceiling_db", -0.3))
+            self.comp_thresh_slider.setValue(t_db)
+            self.comp_thresh_lbl.setText(f"{t_db} dB")
+            self.comp_ceiling_slider.setValue(int(round(ceil_db * 10)))
+            self.comp_ceiling_lbl.setText(f"{ceil_db:.1f} dB")
+        finally:
+            self._updating = False
+        self._audio.update_live_dsp(self._cue.id)
+        self.cue_modified.emit()
+
     def _on_eq_changed(self) -> None:
         if self._cue is None:
             return
@@ -1534,11 +1709,16 @@ class AudioInspectorWidget(QWidget):
 
             fx["compressor"]["enabled"] = self.comp_chk.isChecked()
             fx["compressor"]["threshold_db"] = float(self.comp_thresh_slider.value())
+            fx["compressor"]["ceiling_db"] = self.comp_ceiling_slider.value() / 10.0
             fx["compressor"]["ratio"] = self.comp_ratio_slider.value() / 10.0
             fx["compressor"]["makeup_db"] = float(self.comp_makeup_slider.value())
+            fx["compressor"]["attack_ms"] = self.comp_attack_slider.value() / 10.0
             self.comp_thresh_lbl.setText(f"{self.comp_thresh_slider.value()} dB")
+            self.comp_ceiling_lbl.setText(f"{fx['compressor']['ceiling_db']:.1f} dB")
             self.comp_ratio_lbl.setText(f"{fx['compressor']['ratio']:.1f}:1")
             self.comp_makeup_lbl.setText(f"+{self.comp_makeup_slider.value()} dB")
+            self.comp_attack_lbl.setText(f"{fx['compressor']['attack_ms']:.1f} ms")
+            self.comp_curve.set_comp(fx["compressor"])
 
             fx["delay"]["enabled"] = self.delay_chk.isChecked()
             fx["delay"]["delay_ms"] = self.delay_ms_slider.value()

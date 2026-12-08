@@ -233,21 +233,29 @@ def build_gst_pipeline_string(
     eq_bands = fx.get("eq_bands") or []
     parts.append(f"equalizer-nbands num-bands={max(5, len(eq_bands))} name=cue_eq")
 
-    # Compressor / Limiter + Makeup Gain (boosts quiet levels against threshold ceiling)
+    # Compressor / Limiter + Makeup Gain + True Peak Brickwall Ceiling Limiter
     comp = fx.get("compressor") or {}
     if comp.get("enabled"):
         ratio = max(1.0, float(comp.get("ratio", 3.0)))
         thresh = max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0)))))
         makeup = max(1.0, min(16.0, db_to_linear(float(comp.get("makeup_db", 0.0)))))
+        ceiling = max(0.01, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
+        lim_ratio = 20.0
     else:
         ratio = 1.0
         thresh = 1.0
         makeup = 1.0
+        ceiling = 1.0
+        lim_ratio = 1.0
     parts.append(
         f"audiodynamic name=cue_comp characteristics=hard-knee mode=compressor "
         f"threshold={thresh:.4f} ratio={ratio:.2f}"
     )
     parts.append(f"volume name=cue_comp_gain volume={makeup:.4f}")
+    parts.append(
+        f"audiodynamic name=cue_limiter characteristics=hard-knee mode=compressor "
+        f"threshold={ceiling:.4f} ratio={lim_ratio:.2f}"
+    )
 
     # Delay / Echo
     delay = fx.get("delay") or {}
@@ -692,6 +700,7 @@ class AudioEngine:
 
             comp_el = h.pipeline.get_by_name("cue_comp")
             comp_gain_el = h.pipeline.get_by_name("cue_comp_gain")
+            lim_el = h.pipeline.get_by_name("cue_limiter")
             comp = fx.get("compressor") or {}
             if comp_el is not None:
                 if comp.get("enabled"):
@@ -703,6 +712,13 @@ class AudioEngine:
             if comp_gain_el is not None:
                 makeup = db_to_linear(float(comp.get("makeup_db", 0.0))) if comp.get("enabled") else 1.0
                 comp_gain_el.set_property("volume", max(1.0, min(16.0, makeup)))
+            if lim_el is not None:
+                if comp.get("enabled"):
+                    lim_el.set_property("threshold", max(0.01, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3))))))
+                    lim_el.set_property("ratio", 20.0)
+                else:
+                    lim_el.set_property("threshold", 1.0)
+                    lim_el.set_property("ratio", 1.0)
 
             delay_el = h.pipeline.get_by_name("cue_delay")
             delay = fx.get("delay") or {}

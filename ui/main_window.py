@@ -7,7 +7,7 @@ import shutil
 from typing import Any
 import zipfile
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
@@ -440,6 +440,7 @@ class ShowCueMainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._on_focus_changed)
+            app.installEventFilter(self)
 
         self.engine.set_callbacks(
             on_state_change=self._on_engine_state_change,
@@ -873,6 +874,21 @@ class ShowCueMainWindow(QMainWindow):
     def _run_if_armed(self, fn) -> None:
         if self._is_spacebar_armed():
             fn()
+
+    def eventFilter(self, obj, event) -> bool:
+        if (
+            event.type() == QEvent.KeyPress
+            and self._is_spacebar_armed()
+            and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+        ):
+            key_text = QKeySequence(event.key()).toString().strip().lower()
+            if key_text:
+                for cue in self.engine.show.cues:
+                    if cue.hotkey and cue.hotkey.strip().lower() == key_text:
+                        self.engine.trigger_out_of_band(cue.id, source="hotkey")
+                        self.statusBar().showMessage(f"Hotkey [{cue.hotkey}] -> {cue.name}", 2500)
+                        return True
+        return super().eventFilter(obj, event)
 
     def _update_spacebar_indicator(self, focus_widget=None) -> None:
         if focus_widget is None:

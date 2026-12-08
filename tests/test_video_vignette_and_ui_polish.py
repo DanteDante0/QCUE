@@ -384,6 +384,35 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
         win.light_inspector._popout_dlg.close()
         win.close()
 
+    def test_alpha_image_rotation_aspect_and_proxy_cache_path(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+        from media.video_gl import proxy_video_path, transform_layer_image
+
+        _app = QApplication.instance() or QApplication([])
+        # Square opaque red box on transparent alpha canvas rotated 45 deg inside 16:9 target_aspect
+        img = QImage(200, 200, QImage.Format_RGBA8888)
+        img.fill(QColor(0, 0, 0, 0))
+        for y in range(60, 140):
+            for x in range(60, 140):
+                img.setPixelColor(x, y, QColor(255, 0, 0, 255))
+
+        out = transform_layer_image(img, rotation_deg=45.0, target_aspect=16.0 / 9.0)
+        self.assertAlmostEqual(out.width() / out.height(), 16.0 / 9.0, delta=0.05)
+
+        # Measure bounding box of opaque pixels in rotated 16:9 canvas: width ~= height (not 16:9 stretched)
+        xs = [x for y in range(out.height()) for x in range(out.width()) if out.pixelColor(x, y).alpha() > 128]
+        ys = [y for y in range(out.height()) for x in range(out.width()) if out.pixelColor(x, y).alpha() > 128]
+        bw = max(xs) - min(xs)
+        bh = max(ys) - min(ys)
+        self.assertAlmostEqual(bw / max(1, bh), 1.0, delta=0.12)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            px = proxy_video_path(Path(tmp) / "clip.mov", project_root=tmp)
+            self.assertIn(".showcue_cache", str(px))
+            self.assertTrue(str(px).endswith("_proxy.mp4"))
+
 
 if __name__ == "__main__":
     unittest.main()
