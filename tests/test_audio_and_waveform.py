@@ -841,8 +841,10 @@ class AudioAndWaveformTests(unittest.TestCase):
         # 9. QCue branding, narrow Armed/Cue# columns, Basics Armed + MM:SS:MS, and Show Lock toast
         self.assertTrue(win.windowTitle().startswith("QCue"))
         self.assertEqual(COLUMNS[COL_ARMED], "")
-        self.assertLessEqual(win.cue_table.columnWidth(COL_ARMED), 32)
-        self.assertLessEqual(win.cue_table.columnWidth(COL_NUMBER), 50)
+        self.assertLessEqual(win.cue_table.columnWidth(COL_ARMED), 36)
+        self.assertEqual(win.cue_table.columnWidth(COL_NUMBER), 64)
+        self.assertEqual(win.cue_model.data(win.cue_model.index(0, COL_NUMBER), Qt.TextAlignmentRole), int(Qt.AlignCenter))
+        self.assertEqual(win.audio_inspector.loop_count_spin.maximum(), 99)
 
         win.cue_table.selectRow(0)
         win._sync_inspector_to_cue(fast)

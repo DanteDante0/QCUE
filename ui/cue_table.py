@@ -13,7 +13,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QDrag, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -228,6 +228,9 @@ class CueTableModel(QAbstractTableModel):
                 return f
             return None
 
+        if role == Qt.TextAlignmentRole and col == COL_NUMBER:
+            return int(Qt.AlignCenter)
+
         if role == Qt.DisplayRole or role == Qt.EditRole:
             indent = self.indent_at(index.row())
             if col == COL_NUMBER:
@@ -283,7 +286,7 @@ class CueTableModel(QAbstractTableModel):
             return False
         col = index.column()
         if col == COL_ARMED and role == Qt.CheckStateRole:
-            new_val = Qt.CheckState(value) == Qt.Checked
+            new_val = (value == Qt.Checked) or (value == Qt.Checked.value)
             if cue.armed != new_val:
                 self.cue_edited.emit(cue.id, "armed", cue.armed, new_val)
             return True
@@ -312,38 +315,64 @@ class CueRowDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self._engine = engine
 
+    def editorEvent(self, event, model, option, index: QModelIndex) -> bool:
+        if index.column() == COL_ARMED and not (index.flags() & Qt.ItemIsEditable):
+            from PySide6.QtCore import QEvent
+
+            if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                cur = index.data(Qt.CheckStateRole)
+                nxt = Qt.Unchecked if cur == Qt.Checked else Qt.Checked
+                return model.setData(index, nxt.value, Qt.CheckStateRole)
+            if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+                return True
+        return super().editorEvent(event, model, option, index)
+
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
-        super().paint(painter, option, index)
         cue: BaseCue | None = index.data(Qt.UserRole)
-        if cue is None:
+        col = index.column()
+        rt = self._engine.get_runtime(cue.id) if cue is not None else None
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        is_selected = bool(opt.state & QStyle.State_Selected)
+
+        # Uniform full-row background fill across ALL columns (prevents partial column highlight glitches)
+        if is_selected:
+            fill = QColor("#1E466E")
+            if rt is not None and rt.state == CueState.RUNNING:
+                fill = QColor("#1D5C34")
+            elif rt is not None and rt.state == CueState.PAUSED:
+                fill = QColor("#57400A")
+            painter.fillRect(opt.rect, fill)
+            opt.backgroundBrush = QBrush(fill) if hasattr(opt, "backgroundBrush") else opt.backgroundBrush
+            opt.state &= ~QStyle.State_HasFocus
+
+        super().paint(painter, opt, index)
+        if cue is None or rt is None:
             return
 
-        col = index.column()
-        rt = self._engine.get_runtime(cue.id)
-
-        # Distinct selected outline vs playing/paused fill
-        if option.state & QStyle.State_Selected:
+        # Distinct selected outline across all columns
+        if is_selected:
             painter.save()
             painter.setPen(QPen(QColor("#4DA3FF"), 1.5))
-            painter.drawLine(option.rect.left(), option.rect.top(), option.rect.right(), option.rect.top())
-            painter.drawLine(option.rect.left(), option.rect.bottom(), option.rect.right(), option.rect.bottom())
+            painter.drawLine(opt.rect.left(), opt.rect.top(), opt.rect.right(), opt.rect.top())
+            painter.drawLine(opt.rect.left(), opt.rect.bottom(), opt.rect.right(), opt.rect.bottom())
             painter.restore()
 
         if col == COL_ARMED:
-            # Left color tag stripe + grouped child bracket + right-aligned standby marker (never overlaps checkbox)
             bar_color = "#50C878" if rt.state == CueState.RUNNING else (cue.color or "#3A3A3C")
-            bar_rect = QRect(option.rect.left(), option.rect.top() + 1, 5, option.rect.height() - 2)
+            bar_rect = QRect(opt.rect.left(), opt.rect.top() + 1, 4, opt.rect.height() - 2)
             painter.fillRect(bar_rect, QColor(bar_color))
             if self._engine.show.parent_group_of(cue.id) is not None:
-                indent_rect = QRect(option.rect.left() + 6, option.rect.top(), 3, option.rect.height())
+                indent_rect = QRect(opt.rect.left() + 5, opt.rect.top(), 2, opt.rect.height())
                 painter.fillRect(indent_rect, QColor("#3B5B6E"))
             if cue.id == self._engine.standby_cue_id:
                 painter.save()
                 painter.setPen(QPen(QColor("#4DA3FF"), 2))
-                x = option.rect.right() - 10
-                cy = option.rect.center().y()
-                painter.drawLine(x, cy - 4, x + 5, cy)
-                painter.drawLine(x + 5, cy, x, cy + 4)
+                x = opt.rect.right() - 7
+                cy = opt.rect.center().y()
+                painter.drawLine(x, cy - 3, x + 4, cy)
+                painter.drawLine(x + 4, cy, x, cy + 3)
                 painter.restore()
 
         elif col == COL_STATUS:
@@ -351,8 +380,8 @@ class CueRowDelegate(QStyledItemDelegate):
             if rt.state in (CueState.RUNNING, CueState.PAUSED) and eff_dur > 0:
                 now = time.monotonic_ns()
                 pct = min(1.0, rt.elapsed_ms(now) / max(1, eff_dur))
-                bar_w = int((option.rect.width() - 8) * pct)
-                bar_rect = QRect(option.rect.left() + 4, option.rect.bottom() - 5, bar_w, 3)
+                bar_w = int((opt.rect.width() - 8) * pct)
+                bar_rect = QRect(opt.rect.left() + 4, opt.rect.bottom() - 5, bar_w, 3)
                 color = "#E5A00D" if rt.state == CueState.PAUSED else "#50C878"
                 painter.fillRect(bar_rect, QColor(color))
 
@@ -389,8 +418,8 @@ class CueTableView(QTableView):
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.setItemDelegate(CueRowDelegate(engine, self))
-        self.setColumnWidth(COL_ARMED, 28)
-        self.setColumnWidth(COL_NUMBER, 46)
+        self.setColumnWidth(COL_ARMED, 32)
+        self.setColumnWidth(COL_NUMBER, 64)
 
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
@@ -402,8 +431,8 @@ class CueTableView(QTableView):
 
     def setModel(self, model) -> None:
         super().setModel(model)
-        self.setColumnWidth(COL_ARMED, 28)
-        self.setColumnWidth(COL_NUMBER, 46)
+        self.setColumnWidth(COL_ARMED, 32)
+        self.setColumnWidth(COL_NUMBER, 64)
 
     def set_locked(self, locked: bool) -> None:
         self._locked = bool(locked)

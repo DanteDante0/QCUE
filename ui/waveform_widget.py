@@ -1245,9 +1245,10 @@ class AudioInspectorWidget(QWidget):
         self.loop_chk = self._make_toggle_btn("Loop")
         self.loop_inf_chk = self._make_toggle_btn("∞ Inf")
         self.loop_count_spin = QSpinBox()
-        self.loop_count_spin.setRange(1, 999)
+        self.loop_count_spin.setRange(1, 99)
         self.loop_count_spin.setValue(1)
         self.loop_count_spin.setPrefix("x")
+        self.loop_count_spin.setFixedWidth(56)
         self.loop_xfade_chk = self._make_toggle_btn(
             "Xfade", "Loop crossfade when Loop is ON; basic Fade In & Fade Out when Loop is OFF"
         )
@@ -1257,11 +1258,11 @@ class AudioInspectorWidget(QWidget):
         self.loop_xfade_spin.setValue(500)
         self.loop_xfade_spin.setSuffix(" ms")
 
-        self.fade_in_edit = QLineEdit("0.0")
-        self.fade_in_edit.setFixedWidth(42)
+        self.fade_in_edit = QLineEdit("0.00")
+        self.fade_in_edit.setFixedWidth(58)
         self.fade_in_edit.setToolTip("Fade In duration (seconds)")
-        self.fade_out_edit = QLineEdit("0.0")
-        self.fade_out_edit.setFixedWidth(42)
+        self.fade_out_edit = QLineEdit("0.00")
+        self.fade_out_edit.setFixedWidth(58)
         self.fade_out_edit.setToolTip("Fade Out duration (seconds)")
 
         self.edit_vol_chk = self._make_toggle_btn(
@@ -1299,10 +1300,6 @@ class AudioInspectorWidget(QWidget):
             self.loop_count_spin,
             self.loop_xfade_chk,
             self.loop_xfade_spin,
-            QLabel("In(s):"),
-            self.fade_in_edit,
-            QLabel("Out(s):"),
-            self.fade_out_edit,
             self.edit_vol_chk,
             self.edit_pan_chk,
             self.add_slice_btn,
@@ -1316,15 +1313,20 @@ class AudioInspectorWidget(QWidget):
         trim_bar = QHBoxLayout()
         trim_bar.setContentsMargins(0, 0, 0, 0)
         self.start_time_edit = QLineEdit("00:00:000")
-        self.start_time_edit.setFixedWidth(74)
+        self.start_time_edit.setFixedWidth(90)
         self.start_time_edit.setToolTip("Trim Start Time (MM:SS:MS)")
         self.end_time_edit = QLineEdit("00:00:000")
-        self.end_time_edit.setFixedWidth(74)
+        self.end_time_edit.setFixedWidth(90)
         self.end_time_edit.setToolTip("Trim End Time (MM:SS:MS)")
         trim_bar.addWidget(QLabel("Start:"))
         trim_bar.addWidget(self.start_time_edit)
         trim_bar.addWidget(QLabel("End:"))
         trim_bar.addWidget(self.end_time_edit)
+        trim_bar.addSpacing(10)
+        trim_bar.addWidget(QLabel("Fade in (s):"))
+        trim_bar.addWidget(self.fade_in_edit)
+        trim_bar.addWidget(QLabel("Fade out (s):"))
+        trim_bar.addWidget(self.fade_out_edit)
         trim_bar.addStretch(1)
         left.addLayout(trim_bar)
 

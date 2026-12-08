@@ -2,6 +2,11 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.11.3] - 2026-12-07
+### Fixed & Polished
+- **Cue List Columns, Checkboxes & Row Highlighting (`ui/cue_table.py`):** Widened `Cue #` to `64 px` with center alignment (`Qt.AlignCenter`), isolated `COL_ARMED` checkbox clicks via `CueRowDelegate.editorEvent()` so toggling one cue never affects other selected cues, and painted a uniform full-row selection fill across all columns.
+- **Audio Tab Input Widths & Trim/Fade Row (`ui/waveform_widget.py`):** Compacted `loop_count_spin` (`x1..x99`, `56 px`), widened `Start`/`End` (`90 px`) and `Fade in`/`Fade out` (`58 px`) fields so `00:00:000` and `0.00` never truncate, and moved `Fade in (s):` / `Fade out (s):` onto the trim row with full labels.
+
 ## [1.11.2] - 2026-12-07
 ### Fixed & Added
 - **Separate Hotkey / OSC & Live Bidirectional Basics <-> Cue List Sync (`ui/main_window.py`):** Separated `Hotkey:` and `OSC Trigger:` labels, added `Cue #:`, and wired live bidirectional mirroring so any edit in `Basics` updates the `Cue List` immediately and any `Cue List` edit updates `Basics`.
