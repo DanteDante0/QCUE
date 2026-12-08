@@ -201,7 +201,7 @@ class CueEngine:
 
         rt.state = CueState.LOADING
         self._touch_preload_lru(cue_id)
-        if isinstance(cue, AudioCue) and self._audio is not None:
+        if isinstance(cue, (AudioCue, VideoCue)) and self._audio is not None:
             self._audio.load_cue(cue, audition=self._audition_mode)
         rt.state = CueState.LOADED
         self._emit_state(cue_id)
@@ -370,20 +370,22 @@ class CueEngine:
             rt = self.get_runtime(cid)
             rt.state = CueState.STOPPED
             self._emit_state(cid)
+            self.load_cue(cid)
         self._emit_notice(f"PANIC fade-out ({fade_ms} ms)")
         return "fade_out"
 
     def hard_blackout(self) -> None:
-        for cid in list(self.active_cue_ids()):
-            rt = self.get_runtime(cid)
-            rt.state = CueState.STOPPED
-            self._emit_state(cid)
         if self._artnet is not None:
             self._artnet.hard_blackout()
         if self._audio is not None:
             self._audio.hard_stop_all()
         if self._video is not None:
             self._video.hard_blackout()
+        for cid in list(self.active_cue_ids()):
+            rt = self.get_runtime(cid)
+            rt.state = CueState.STOPPED
+            self._emit_state(cid)
+            self.load_cue(cid)
 
     def tick(self, now_ns: int | None = None) -> None:
         """Advance timers for PRE_WAIT, RUNNING, POST_WAIT, Audio 50Hz, Video, and Devamp."""
@@ -492,6 +494,8 @@ class CueEngine:
         elif isinstance(cue, VideoCue):
             if self._video is not None:
                 self._video.start_video_cue(cue, audition=rt.audition)
+            if self._audio is not None:
+                self._audio.start_cue(cue, audition=rt.audition)
         elif isinstance(cue, ImageCue):
             if self._video is not None:
                 self._video.start_image_cue(cue, audition=rt.audition)

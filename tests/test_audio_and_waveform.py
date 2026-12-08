@@ -64,7 +64,7 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertIn("threshold=1.0000 ratio=1.00", minimal)
         self.assertIn("volume name=cue_comp_gain volume=1.0000", minimal)
         self.assertNotIn("audiomixer", minimal)
-        self.assertIn("audioecho name=cue_delay delay=1000000 intensity=0.000 feedback=0.000", minimal)
+        self.assertIn("audioecho name=cue_delay max-delay=2000000000 delay=1000000 intensity=0.000 feedback=0.000", minimal)
         self.assertIn("freeverb name=cue_reverb room-size=0.500 damping=0.500 level=0.000", minimal)
 
         cue.fx["hpf"]["enabled"] = True
@@ -566,8 +566,9 @@ class AudioAndWaveformTests(unittest.TestCase):
         pstr = build_gst_pipeline_string(cue, "/tmp/test.wav")
         self.assertIn("volume name=cue_comp_gain", pstr)
         self.assertIn("audiodynamic name=cue_limiter", pstr)
-        # Delay and Reverb are always included (bypassed when disabled) so live toggle OFF works
-        self.assertIn("audioecho name=cue_delay", pstr)
+        self.assertIn("ratio=0.02", pstr)
+        # Delay and Reverb are always included (bypassed when disabled, with max-delay=2s preallocated)
+        self.assertIn("audioecho name=cue_delay max-delay=2000000000", pstr)
         self.assertIn("freeverb name=cue_reverb", pstr)
         self.assertLess(pstr.index("cue_comp_gain"), pstr.index("cue_limiter"))
 
@@ -650,6 +651,41 @@ class AudioAndWaveformTests(unittest.TestCase):
             aud_eng.tick_50hz(now_ns=1_000_000_000 + 200 * 1_000_000)  # 400ms at 2x = 200ms wall-clock
             self.assertAlmostEqual(h.fade_env, 1.0, places=2)
             aud_eng.stop_cue(cue.id)
+
+    def test_panic_resets_loaded_active_timers_and_video_audio_dsp(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import CueState, VideoCue
+        from ui.main_window import ShowCueMainWindow
+
+        _app = QApplication.instance() or QApplication([])
+        win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        vc = VideoCue(number="77", name="VeryLongVideoCueTitleForSidebar", file_path="/tmp/vid.mp4", duration_ms=10000)
+        win.engine.show.cues.insert(0, vc)
+        win.cue_model.refresh_all()
+
+        # VideoCue bound to AudioInspectorWidget enables full DSP tabs & FX
+        win.audio_inspector.bind_cue(vc)
+        self.assertTrue(win.audio_inspector.dsp_tabs.isEnabled())
+        self.assertTrue(win.audio_inspector.bus_combo.isEnabled())
+
+        # Active Cues sidebar displays cue number, ellipsised short name, and elapsed/remaining timers
+        t_ns = 1_000_000_000
+        win.engine._clock_ns = lambda: t_ns
+        win.engine.trigger_out_of_band(vc.id)
+        self.assertEqual(win.engine.get_state(vc.id), CueState.RUNNING)
+        self.assertIn(vc.id, win.audio._handles)  # VideoCue audio routed through AudioEngine
+        t_ns += 3000 * 1_000_000
+        win._refresh_active_sidebar()
+        self.assertEqual(win.active_list.count(), 1)
+        txt = win.active_list.item(0).text()
+        self.assertIn("77", txt)
+        self.assertIn("…", txt)
+        self.assertIn("00:03 / -00:07", txt)
+
+        # Panic resets running cue straight back to LOADED (never stuck in STOPPED)
+        win.engine.panic()
+        self.assertEqual(win.engine.get_state(vc.id), CueState.LOADED)
+        win.close()
 
 
 if __name__ == "__main__":

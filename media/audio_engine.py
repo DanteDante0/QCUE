@@ -14,7 +14,7 @@ import time
 from typing import Any, Callable
 
 from core.artnet import smoothstep
-from core.show_model import AudioCue, FadeCurve, Show, resolve_media_path
+from core.show_model import AudioCue, FadeCurve, MediaCue, Show, VideoCue, resolve_media_path
 
 os.environ.setdefault("GST_DEBUG", "1")
 try:
@@ -234,11 +234,12 @@ def build_gst_pipeline_string(
     parts.append(f"equalizer-nbands num-bands={max(5, len(eq_bands))} name=cue_eq")
 
     # Adobe Audition-style True Peak Limiter: Input Boost (cue_comp_gain) -> Brickwall Ceiling (cue_limiter)
+    # Note: GStreamer audiodynamic uses ratio as overshoot multiplier (0.02 = 50:1 brickwall limit, 1.0 = bypass)
     comp = fx.get("compressor") or {}
     if comp.get("enabled"):
         makeup = max(1.0, min(16.0, db_to_linear(float(comp.get("makeup_db", 0.0)))))
         ceiling = max(0.01, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
-        lim_ratio = 20.0
+        lim_ratio = 0.02
     else:
         makeup = 1.0
         ceiling = 1.0
@@ -249,7 +250,7 @@ def build_gst_pipeline_string(
         f"threshold={ceiling:.4f} ratio={lim_ratio:.2f}"
     )
 
-    # Delay / Echo (always present so live enable/disable works without rebuilding pipeline)
+    # Delay / Echo (pre-allocate max-delay=2s ring buffer so live enable/disable & delay time changes work)
     delay = fx.get("delay") or {}
     if delay.get("enabled"):
         delay_ns = int(max(1, float(delay.get("delay_ms", 250))) * 1_000_000)
@@ -259,7 +260,10 @@ def build_gst_pipeline_string(
         delay_ns = 1_000_000
         fb = 0.0
         mix = 0.0
-    parts.append(f"audioecho name=cue_delay delay={delay_ns} intensity={mix:.3f} feedback={fb:.3f}")
+    parts.append(
+        f"audioecho name=cue_delay max-delay=2000000000 delay={delay_ns} "
+        f"intensity={mix:.3f} feedback={fb:.3f}"
+    )
 
     # Reverb (always present so live enable/disable works without rebuilding pipeline)
     reverb = fx.get("reverb") or {}
@@ -482,7 +486,7 @@ class AudioEngine:
             if not h:
                 if self._show is not None:
                     cue = self._show.get_cue(cue_id)
-                    if isinstance(cue, AudioCue):
+                    if isinstance(cue, MediaCue):
                         h = _AudioPipelineHandle(cue=cue, pipeline_str="", state="STOPPED")
                         h.paused_pos_ms = clamped
                         h.pending_seek_ms = clamped
@@ -736,7 +740,7 @@ class AudioEngine:
             if lim_el is not None:
                 if comp.get("enabled"):
                     lim_el.set_property("threshold", max(0.01, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3))))))
-                    lim_el.set_property("ratio", 20.0)
+                    lim_el.set_property("ratio", 0.02)
                 else:
                     lim_el.set_property("threshold", 1.0)
                     lim_el.set_property("ratio", 1.0)
@@ -932,7 +936,13 @@ class AudioEngine:
                     self._on_eos(cid)
             elif msg.type == Gst.MessageType.ERROR:
                 err, _dbg = msg.parse_error()
-                if self._on_error:
+                with self._lock:
+                    err_h = self._handles.get(cid)
+                    is_video = isinstance(err_h.cue, VideoCue) if err_h else False
+                if is_video:
+                    # Silent video files have no audio stream; stop audio handle quietly without failing video
+                    self.stop_cue(cid)
+                elif self._on_error:
                     self._on_error(cid, str(err))
 
         return devamp_exited

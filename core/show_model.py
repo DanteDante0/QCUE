@@ -161,6 +161,10 @@ class MediaCue(BaseCue):
     pan_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "pan": 0.0, "curve": "linear"}]
     )
+    output_bus: str = "Main L/R"
+    mix_sends: list[dict[str, Any]] = field(default_factory=list)
+    channel_map: list[list[float]] = field(default_factory=lambda: [[1.0, 0.0], [0.0, 1.0]])
+    fx: dict[str, Any] = field(default_factory=default_audio_fx)
 
 
 def effective_cue_duration_ms(cue: BaseCue) -> int:
@@ -181,10 +185,6 @@ class AudioCue(MediaCue):
 
     type: str = "audio"
     color: str = "#1E5631"
-    output_bus: str = "Main L/R"
-    mix_sends: list[dict[str, Any]] = field(default_factory=list)
-    channel_map: list[list[float]] = field(default_factory=lambda: [[1.0, 0.0], [0.0, 1.0]])
-    fx: dict[str, Any] = field(default_factory=default_audio_fx)
 
 
 @dataclass

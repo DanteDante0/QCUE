@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.show_model import AudioCue, Show, VideoCue, make_relative_media_path, resolve_media_path
+from core.show_model import AudioCue, MediaCue, Show, VideoCue, make_relative_media_path, resolve_media_path
 from media.audio_engine import AudioEngine, discover_audio_output_devices, interpolate_pan, interpolate_volume_db
 from media.waveform import WaveformData, extract_peaks_async
 from ui.slider_utils import enable_right_click_reset
@@ -1090,6 +1090,12 @@ class AudioInspectorWidget(QWidget):
         self.gain_slider.setPageStep(3)
         self.gain_slider.setValue(0)
         self.gain_slider.setToolTip("Overall cue gain (-55 dB to +24 dB, right-click to reset to 0 dB)")
+        self.gain_slider.setStyleSheet(
+            "QSlider::groove:vertical { background: #1A241E; width: 6px; border-radius: 3px; }"
+            "QSlider::handle:vertical { background: #50C878; border: 1px solid #86EFAC; height: 14px; margin: 0 -5px; border-radius: 3px; }"
+            "QSlider::sub-page:vertical { background: #1A241E; }"
+            "QSlider::add-page:vertical { background: #2D7A4C; }"
+        )
         enable_right_click_reset(self.gain_slider, 0)
         self.gain_spin = QSpinBox()
         self.gain_spin.setRange(-55, 24)
@@ -1098,6 +1104,10 @@ class AudioInspectorWidget(QWidget):
         self.gain_spin.setSuffix(" dB")
         self.gain_spin.setFixedWidth(62)
         self.gain_spin.setAlignment(Qt.AlignCenter)
+        self.gain_spin.setStyleSheet(
+            "QSpinBox::up-button { background: #50C878; border-radius: 2px; }"
+            "QSpinBox::down-button { background: #2D7A4C; border-radius: 2px; }"
+        )
         gain_col.addWidget(gain_hdr)
         gain_col.addWidget(self.gain_slider, 1, Qt.AlignHCenter)
         gain_col.addWidget(self.gain_spin)
@@ -1423,7 +1433,7 @@ class AudioInspectorWidget(QWidget):
             return
 
         # 1. Per-cue Mix Sends sliders (excludes cue's primary output bus)
-        is_audio = isinstance(self._cue, AudioCue)
+        is_audio = isinstance(self._cue, MediaCue)
         sends_by_bus = {str(s.get("bus", "")): s for s in (self._cue.mix_sends if is_audio else [])}
         primary_bus = self._cue.output_bus if is_audio else "Main L/R"
         send_buses = [b for b in self._show.settings.audio_buses.keys() if b != primary_bus]
@@ -1498,7 +1508,7 @@ class AudioInspectorWidget(QWidget):
                 self.waveform.set_cue(None, None)
                 self.eq_widget.set_fx(None)
                 return
-            is_audio = isinstance(cue, AudioCue)
+            is_audio = isinstance(cue, MediaCue)
             self.dsp_tabs.setEnabled(is_audio)
             self.bus_combo.setEnabled(is_audio)
             self.browse_btn.setEnabled(is_audio)
@@ -1661,7 +1671,7 @@ class AudioInspectorWidget(QWidget):
             self.eq_width_slider.blockSignals(False)
 
     def _on_dynamics_curve_dragged(self) -> None:
-        if not isinstance(self._cue, AudioCue):
+        if not isinstance(self._cue, MediaCue):
             return
         comp = (self._cue.fx or {}).get("compressor") or {}
         self._updating = True
@@ -1730,7 +1740,7 @@ class AudioInspectorWidget(QWidget):
     def _on_eq_changed(self) -> None:
         if self._cue is None:
             return
-        if isinstance(self._cue, AudioCue):
+        if isinstance(self._cue, MediaCue):
             fx = self._cue.fx or {}
             self._updating = True
             try:
@@ -1759,7 +1769,7 @@ class AudioInspectorWidget(QWidget):
     def _apply_settings(self) -> None:
         if self._updating or self._cue is None:
             return
-        is_audio = isinstance(self._cue, AudioCue)
+        is_audio = isinstance(self._cue, MediaCue)
         if is_audio:
             prev_bus = self._cue.output_bus
             self._cue.output_bus = self.bus_combo.currentText() or "Main L/R"

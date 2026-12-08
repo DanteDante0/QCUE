@@ -64,6 +64,7 @@ from core.show_model import (
     WaitCue,
     autosave_path,
     create_default_show,
+    effective_cue_duration_ms,
     load_show,
     make_relative_media_path,
     resolve_media_path,
@@ -1533,8 +1534,11 @@ class ShowCueMainWindow(QMainWindow):
             if isinstance(play_cue, AudioCue):
                 self.audio_inspector.waveform.set_playhead_ms(self.audio.query_position_ms(play_cue.id))
             else:
-                rt = self.engine.get_runtime(play_cue.id)
-                self.audio_inspector.waveform.set_playhead_ms(float(rt.elapsed_ms(self.engine._clock_ns())))
+                pos = self.audio.query_position_ms(play_cue.id)
+                if pos <= 0.0:
+                    rt = self.engine.get_runtime(play_cue.id)
+                    pos = float(rt.elapsed_ms(self.engine._clock_ns()))
+                self.audio_inspector.waveform.set_playhead_ms(pos)
         self.surface_editor.preview_widget.update()
         if self.stage_window is not None and self.stage_window.isVisible():
             self.stage_window.update()
@@ -1547,15 +1551,33 @@ class ShowCueMainWindow(QMainWindow):
             self.artnet_led.setStyleSheet("color: #50C878; font-weight: 700;")
 
     def _refresh_active_sidebar(self) -> None:
+        cur_item = self.active_list.currentItem()
+        selected_cid = cur_item.data(Qt.UserRole) if cur_item is not None else None
         active_ids = self.engine.active_cue_ids()
+        now = self.engine._clock_ns()
         self.active_list.clear()
+
+        def _fmt_timer(ms: int) -> str:
+            sec = max(0, int(ms)) // 1000
+            m, s = divmod(sec, 60)
+            return f"{m:02d}:{s:02d}"
+
         for cid in active_ids:
             cue = self.engine.show.get_cue(cid)
             rt = self.engine.get_runtime(cid)
             if cue:
-                item = QListWidgetItem(f"{cue.number} {cue.name} [{rt.state.value}]")
+                num = f"{cue.number} " if cue.number else ""
+                name = cue.name or ""
+                short_name = (name[:14] + "…") if len(name) > 15 else name
+                el_ms = int(rt.elapsed_ms(now))
+                eff_dur = effective_cue_duration_ms(cue)
+                rem_txt = f"-{_fmt_timer(max(0, eff_dur - el_ms))}" if eff_dur > 0 else "-∞"
+                item = QListWidgetItem(f"{num}{short_name}  {_fmt_timer(el_ms)} / {rem_txt}")
                 item.setData(Qt.UserRole, cid)
+                item.setToolTip(f"{num}{cue.name} [{rt.state.value}]")
                 self.active_list.addItem(item)
+                if selected_cid and cid == selected_cid:
+                    self.active_list.setCurrentItem(item)
 
     def _show_notice(self, message: str) -> None:
         self.statusBar().showMessage(message, 4000)

@@ -2,6 +2,15 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.2] - 2026-12-07
+### Fixed & Added
+- **True Peak Limiter Compression Ratio (`media/audio_engine.py`):** Fixed `cue_limiter` (`audiodynamic`) `ratio` from `20.0` (which expanded overshoots) to `0.02` (50:1 downward brickwall limiting) when enabled and `1.0` when bypassed, so lowering `Max Amplitude` cleanly limits peaks without boosting volume.
+- **Live Delay Buffer (`media/audio_engine.py`):** Pre-allocated `max-delay=2000000000` (2 s) on `audioecho name=cue_delay` so enabling Delay or changing Delay Time live mid-playback works immediately without restarting the track.
+- **Green Gain Slider Handle (`ui/waveform_widget.py`):** Styled the vertical `gain_slider` handle and `gain_spin` up-button in bright `#50C878` green for clear visibility against the dark theme.
+- **Panic Auto-Resets Cues to Loaded (`core/engine.py`):** `panic()` and `hard_blackout()` now call `load_cue()` on stopped cues so cues immediately return to `Loaded` state without needing to click away and back.
+- **Active Cues Elapsed/Remaining Timers & Ellipsised Names (`ui/main_window.py`):** Updated `_refresh_active_sidebar()` to show cue number, ellipsised short cue name, and live `elapsed / -remaining` timers.
+- **Video Audio Playback & Full DSP Effects (`core/show_model.py`, `core/engine.py`, `media/audio_engine.py`, `ui/waveform_widget.py`):** Routed `VideoCue` audio through `AudioEngine` (silently ignoring silent video files) and enabled `dsp_tabs` + `bus_combo` for `VideoCue` so videos play audio with full EQ, Peak Limiter, Delay, Reverb, Gain, Volume Dots, and Pan Dots.
+
 ## [1.10.1] - 2026-12-07
 ### Fixed & Added
 - **Live Audio DSP Bypass (`media/audio_engine.py`):** Always keep `cue_delay` (`audioecho`) and `cue_reverb` (`freeverb`) in the GStreamer pipeline and explicitly zero `intensity`/`feedback`/`level` in `update_live_dsp()` when toggled OFF, so toggling any audio effect OFF immediately silences it during playback.
