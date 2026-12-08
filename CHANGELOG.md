@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.8] - 2026-12-07
+### Fixed & Added
+- **Limiter Probe Read-Only Buffer Fallback (`media/audio_engine.py`):** Added a `Gst.MapFlags.READ` -> NumPy copy -> `peer.chain(new_buf)` + `DROP` fallback in `_attach_limiter_probe()` whenever upstream passthrough buffers are read-only, so `Max Amplitude` (`-80..0 dB`) always limits audio cleanly.
+- **Preserved `gain_db` During Slice/Dot Edits (`media/audio_engine.py`):** Updated `update_live_envelope()` to include `cue.gain_db` alongside `interpolate_volume_db()`, preventing full-volume glimpses when adjusting slices or dots on low-gain tracks.
+- **High-Resolution Waveform & 128x Zoom (`media/waveform.py`, `ui/waveform_widget.py`):** Increased `DEFAULT_BINS` from `2000` to `12000` (with `PEAKS_VERSION = 2` cache refresh) and expanded `WaveformWidget.set_zoom()` from `16x` up to `128x`.
+
 ## [1.10.7] - 2026-12-07
 ### Fixed & Added
 - **Limiter Probe In-Place `Gst.Buffer` Fix (`media/audio_engine.py`):** Removed `info.set_buffer()` (unsupported on PyGObject `PadProbeInfo`) and switched `_attach_limiter_probe()` to direct in-place `buf.map(READ | WRITE)` processing.

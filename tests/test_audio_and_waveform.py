@@ -823,6 +823,19 @@ class AudioAndWaveformTests(unittest.TestCase):
         win.audio_inspector.waveform.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, QPointF(sx1, 80), QPointF(sx1, 80), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
         win.audio_inspector.waveform.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, QPointF(sx1, 80), QPointF(sx1, 80), Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
         self.assertGreater(fast.slices[0]["time_ms"], 3000)
+
+        # 8. update_live_envelope preserves cue.gain_db & waveform supports deep zoom (up to 128x)
+        from media.waveform import DEFAULT_BINS
+
+        self.assertEqual(DEFAULT_BINS, 12000)
+        win.audio_inspector.waveform.set_zoom(96.0)
+        self.assertAlmostEqual(win.audio_inspector.waveform._zoom, 96.0)
+        fast.gain_db = -24.0
+        fast.volume_points = [{"time_ms": 0, "db_value": 0.0, "curve": "linear"}]
+        win.audio.start_cue(fast, _now_ns=1_000_000_000)
+        win.audio.update_live_envelope(fast.id)
+        self.assertAlmostEqual(win.audio._handles[fast.id].current_db, -24.0)
+        win.audio.stop_cue(fast.id)
         win.close()
 
 
