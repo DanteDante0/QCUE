@@ -24,6 +24,7 @@ from core.show_model import (
     Show,
     TextCue,
     VideoCue,
+    effective_cue_duration_ms,
     normalize_group_mode,
 )
 
@@ -416,15 +417,16 @@ class CueEngine:
                 if cue.follow_mode == FollowMode.AUTO_CONTINUE.value and not rt.follow_fired:
                     rt.follow_fired = True
                     self._trigger_follow_after(cue, now)
+                eff_dur_ms = effective_cue_duration_ms(cue)
                 if (
                     isinstance(cue, (VideoCue, ImageCue, TextCue))
                     and self._video is not None
                     and not rt.fade_out_started
                     and getattr(cue, "fade_out_ms", 0) > 0
-                    and cue.duration_ms > 0
+                    and eff_dur_ms > 0
                 ):
-                    fo_ms = min(int(cue.fade_out_ms), int(cue.duration_ms))
-                    if elapsed_ms >= max(0, cue.duration_ms - fo_ms):
+                    fo_ms = min(int(cue.fade_out_ms), int(eff_dur_ms))
+                    if elapsed_ms >= max(0, eff_dur_ms - fo_ms):
                         rt.fade_out_started = True
                         self._video.start_fade(
                             cue.id,
@@ -434,7 +436,7 @@ class CueEngine:
                             stop_when_done=True,
                         )
                 is_looping_audio = isinstance(cue, AudioCue) and cue.loop_enabled
-                if cue.duration_ms > 0 and elapsed_ms >= cue.duration_ms and not is_looping_audio:
+                if eff_dur_ms > 0 and elapsed_ms >= eff_dur_ms and not is_looping_audio:
                     if cue.post_wait_ms > 0:
                         rt.state = CueState.POST_WAIT
                         rt.phase_start_ns = now

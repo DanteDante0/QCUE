@@ -233,49 +233,50 @@ def build_gst_pipeline_string(
     eq_bands = fx.get("eq_bands") or []
     parts.append(f"equalizer-nbands num-bands={max(5, len(eq_bands))} name=cue_eq")
 
-    # Compressor / Limiter + Makeup Gain + True Peak Brickwall Ceiling Limiter
+    # Adobe Audition-style True Peak Limiter: Input Boost (cue_comp_gain) -> Brickwall Ceiling (cue_limiter)
     comp = fx.get("compressor") or {}
     if comp.get("enabled"):
-        ratio = max(1.0, float(comp.get("ratio", 3.0)))
-        thresh = max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0)))))
         makeup = max(1.0, min(16.0, db_to_linear(float(comp.get("makeup_db", 0.0)))))
         ceiling = max(0.01, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
         lim_ratio = 20.0
     else:
-        ratio = 1.0
-        thresh = 1.0
         makeup = 1.0
         ceiling = 1.0
         lim_ratio = 1.0
-    parts.append(
-        f"audiodynamic name=cue_comp characteristics=hard-knee mode=compressor "
-        f"threshold={thresh:.4f} ratio={ratio:.2f}"
-    )
     parts.append(f"volume name=cue_comp_gain volume={makeup:.4f}")
     parts.append(
         f"audiodynamic name=cue_limiter characteristics=hard-knee mode=compressor "
         f"threshold={ceiling:.4f} ratio={lim_ratio:.2f}"
     )
 
-    # Delay / Echo
+    # Delay / Echo (always present so live enable/disable works without rebuilding pipeline)
     delay = fx.get("delay") or {}
     if delay.get("enabled"):
         delay_ns = int(max(1, float(delay.get("delay_ms", 250))) * 1_000_000)
         fb = max(0.0, min(0.95, float(delay.get("feedback", 0.3))))
         mix = max(0.0, min(1.0, float(delay.get("mix", 0.2))))
-        parts.append(f"audioecho name=cue_delay delay={delay_ns} intensity={mix:.3f} feedback={fb:.3f}")
+    else:
+        delay_ns = 1_000_000
+        fb = 0.0
+        mix = 0.0
+    parts.append(f"audioecho name=cue_delay delay={delay_ns} intensity={mix:.3f} feedback={fb:.3f}")
 
-    # Reverb
+    # Reverb (always present so live enable/disable works without rebuilding pipeline)
     reverb = fx.get("reverb") or {}
     if reverb.get("enabled"):
         room = max(0.0, min(1.0, float(reverb.get("room_size", 0.5))))
         damp = max(0.0, min(1.0, float(reverb.get("damping", 0.5))))
         wet = max(0.0, min(1.0, float(reverb.get("wet_dry", 0.3))))
-        parts.append(f"freeverb name=cue_reverb room-size={room:.3f} damping={damp:.3f} level={wet:.3f}")
+    else:
+        room = 0.5
+        damp = 0.5
+        wet = 0.0
+    parts.append(f"freeverb name=cue_reverb room-size={room:.3f} damping={damp:.3f} level={wet:.3f}")
 
     init_pan = interpolate_pan(cue.pan_points, float(cue.start_time_ms))
     parts.append(f"audiopanorama name=cue_pan method=psychoacoustic panorama={init_pan:.4f}")
     parts.append("volume name=cue_vol volume=1.0")
+    parts.append("volume name=cue_vol2 volume=1.0")
 
     enabled_sends = [s for s in (cue.mix_sends or []) if s.get("enabled")]
     main_sink = _sink_fragment(sink_device, audition)
@@ -316,6 +317,7 @@ class _AudioPipelineHandle:
     pipeline_str: str
     pipeline: Any = None
     vol_elem: Any = None
+    vol2_elem: Any = None
     pan_elem: Any = None
     state: str = "LOADED"  # LOADED | PLAYING | PAUSED | STOPPED
     audition: bool = False
@@ -331,6 +333,8 @@ class _AudioPipelineHandle:
     xfade_out_end_ms: float = 0.0
     xfade_out_ms: float = 0.0
     xfade_gain: float = 1.0
+    fade_env: float = 1.0
+    last_rate: float = 1.0
 
 
 class AudioEngine:
@@ -389,6 +393,7 @@ class AudioEngine:
                 pipeline.set_state(Gst.State.PAUSED)
                 handle.pipeline = pipeline
                 handle.vol_elem = pipeline.get_by_name("cue_vol")
+                handle.vol2_elem = pipeline.get_by_name("cue_vol2")
                 handle.pan_elem = pipeline.get_by_name("cue_pan")
             except Exception as exc:
                 if self._on_error:
@@ -436,11 +441,13 @@ class AudioEngine:
                 start_ms = max(float(cue.start_time_ms), float(handle.pending_seek_ms))
                 handle.pending_seek_ms = None
             handle.paused_pos_ms = start_ms
-            handle.started_ns = now_clock - int((start_ms / max(0.1, cue.playback_rate)) * 1_000_000)
+            handle.last_rate = max(0.1, float(cue.playback_rate or 1.0))
+            handle.started_ns = now_clock - int((start_ms / handle.last_rate) * 1_000_000)
             handle.state = "PLAYING"
             handle.devamp_armed = False
             handle.active_fade = None
-            handle.current_db = interpolate_volume_db(cue.volume_points, start_ms)
+            handle.fade_env = 1.0
+            handle.current_db = float(getattr(cue, "gain_db", 0.0)) + interpolate_volume_db(cue.volume_points, start_ms)
             handle.current_pan = interpolate_pan(cue.pan_points, start_ms)
 
             if handle.pipeline is not None and GST_AVAILABLE:
@@ -483,9 +490,10 @@ class AudioEngine:
                 return
 
             rate = max(0.1, float(h.cue.playback_rate or 1.0))
+            h.last_rate = rate
             h.paused_pos_ms = clamped
             h.started_ns = time.monotonic_ns() - int((clamped / rate) * 1_000_000)
-            h.current_db = interpolate_volume_db(h.cue.volume_points, clamped)
+            h.current_db = float(getattr(h.cue, "gain_db", 0.0)) + interpolate_volume_db(h.cue.volume_points, clamped)
             self._apply_handle_gain(h)
 
             if h.state not in ("PLAYING", "PAUSED"):
@@ -665,28 +673,49 @@ class AudioEngine:
                 if el is not None:
                     el.set_property("volume", max(0.0, min(4.0, db_to_linear(float(send.get("gain_db", 0.0))))))
 
-    def update_live_dsp(self, cue_id: str) -> None:
-        """Update running GStreamer EQ, filters, pitch/rate, compressor, delay, and reverb live."""
+    def update_live_gain(self, cue_id: str) -> None:
+        """Immediately apply gain_db + volume_points to a running cue."""
         with self._lock:
             h = self._handles.get(cue_id)
-            if not h or h.pipeline is None or not GST_AVAILABLE:
+            if not h:
+                return
+            pos_ms = self._handle_pos_ms(h)
+            if h.active_fade is None:
+                h.current_db = float(getattr(h.cue, "gain_db", 0.0)) + interpolate_volume_db(h.cue.volume_points, pos_ms)
+                self._apply_handle_gain(h)
+
+    def update_live_dsp(self, cue_id: str) -> None:
+        """Update running GStreamer EQ, filters, pitch/rate, peak limiter, delay, and reverb live."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h:
                 return
             cue = h.cue
+            new_rate = max(0.1, float(cue.playback_rate or 1.0))
+            if abs(new_rate - h.last_rate) > 1e-4 and h.state == "PLAYING":
+                now = time.monotonic_ns()
+                cur_pos_ms = max(0.0, ((now - h.started_ns) / 1_000_000.0) * h.last_rate)
+                h.last_rate = new_rate
+                h.started_ns = now - int((cur_pos_ms / new_rate) * 1_000_000)
+            else:
+                h.last_rate = new_rate
+
+            if h.pipeline is None or not GST_AVAILABLE:
+                return
             fx = cue.fx or {}
             self._apply_eq_bands(h.pipeline, cue)
 
             pitch_el = h.pipeline.get_by_name("cue_pitch")
             if pitch_el is not None:
                 pitch_ratio = math.pow(2.0, float(fx.get("pitch_semitones", 0.0)) / 12.0)
-                rate = max(0.1, float(cue.playback_rate or 1.0))
                 if cue.preserve_pitch:
                     pitch_el.set_property("pitch", pitch_ratio)
-                    pitch_el.set_property("tempo", rate)
+                    pitch_el.set_property("tempo", new_rate)
                     pitch_el.set_property("rate", 1.0)
                 else:
                     pitch_el.set_property("pitch", pitch_ratio)
                     pitch_el.set_property("tempo", 1.0)
-                    pitch_el.set_property("rate", rate)
+                    pitch_el.set_property("rate", new_rate)
 
             hpf_el = h.pipeline.get_by_name("cue_hpf")
             hpf = fx.get("hpf") or {}
@@ -698,17 +727,9 @@ class AudioEngine:
             if lpf_el is not None:
                 lpf_el.set_property("cutoff", float(lpf.get("freq_hz", 20000.0)) if lpf.get("enabled") else 22000.0)
 
-            comp_el = h.pipeline.get_by_name("cue_comp")
             comp_gain_el = h.pipeline.get_by_name("cue_comp_gain")
             lim_el = h.pipeline.get_by_name("cue_limiter")
             comp = fx.get("compressor") or {}
-            if comp_el is not None:
-                if comp.get("enabled"):
-                    comp_el.set_property("threshold", max(0.0, min(1.0, db_to_linear(float(comp.get("threshold_db", -12.0))))))
-                    comp_el.set_property("ratio", max(1.0, float(comp.get("ratio", 3.0))))
-                else:
-                    comp_el.set_property("threshold", 1.0)
-                    comp_el.set_property("ratio", 1.0)
             if comp_gain_el is not None:
                 makeup = db_to_linear(float(comp.get("makeup_db", 0.0))) if comp.get("enabled") else 1.0
                 comp_gain_el.set_property("volume", max(1.0, min(16.0, makeup)))
@@ -722,17 +743,24 @@ class AudioEngine:
 
             delay_el = h.pipeline.get_by_name("cue_delay")
             delay = fx.get("delay") or {}
-            if delay_el is not None and delay.get("enabled"):
-                delay_el.set_property("delay", int(max(1, float(delay.get("delay_ms", 250))) * 1_000_000))
-                delay_el.set_property("feedback", max(0.0, min(0.95, float(delay.get("feedback", 0.3)))))
-                delay_el.set_property("intensity", max(0.0, min(1.0, float(delay.get("mix", 0.2)))))
+            if delay_el is not None:
+                if delay.get("enabled"):
+                    delay_el.set_property("delay", int(max(1, float(delay.get("delay_ms", 250))) * 1_000_000))
+                    delay_el.set_property("feedback", max(0.0, min(0.95, float(delay.get("feedback", 0.3)))))
+                    delay_el.set_property("intensity", max(0.0, min(1.0, float(delay.get("mix", 0.2)))))
+                else:
+                    delay_el.set_property("feedback", 0.0)
+                    delay_el.set_property("intensity", 0.0)
 
             rev_el = h.pipeline.get_by_name("cue_reverb")
             rev = fx.get("reverb") or {}
-            if rev_el is not None and rev.get("enabled"):
-                rev_el.set_property("room-size", max(0.0, min(1.0, float(rev.get("room_size", 0.5)))))
-                rev_el.set_property("damping", max(0.0, min(1.0, float(rev.get("damping", 0.5)))))
-                rev_el.set_property("level", max(0.0, min(1.0, float(rev.get("wet_dry", 0.3)))))
+            if rev_el is not None:
+                if rev.get("enabled"):
+                    rev_el.set_property("room-size", max(0.0, min(1.0, float(rev.get("room_size", 0.5)))))
+                    rev_el.set_property("damping", max(0.0, min(1.0, float(rev.get("damping", 0.5)))))
+                    rev_el.set_property("level", max(0.0, min(1.0, float(rev.get("wet_dry", 0.3)))))
+                else:
+                    rev_el.set_property("level", 0.0)
 
     def tick_50hz(self, now_ns: int | None = None) -> list[str]:
         """50Hz envelope, FadeCue, trim/slice devamp, and Panic fade tick. Returns devamp-exited cue IDs."""
@@ -787,9 +815,10 @@ class AudioEngine:
                             self.stop_cue(cid)
                             continue
                 else:
-                    h.current_db = interpolate_volume_db(h.cue.volume_points, pos_ms)
+                    h.current_db = float(getattr(h.cue, "gain_db", 0.0)) + interpolate_volume_db(h.cue.volume_points, pos_ms)
 
                 start_ms = float(h.cue.start_time_ms)
+                end_ms = float(h.cue.end_time_ms or h.cue.duration_ms or 0)
                 if h.xfade_fadein_ms > 0.0:
                     h.xfade_gain = compute_loop_crossfade_gain(
                         pos_ms, start_ms, float(h.cue.end_time_ms or 0), h.xfade_fadein_ms, fade_in_ms=h.xfade_fadein_ms
@@ -799,6 +828,25 @@ class AudioEngine:
                         h.xfade_gain = 1.0
                 else:
                     h.xfade_gain = 1.0
+
+                # Basic audio Fade-In & Fade-Out envelope (works with or without loop)
+                env = 1.0
+                can_loop = (
+                    h.cue.loop_enabled
+                    and not h.devamp_armed
+                    and (h.cue.loop_count < 0 or h.loops_completed < h.cue.loop_count)
+                )
+                fi_ms = int(getattr(h.cue, "fade_in_ms", 0) or 0)
+                if fi_ms > 0 and h.loops_completed == 0 and h.xfade_fadein_ms <= 0.0:
+                    in_p = max(0.0, min(1.0, (pos_ms - start_ms) / float(fi_ms)))
+                    env *= math.sin(in_p * (math.pi * 0.5))
+                fo_ms = int(getattr(h.cue, "fade_out_ms", 0) or 0)
+                if fo_ms > 0 and not can_loop and end_ms > start_ms:
+                    eff_fo = min(float(fo_ms), max(10.0, end_ms - start_ms))
+                    if pos_ms >= end_ms - eff_fo:
+                        out_p = max(0.0, min(1.0, (end_ms - pos_ms) / eff_fo))
+                        env *= math.sin(out_p * (math.pi * 0.5))
+                h.fade_env = env
 
                 self._apply_handle_gain(h)
                 h.current_pan = interpolate_pan(h.cue.pan_points, pos_ms)
@@ -897,8 +945,18 @@ class AudioEngine:
         if h.vol_elem is None:
             return
         mute_scale = 0.0 if (self._stage_muted and not h.audition) else 1.0
-        gain = db_to_linear(h.current_db) * self._master_scale * mute_scale * max(0.0, h.xfade_gain)
-        h.vol_elem.set_property("volume", max(0.0, min(4.0, gain)))
+        gain = (
+            db_to_linear(h.current_db)
+            * self._master_scale
+            * mute_scale
+            * max(0.0, h.xfade_gain)
+            * max(0.0, h.fade_env)
+        )
+        v1 = max(0.0, min(10.0, gain))
+        v2 = max(0.0, min(4.0, gain / 10.0)) if gain > 10.0 else 1.0
+        h.vol_elem.set_property("volume", v1)
+        if h.vol2_elem is not None:
+            h.vol2_elem.set_property("volume", v2)
 
     def _apply_handle_pan(self, h: _AudioPipelineHandle) -> None:
         if h.pan_elem is None:
@@ -921,17 +979,9 @@ class AudioEngine:
             child.set_property("gain", gain)
 
     def _on_bus_sync(self, _bus, message, cue_id: str):
-        """Bridge GStreamer streaming-thread bus messages safely."""
+        """Leave EOS/ERROR handling on the main thread via tick_50hz() to avoid streaming-thread UI crashes."""
         if not GST_AVAILABLE:
             return 0
-        mtype = message.type
-        if mtype == Gst.MessageType.EOS:
-            if self._on_eos:
-                self._on_eos(cue_id)
-        elif mtype == Gst.MessageType.ERROR:
-            err, _dbg = message.parse_error()
-            if self._on_error:
-                self._on_error(cue_id, str(err))
         return Gst.BusSyncReply.PASS
 
     def get_pipeline_string(self, cue_id: str) -> str | None:

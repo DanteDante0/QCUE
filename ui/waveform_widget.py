@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -91,17 +92,13 @@ def evaluate_eq_response_db(fx: dict[str, Any], freq_hz: float) -> float:
 
 
 def evaluate_limiter_transfer_db(comp: dict[str, Any], input_db: float) -> float:
-    """Adobe Audition-style Peak Limiter / Dynamics transfer function (-48..0 dB in -> out)."""
+    """Adobe Audition-style True Peak Limiter transfer function: Input Boost -> Max Amplitude ceiling."""
     x = max(-48.0, min(0.0, float(input_db)))
     if not comp.get("enabled"):
         return x
-    thresh = float(comp.get("threshold_db", -12.0))
-    ratio = max(1.0, float(comp.get("ratio", 3.0)))
     makeup = float(comp.get("makeup_db", 0.0))
     ceiling = float(comp.get("ceiling_db", -0.3))
-    y = x if x <= thresh else thresh + (x - thresh) / ratio
-    y += makeup
-    return max(-48.0, min(ceiling, y))
+    return max(-48.0, min(ceiling, x + makeup))
 
 
 class DynamicsCurveWidget(QWidget):
@@ -177,17 +174,21 @@ class DynamicsCurveWidget(QWidget):
         p.setPen(QPen(c_col, 2.2))
         p.drawPath(path)
 
-        # Ceiling horizontal dashed line & draggable Threshold/Ceiling node
-        thresh = float(comp.get("threshold_db", -12.0))
+        # Ceiling horizontal dashed line & draggable Max Amplitude / Input Boost node
         ceiling = float(comp.get("ceiling_db", -0.3))
+        boost = float(comp.get("makeup_db", 0.0))
         cy = self._db_to_y(ceiling)
         p.setPen(QPen(QColor("#FF3B30"), 1.2, Qt.DashLine))
         p.drawLine(8, int(cy), self.width() - 24, int(cy))
 
-        tx = self._db_to_x(thresh)
+        knee_in_db = max(-48.0, min(0.0, ceiling - boost))
+        tx = self._db_to_x(knee_in_db)
         p.setBrush(QColor("#FFD166"))
         p.setPen(QPen(QColor("#000000"), 1.5))
         p.drawEllipse(QPointF(tx, cy), 5.5, 5.5)
+
+        p.setPen(QPen(QColor("#9CB3A4"), 1))
+        p.drawText(12, 20, f"Max Amp: {ceiling:.1f} dB  |  Boost: +{boost:.0f} dB")
 
         # Right-side Output / Gain-Reduction visual feedback bar
         bar_x = self.width() - 18
@@ -218,8 +219,11 @@ class DynamicsCurveWidget(QWidget):
         if self._comp is None:
             return
         self._comp["enabled"] = True
-        self._comp["threshold_db"] = max(-40.0, min(0.0, self._x_to_db(pos.x())))
-        self._comp["ceiling_db"] = max(-24.0, min(0.0, self._y_to_db(pos.y())))
+        ceiling = max(-24.0, min(0.0, self._y_to_db(pos.y())))
+        in_db = self._x_to_db(pos.x())
+        boost = round(max(0.0, min(24.0, ceiling - in_db)), 0)
+        self._comp["ceiling_db"] = ceiling
+        self._comp["makeup_db"] = boost
         self.dynamics_changed.emit()
         self.update()
 
@@ -1008,12 +1012,21 @@ class AudioInspectorWidget(QWidget):
         self.loop_count_spin.setRange(1, 999)
         self.loop_count_spin.setValue(1)
         self.loop_count_spin.setPrefix("x")
-        self.loop_xfade_chk = self._make_toggle_btn("Xfade", "Enable equal-power crossfade overlap at loop boundaries")
+        self.loop_xfade_chk = self._make_toggle_btn(
+            "Xfade", "Loop crossfade when Loop is ON; basic Fade In & Fade Out when Loop is OFF"
+        )
         self.loop_xfade_spin = QSpinBox()
         self.loop_xfade_spin.setRange(10, 10000)
         self.loop_xfade_spin.setSingleStep(50)
         self.loop_xfade_spin.setValue(500)
         self.loop_xfade_spin.setSuffix(" ms")
+
+        self.fade_in_edit = QLineEdit("0.0")
+        self.fade_in_edit.setFixedWidth(42)
+        self.fade_in_edit.setToolTip("Fade In duration (seconds)")
+        self.fade_out_edit = QLineEdit("0.0")
+        self.fade_out_edit.setFixedWidth(42)
+        self.fade_out_edit.setToolTip("Fade Out duration (seconds)")
 
         self.edit_vol_chk = self._make_toggle_btn(
             "Vol Dots", "Unchecked: scrub. Checked: add/drag green #dB volume dots (trim handles locked)."
@@ -1050,6 +1063,10 @@ class AudioInspectorWidget(QWidget):
             self.loop_count_spin,
             self.loop_xfade_chk,
             self.loop_xfade_spin,
+            QLabel("In(s):"),
+            self.fade_in_edit,
+            QLabel("Out(s):"),
+            self.fade_out_edit,
             self.edit_vol_chk,
             self.edit_pan_chk,
             self.add_slice_btn,
@@ -1060,8 +1077,35 @@ class AudioInspectorWidget(QWidget):
         left.addLayout(top_bar1)
         left.addLayout(top_bar2)
 
+        wave_row = QHBoxLayout()
+        wave_row.setSpacing(4)
+        gain_col = QVBoxLayout()
+        gain_col.setContentsMargins(0, 0, 0, 0)
+        gain_col.setSpacing(2)
+        gain_hdr = QLabel("Gain")
+        gain_hdr.setAlignment(Qt.AlignCenter)
+        self.gain_slider = QSlider(Qt.Vertical)
+        self.gain_slider.setRange(-55, 24)
+        self.gain_slider.setSingleStep(1)
+        self.gain_slider.setPageStep(3)
+        self.gain_slider.setValue(0)
+        self.gain_slider.setToolTip("Overall cue gain (-55 dB to +24 dB, right-click to reset to 0 dB)")
+        enable_right_click_reset(self.gain_slider, 0)
+        self.gain_spin = QSpinBox()
+        self.gain_spin.setRange(-55, 24)
+        self.gain_spin.setSingleStep(1)
+        self.gain_spin.setValue(0)
+        self.gain_spin.setSuffix(" dB")
+        self.gain_spin.setFixedWidth(62)
+        self.gain_spin.setAlignment(Qt.AlignCenter)
+        gain_col.addWidget(gain_hdr)
+        gain_col.addWidget(self.gain_slider, 1, Qt.AlignHCenter)
+        gain_col.addWidget(self.gain_spin)
+        wave_row.addLayout(gain_col)
+
         self.waveform = WaveformWidget()
-        left.addWidget(self.waveform, 1)
+        wave_row.addWidget(self.waveform, 1)
+        left.addLayout(wave_row, 1)
         self.zoom_scroll = QScrollBar(Qt.Horizontal)
         self.zoom_scroll.setRange(0, 0)
         self.zoom_scroll.setEnabled(False)
@@ -1126,23 +1170,14 @@ class AudioInspectorWidget(QWidget):
         comp_l.addWidget(self.comp_curve, 1)
         comp_form = QFormLayout()
         comp_form.setContentsMargins(2, 2, 2, 2)
-        self.comp_chk = self._make_toggle_btn("Enable Peak Limiter")
-        self.comp_thresh_slider = self._make_slider(-40, 0, -12)
-        self.comp_thresh_lbl = QLabel("-12 dB")
+        self.comp_chk = self._make_toggle_btn("Enable True Peak Limiter")
         self.comp_ceiling_slider = self._make_slider(-240, 0, -3)  # tenths of dB -> -24.0..0.0 dB
         self.comp_ceiling_lbl = QLabel("-0.3 dB")
-        self.comp_ratio_slider = self._make_slider(10, 200, 30)  # tenths (up to 20.0:1 limiter)
-        self.comp_ratio_lbl = QLabel("3.0:1")
         self.comp_makeup_slider = self._make_slider(0, 24, 0)
         self.comp_makeup_lbl = QLabel("+0 dB")
-        self.comp_attack_slider = self._make_slider(1, 500, 50)  # tenths of ms -> 0.1..50.0 ms
-        self.comp_attack_lbl = QLabel("5.0 ms")
         comp_form.addRow(self.comp_chk)
-        comp_form.addRow("Threshold:", self._pair(self.comp_thresh_slider, self.comp_thresh_lbl))
-        comp_form.addRow("Ceiling:", self._pair(self.comp_ceiling_slider, self.comp_ceiling_lbl))
-        comp_form.addRow("Makeup Boost:", self._pair(self.comp_makeup_slider, self.comp_makeup_lbl))
-        comp_form.addRow("Ratio / Attack:", self._pair(self.comp_ratio_slider, self.comp_ratio_lbl))
-        comp_form.addRow("Attack (ms):", self._pair(self.comp_attack_slider, self.comp_attack_lbl))
+        comp_form.addRow("Max Amplitude:", self._pair(self.comp_ceiling_slider, self.comp_ceiling_lbl))
+        comp_form.addRow("Input Boost:", self._pair(self.comp_makeup_slider, self.comp_makeup_lbl))
         comp_l.addLayout(comp_form)
         self.dsp_tabs.addTab(comp_tab, "Comp")
 
@@ -1225,8 +1260,12 @@ class AudioInspectorWidget(QWidget):
         self.loop_chk.toggled.connect(self._apply_settings)
         self.loop_inf_chk.toggled.connect(self._apply_settings)
         self.loop_count_spin.valueChanged.connect(self._apply_settings)
-        self.loop_xfade_chk.toggled.connect(self._apply_settings)
-        self.loop_xfade_spin.valueChanged.connect(self._apply_settings)
+        self.loop_xfade_chk.toggled.connect(self._on_xfade_toggled)
+        self.loop_xfade_spin.valueChanged.connect(self._on_xfade_spin_changed)
+        self.fade_in_edit.editingFinished.connect(self._apply_settings)
+        self.fade_out_edit.editingFinished.connect(self._apply_settings)
+        self.gain_slider.valueChanged.connect(self._on_gain_slider_changed)
+        self.gain_spin.valueChanged.connect(self._on_gain_spin_changed)
         self.edit_vol_chk.toggled.connect(self._on_edit_vol_toggled)
         self.edit_pan_chk.toggled.connect(self._on_edit_pan_toggled)
         self.add_slice_btn.clicked.connect(self._add_slice_at_playhead)
@@ -1257,11 +1296,8 @@ class AudioInspectorWidget(QWidget):
             sp.valueChanged.connect(self._apply_settings)
         for sl in (
             self.pitch_slider,
-            self.comp_thresh_slider,
             self.comp_ceiling_slider,
-            self.comp_ratio_slider,
             self.comp_makeup_slider,
-            self.comp_attack_slider,
             self.delay_ms_slider,
             self.delay_fb_slider,
             self.delay_mix_slider,
@@ -1473,6 +1509,11 @@ class AudioInspectorWidget(QWidget):
                     self.bus_combo.setCurrentIndex(idx)
             self.rate_spin.setValue(cue.playback_rate)
             self.preserve_pitch_chk.setChecked(cue.preserve_pitch)
+            g_db = int(round(float(getattr(cue, "gain_db", 0.0))))
+            self.gain_slider.setValue(max(-55, min(24, g_db)))
+            self.gain_spin.setValue(max(-55, min(24, g_db)))
+            self.fade_in_edit.setText(f"{max(0, int(getattr(cue, 'fade_in_ms', 0))) / 1000.0:.2f}")
+            self.fade_out_edit.setText(f"{max(0, int(getattr(cue, 'fade_out_ms', 0))) / 1000.0:.2f}")
             self.loop_chk.setChecked(cue.loop_enabled)
             is_inf = cue.loop_count < 0
             self.loop_inf_chk.setChecked(is_inf)
@@ -1481,8 +1522,8 @@ class AudioInspectorWidget(QWidget):
             self.loop_inf_chk.setEnabled(cue.loop_enabled)
             self.loop_xfade_chk.setChecked(bool(cue.loop_crossfade_enabled))
             self.loop_xfade_spin.setValue(max(10, int(cue.loop_crossfade_ms or 500)))
-            self.loop_xfade_chk.setEnabled(cue.loop_enabled)
-            self.loop_xfade_spin.setEnabled(cue.loop_enabled and bool(cue.loop_crossfade_enabled))
+            self.loop_xfade_chk.setEnabled(True)
+            self.loop_xfade_spin.setEnabled(bool(cue.loop_crossfade_enabled))
 
             if is_audio:
                 fx = cue.fx or {}
@@ -1504,21 +1545,12 @@ class AudioInspectorWidget(QWidget):
                 comp = fx.get("compressor") or {}
                 self.comp_curve.set_comp(comp)
                 self.comp_chk.setChecked(bool(comp.get("enabled", False)))
-                t_db = int(round(float(comp.get("threshold_db", -12.0))))
                 ceil_db = float(comp.get("ceiling_db", -0.3))
-                ratio = float(comp.get("ratio", 3.0))
                 makeup = int(round(float(comp.get("makeup_db", 0.0))))
-                att_ms = float(comp.get("attack_ms", 5.0))
-                self.comp_thresh_slider.setValue(t_db)
-                self.comp_thresh_lbl.setText(f"{t_db} dB")
                 self.comp_ceiling_slider.setValue(int(round(ceil_db * 10)))
                 self.comp_ceiling_lbl.setText(f"{ceil_db:.1f} dB")
-                self.comp_ratio_slider.setValue(int(round(ratio * 10)))
-                self.comp_ratio_lbl.setText(f"{ratio:.1f}:1")
                 self.comp_makeup_slider.setValue(makeup)
                 self.comp_makeup_lbl.setText(f"+{makeup} dB")
-                self.comp_attack_slider.setValue(int(round(att_ms * 10)))
-                self.comp_attack_lbl.setText(f"{att_ms:.1f} ms")
 
                 delay = fx.get("delay") or {}
                 self.delay_chk.setChecked(bool(delay.get("enabled", False)))
@@ -1635,16 +1667,65 @@ class AudioInspectorWidget(QWidget):
         self._updating = True
         try:
             self.comp_chk.setChecked(bool(comp.get("enabled", True)))
-            t_db = int(round(float(comp.get("threshold_db", -12.0))))
             ceil_db = float(comp.get("ceiling_db", -0.3))
-            self.comp_thresh_slider.setValue(t_db)
-            self.comp_thresh_lbl.setText(f"{t_db} dB")
+            makeup = int(round(float(comp.get("makeup_db", 0.0))))
             self.comp_ceiling_slider.setValue(int(round(ceil_db * 10)))
             self.comp_ceiling_lbl.setText(f"{ceil_db:.1f} dB")
+            self.comp_makeup_slider.setValue(makeup)
+            self.comp_makeup_lbl.setText(f"+{makeup} dB")
         finally:
             self._updating = False
         self._audio.update_live_dsp(self._cue.id)
         self.cue_modified.emit()
+
+    def _on_gain_slider_changed(self, val: int) -> None:
+        if self._updating or self._cue is None:
+            return
+        self._updating = True
+        try:
+            self.gain_spin.setValue(val)
+        finally:
+            self._updating = False
+        self._cue.gain_db = float(val)
+        self._audio.update_live_gain(self._cue.id)
+        self.cue_modified.emit()
+
+    def _on_gain_spin_changed(self, val: int) -> None:
+        if self._updating or self._cue is None:
+            return
+        self._updating = True
+        try:
+            self.gain_slider.setValue(val)
+        finally:
+            self._updating = False
+        self._cue.gain_db = float(val)
+        self._audio.update_live_gain(self._cue.id)
+        self.cue_modified.emit()
+
+    def _on_xfade_toggled(self, checked: bool) -> None:
+        if self._updating or self._cue is None:
+            return
+        if not self.loop_chk.isChecked():
+            ms = self.loop_xfade_spin.value() if checked else 0
+            self._updating = True
+            try:
+                self.fade_in_edit.setText(f"{ms / 1000.0:.2f}")
+                self.fade_out_edit.setText(f"{ms / 1000.0:.2f}")
+            finally:
+                self._updating = False
+        self._apply_settings()
+
+    def _on_xfade_spin_changed(self, val: int) -> None:
+        if self._updating or self._cue is None:
+            return
+        if not self.loop_chk.isChecked() and self.loop_xfade_chk.isChecked():
+            self._updating = True
+            try:
+                self.fade_in_edit.setText(f"{val / 1000.0:.2f}")
+                self.fade_out_edit.setText(f"{val / 1000.0:.2f}")
+            finally:
+                self._updating = False
+        self._apply_settings()
 
     def _on_eq_changed(self) -> None:
         if self._cue is None:
@@ -1686,6 +1767,14 @@ class AudioInspectorWidget(QWidget):
                 self._rebuild_sends_and_routing_ui()
         self._cue.playback_rate = self.rate_spin.value()
         self._cue.preserve_pitch = self.preserve_pitch_chk.isChecked()
+        try:
+            self._cue.fade_in_ms = max(0, int(round(float(self.fade_in_edit.text().strip() or "0") * 1000.0)))
+        except ValueError:
+            pass
+        try:
+            self._cue.fade_out_ms = max(0, int(round(float(self.fade_out_edit.text().strip() or "0") * 1000.0)))
+        except ValueError:
+            pass
         self._cue.loop_enabled = self.loop_chk.isChecked()
         is_inf = self.loop_inf_chk.isChecked()
         self.loop_inf_chk.setEnabled(self._cue.loop_enabled)
@@ -1693,8 +1782,8 @@ class AudioInspectorWidget(QWidget):
         self._cue.loop_count = -1 if is_inf else self.loop_count_spin.value()
         self._cue.loop_crossfade_enabled = self.loop_xfade_chk.isChecked()
         self._cue.loop_crossfade_ms = self.loop_xfade_spin.value()
-        self.loop_xfade_chk.setEnabled(self._cue.loop_enabled)
-        self.loop_xfade_spin.setEnabled(self._cue.loop_enabled and self._cue.loop_crossfade_enabled)
+        self.loop_xfade_chk.setEnabled(True)
+        self.loop_xfade_spin.setEnabled(self._cue.loop_crossfade_enabled)
 
         if is_audio:
             fx = self._cue.fx
@@ -1708,16 +1797,10 @@ class AudioInspectorWidget(QWidget):
             fx["lpf"]["freq_hz"] = float(self.lpf_freq_spin.value())
 
             fx["compressor"]["enabled"] = self.comp_chk.isChecked()
-            fx["compressor"]["threshold_db"] = float(self.comp_thresh_slider.value())
             fx["compressor"]["ceiling_db"] = self.comp_ceiling_slider.value() / 10.0
-            fx["compressor"]["ratio"] = self.comp_ratio_slider.value() / 10.0
             fx["compressor"]["makeup_db"] = float(self.comp_makeup_slider.value())
-            fx["compressor"]["attack_ms"] = self.comp_attack_slider.value() / 10.0
-            self.comp_thresh_lbl.setText(f"{self.comp_thresh_slider.value()} dB")
             self.comp_ceiling_lbl.setText(f"{fx['compressor']['ceiling_db']:.1f} dB")
-            self.comp_ratio_lbl.setText(f"{fx['compressor']['ratio']:.1f}:1")
             self.comp_makeup_lbl.setText(f"+{self.comp_makeup_slider.value()} dB")
-            self.comp_attack_lbl.setText(f"{fx['compressor']['attack_ms']:.1f} ms")
             self.comp_curve.set_comp(fx["compressor"])
 
             fx["delay"]["enabled"] = self.delay_chk.isChecked()

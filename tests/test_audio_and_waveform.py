@@ -64,7 +64,8 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertIn("threshold=1.0000 ratio=1.00", minimal)
         self.assertIn("volume name=cue_comp_gain volume=1.0000", minimal)
         self.assertNotIn("audiomixer", minimal)
-        self.assertNotIn("freeverb", minimal)
+        self.assertIn("audioecho name=cue_delay delay=1000000 intensity=0.000 feedback=0.000", minimal)
+        self.assertIn("freeverb name=cue_reverb room-size=0.500 damping=0.500 level=0.000", minimal)
 
         cue.fx["hpf"]["enabled"] = True
         cue.fx["eq_bands"][0]["enabled"] = True
@@ -76,7 +77,7 @@ class AudioAndWaveformTests(unittest.TestCase):
         full = build_gst_pipeline_string(cue, "/tmp/tone.wav")
         self.assertIn("audiocheblimit name=cue_hpf", full)
         self.assertIn("equalizer-nbands num-bands=5 name=cue_eq", full)
-        self.assertIn("audiodynamic name=cue_comp", full)
+        self.assertIn("audiodynamic name=cue_limiter", full)
         self.assertIn("volume name=cue_comp_gain volume=3.9811", full)
         self.assertIn("audioecho name=cue_delay", full)
         self.assertIn("freeverb name=cue_reverb", full)
@@ -538,15 +539,15 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertGreater(cue.fx["hpf"]["freq_hz"], 150.0)
         self.assertGreater(cue.fx["hpf"]["slope_db"], 18.0)
 
-        # Compressor Makeup Gain & 20:1 Limiter Ratio
+        # True Peak Limiter Max Amplitude & Input Boost
         insp.comp_chk.setChecked(True)
-        insp.comp_ratio_slider.setValue(200)
+        insp.comp_ceiling_slider.setValue(-15)
         insp.comp_makeup_slider.setValue(14)
-        self.assertEqual(cue.fx["compressor"]["ratio"], 20.0)
+        self.assertAlmostEqual(cue.fx["compressor"]["ceiling_db"], -1.5)
         self.assertEqual(cue.fx["compressor"]["makeup_db"], 14.0)
         self.assertEqual(insp.comp_makeup_lbl.text(), "+14 dB")
 
-    def test_peak_limiter_curve_ceiling_attack_and_gst_pipeline(self) -> None:
+    def test_peak_limiter_curve_ceiling_boost_and_gst_pipeline(self) -> None:
         from PySide6.QtCore import QPointF, Qt
         from PySide6.QtGui import QMouseEvent
         from PySide6.QtWidgets import QApplication
@@ -555,34 +556,100 @@ class AudioAndWaveformTests(unittest.TestCase):
         _app = QApplication.instance() or QApplication([])
         cue = AudioCue(name="PeakLim", file_path="/tmp/test.wav", duration_ms=5000, end_time_ms=5000)
         cue.fx["compressor"]["enabled"] = True
-        cue.fx["compressor"]["threshold_db"] = -18.0
         cue.fx["compressor"]["ceiling_db"] = -1.5
         cue.fx["compressor"]["makeup_db"] = 10.0
-        cue.fx["compressor"]["attack_ms"] = 8.0
 
-        # Transfer curve boosts quiet input by makeup gain and clamps hot peaks at ceiling_db
+        # Transfer curve boosts quiet input by Input Boost and clamps hot peaks at Max Amplitude ceiling_db
         self.assertAlmostEqual(evaluate_limiter_transfer_db(cue.fx["compressor"], -40.0), -30.0)
         self.assertLessEqual(evaluate_limiter_transfer_db(cue.fx["compressor"], 0.0), -1.5)
 
         pstr = build_gst_pipeline_string(cue, "/tmp/test.wav")
+        self.assertIn("volume name=cue_comp_gain", pstr)
         self.assertIn("audiodynamic name=cue_limiter", pstr)
+        # Delay and Reverb are always included (bypassed when disabled) so live toggle OFF works
+        self.assertIn("audioecho name=cue_delay", pstr)
+        self.assertIn("freeverb name=cue_reverb", pstr)
+        self.assertLess(pstr.index("cue_comp_gain"), pstr.index("cue_limiter"))
 
         insp = AudioInspectorWidget(AudioEngine())
         insp.resize(900, 340)
         insp.comp_curve.resize(260, 120)
         insp.bind_cue(cue)
 
-        # Attack slider updates attack_ms (slider uses tenths of ms)
-        insp.comp_attack_slider.setValue(250)
-        self.assertAlmostEqual(cue.fx["compressor"]["attack_ms"], 25.0)
-
-        # Dragging DynamicsCurveWidget updates both threshold_db and ceiling_db
-        dest = QPointF(insp.comp_curve._db_to_x(-24.0), insp.comp_curve._db_to_y(-3.0))
+        # Dragging DynamicsCurveWidget updates both ceiling_db and makeup_db (Input Boost)
+        dest = QPointF(insp.comp_curve._db_to_x(-15.0), insp.comp_curve._db_to_y(-3.0))
         insp.comp_curve.mousePressEvent(QMouseEvent(QMouseEvent.MouseButtonPress, dest, dest, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
         insp.comp_curve.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, dest, dest, Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
         insp.comp_curve.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, dest, dest, Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
-        self.assertAlmostEqual(cue.fx["compressor"]["threshold_db"], -24.0, delta=0.6)
         self.assertAlmostEqual(cue.fx["compressor"]["ceiling_db"], -3.0, delta=0.6)
+        self.assertAlmostEqual(cue.fx["compressor"]["makeup_db"], 12.0, delta=1.5)
+
+    def test_vertical_gain_slider_xfade_fade_in_out_and_playback_rate_duration(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from core.engine import CueEngine
+        from core.show_model import CueState, FollowMode, LightCue, Show, effective_cue_duration_ms
+        from ui.waveform_widget import AudioInspectorWidget
+
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "tone.wav"
+            _write_test_wav(wav, duration_s=1.0)
+            cue = AudioCue(
+                number="1",
+                name="SpeedGainFade",
+                file_path=str(wav),
+                duration_ms=1000,
+                end_time_ms=1000,
+                playback_rate=2.0,
+                follow_mode=FollowMode.AUTO_FOLLOW.value,
+            )
+            nxt = LightCue(number="2", name="NextAfterSpeed", duration_ms=500)
+            show = Show(cues=[cue, nxt])
+
+            # 1. effective_cue_duration_ms compensates for playback_rate=2.0 -> 500ms
+            self.assertEqual(effective_cue_duration_ms(cue), 500)
+
+            eng = CueEngine(show)
+            t_ns = 1_000_000_000
+            eng._clock_ns = lambda: t_ns
+            eng.trigger_out_of_band(cue.id)
+            self.assertEqual(eng.get_state(cue.id), CueState.RUNNING)
+            t_ns += 520 * 1_000_000
+            eng.tick(t_ns)
+            self.assertEqual(eng.get_state(cue.id), CueState.LOADED)
+            self.assertEqual(eng.get_state(nxt.id), CueState.RUNNING)
+            eng.stop_cue(nxt.id)
+
+            # 2. Vertical gain slider (-55..+24) works in tandem with volume_points & Xfade acts as Fade In/Out
+            aud_eng = AudioEngine(show)
+            aud_eng.configure(show, project_root=tmp)
+            insp = AudioInspectorWidget(aud_eng)
+            insp.bind_cue(cue)
+
+            insp.gain_slider.setValue(-12)
+            self.assertEqual(insp.gain_spin.value(), -12)
+            self.assertAlmostEqual(cue.gain_db, -12.0)
+            insp.gain_spin.setValue(18)
+            self.assertEqual(insp.gain_slider.value(), 18)
+            self.assertAlmostEqual(cue.gain_db, 18.0)
+
+            # Xfade with Loop OFF sets basic Fade In & Fade Out
+            insp.loop_chk.setChecked(False)
+            insp.loop_xfade_spin.setValue(400)
+            insp.loop_xfade_chk.setChecked(True)
+            self.assertEqual(cue.fade_in_ms, 400)
+            self.assertEqual(cue.fade_out_ms, 400)
+
+            # AudioEngine combines cue.gain_db + volume_points & applies fade_env
+            cue.volume_points = [{"time_ms": 0, "db_value": -6.0, "curve": "linear"}]
+            aud_eng.start_cue(cue, _now_ns=1_000_000_000)
+            h = aud_eng._handles[cue.id]
+            self.assertAlmostEqual(h.current_db, 12.0)  # +18 dB gain_db + -6 dB dot
+            aud_eng.tick_50hz(now_ns=1_000_000_000)
+            self.assertAlmostEqual(h.fade_env, 0.0, places=2)
+            aud_eng.tick_50hz(now_ns=1_000_000_000 + 200 * 1_000_000)  # 400ms at 2x = 200ms wall-clock
+            self.assertAlmostEqual(h.fade_env, 1.0, places=2)
+            aud_eng.stop_cue(cue.id)
 
 
 if __name__ == "__main__":

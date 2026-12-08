@@ -2,6 +2,14 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.1] - 2026-12-07
+### Fixed & Added
+- **Live Audio DSP Bypass (`media/audio_engine.py`):** Always keep `cue_delay` (`audioecho`) and `cue_reverb` (`freeverb`) in the GStreamer pipeline and explicitly zero `intensity`/`feedback`/`level` in `update_live_dsp()` when toggled OFF, so toggling any audio effect OFF immediately silences it during playback.
+- **Adobe Audition-Style True Peak Limiter (`media/audio_engine.py`, `ui/waveform_widget.py`):** Simplified the `Comp` tab to the two core True Peak Limiter controls (**Max Amplitude** `ceiling_db` and **Input Boost** `makeup_db`), placed `cue_comp_gain` before `cue_limiter` in GStreamer, and updated `DynamicsCurveWidget` to match.
+- **Vertical Gain Slider (`core/show_model.py`, `media/audio_engine.py`, `ui/waveform_widget.py`):** Added a `-55 dB` to `+24 dB` (1 dB step) vertical `Gain` slider with type-in spinbox to the left of the waveform graph, working in tandem with volume dots (`gain_db + interpolate_volume_db(...)`) and dual-stage `cue_vol`/`cue_vol2` scaling.
+- **Audio Crossfade as Basic Fade In / Fade Out (`core/show_model.py`, `media/audio_engine.py`, `ui/waveform_widget.py`):** Added `In(s)` / `Out(s)` fade controls and enabled `Xfade` when `Loop` is OFF to apply smooth equal-power Fade In and Fade Out envelopes.
+- **Playback Speed Duration Compensation & Crash Fix (`core/show_model.py`, `core/engine.py`, `media/audio_engine.py`, `ui/cue_table.py`):** Added `effective_cue_duration_ms()` (scaling active span by `1 / playback_rate`) for `CueEngine.tick()`, follow cues, group durations, and cue table progress; rescaled `started_ns` on live speed changes; and removed streaming-thread `_on_eos`/`_on_error` callbacks from `_on_bus_sync` to prevent crashes at non-1x speeds.
+
 ## [1.10.0] - 2026-12-07
 ### Fixed & Added
 - **Unstretched Alpha Image Rotation (`media/video_gl.py`):** `transform_layer_image()` now accepts `target_aspect` and pads non-matching source images into a transparent target-aspect canvas before rotation so rotating alpha PNGs inside `16:9` surfaces never stretches or skews proportions.

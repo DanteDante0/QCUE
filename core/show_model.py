@@ -147,6 +147,9 @@ class MediaCue(BaseCue):
     end_time_ms: int = 0
     playback_rate: float = 1.0
     preserve_pitch: bool = True
+    gain_db: float = 0.0
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
     loop_enabled: bool = False
     loop_count: int = 0
     loop_crossfade_enabled: bool = False
@@ -158,6 +161,18 @@ class MediaCue(BaseCue):
     pan_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "pan": 0.0, "curve": "linear"}]
     )
+
+
+def effective_cue_duration_ms(cue: BaseCue) -> int:
+    """Return wall-clock duration in ms, compensating for trim points and playback_rate."""
+    if isinstance(cue, MediaCue):
+        s_ms = max(0, int(getattr(cue, "start_time_ms", 0) or 0))
+        e_ms = max(0, int(getattr(cue, "end_time_ms", 0) or 0))
+        dur = max(0, int(getattr(cue, "duration_ms", 0) or 0))
+        span = (e_ms - s_ms) if e_ms > s_ms else max(0, dur - s_ms) if dur > s_ms else dur
+        rate = max(0.1, float(getattr(cue, "playback_rate", 1.0) or 1.0))
+        return int(round(span / rate)) if span > 0 else 0
+    return max(0, int(getattr(cue, "duration_ms", 0) or 0))
 
 
 @dataclass
@@ -183,8 +198,6 @@ class VideoCue(MediaCue):
     blend_mode: str = "normal"
     display_mode: str = "auto"  # "auto" | "windowed" | "fullscreen"
     z_order: int = 0
-    fade_in_ms: int = 0
-    fade_out_ms: int = 0
     scale_x: float = 1.0
     scale_y: float = 1.0
     translate_x: float = 0.0
@@ -538,10 +551,12 @@ class Show:
             return max(0, int(group.duration_ms))
         mode = normalize_group_mode(group.mode)
         if mode == GroupMode.PLAYLIST.value:
-            return sum(max(0, c.pre_wait_ms) + max(0, c.duration_ms) + max(0, c.post_wait_ms) for c in valid)
+            return sum(
+                max(0, c.pre_wait_ms) + effective_cue_duration_ms(c) + max(0, c.post_wait_ms) for c in valid
+            )
         if mode == GroupMode.FIRE_FIRST_AND_ENTER.value:
-            return max(0, valid[0].pre_wait_ms) + max(0, valid[0].duration_ms)
-        return max(max(0, c.pre_wait_ms) + max(0, c.duration_ms) for c in valid)
+            return max(0, valid[0].pre_wait_ms) + effective_cue_duration_ms(valid[0])
+        return max(max(0, c.pre_wait_ms) + effective_cue_duration_ms(c) for c in valid)
 
     def is_number_taken(self, number: str, exclude_id: str | None = None) -> bool:
         """Return True if a non-empty cue number is already assigned to another cue."""

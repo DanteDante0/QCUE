@@ -25,7 +25,15 @@ from PySide6.QtWidgets import (
 )
 
 from core.engine import CueEngine
-from core.show_model import BaseCue, CueState, GroupCue, GroupMode, Show, normalize_group_mode
+from core.show_model import (
+    BaseCue,
+    CueState,
+    GroupCue,
+    GroupMode,
+    Show,
+    effective_cue_duration_ms,
+    normalize_group_mode,
+)
 from media.transcoder import classify_media_extension
 
 
@@ -255,7 +263,7 @@ class CueTableModel(QAbstractTableModel):
             if col == COL_DURATION:
                 if isinstance(cue, GroupCue):
                     return _fmt_ms(self._engine.show.group_effective_duration_ms(cue))
-                return _fmt_ms(cue.duration_ms)
+                return _fmt_ms(effective_cue_duration_ms(cue))
             if col == COL_POST_WAIT:
                 return _fmt_ms(cue.post_wait_ms)
             if col == COL_FOLLOW:
@@ -338,9 +346,10 @@ class CueRowDelegate(QStyledItemDelegate):
                 painter.restore()
 
         elif col == COL_STATUS:
-            if rt.state in (CueState.RUNNING, CueState.PAUSED) and cue.duration_ms > 0:
+            eff_dur = effective_cue_duration_ms(cue)
+            if rt.state in (CueState.RUNNING, CueState.PAUSED) and eff_dur > 0:
                 now = time.monotonic_ns()
-                pct = min(1.0, rt.elapsed_ms(now) / max(1, cue.duration_ms))
+                pct = min(1.0, rt.elapsed_ms(now) / max(1, eff_dur))
                 bar_w = int((option.rect.width() - 8) * pct)
                 bar_rect = QRect(option.rect.left() + 4, option.rect.bottom() - 5, bar_w, 3)
                 color = "#E5A00D" if rt.state == CueState.PAUSED else "#50C878"
