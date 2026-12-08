@@ -854,6 +854,11 @@ class AudioAndWaveformTests(unittest.TestCase):
         win._apply_basics_to_selected()
         self.assertEqual(fast.duration_ms, 83450)
 
+        # Selecting an item from any QComboBox dropdown keeps/returns SPACEBAR ARMED
+        win.b_follow.setFocus()
+        win.b_follow.activated.emit(1)
+        self.assertTrue(win._is_spacebar_armed())
+
         # Show Lock blocks edits inside inspector_tabs and triggers _lock_toast
         win.lock_btn.setChecked(True)
         click_ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(10, 10), QPointF(10, 10), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)

@@ -426,6 +426,8 @@ class ShowCueMainWindow(QMainWindow):
         self._build_ui()
         self._setup_shortcuts()
         self._bind_show_to_ui()
+        for combo in self.findChildren(QComboBox):
+            combo.activated.connect(lambda _i, c=combo: self._on_combo_activated(c))
 
         self._lock_toast = QLabel("🔒 Show is Locked — Unlock [Ctrl+L] to edit", self)
         self._lock_toast.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -1005,12 +1007,17 @@ class ShowCueMainWindow(QMainWindow):
                         return True
         return super().eventFilter(obj, event)
 
+    def _on_combo_activated(self, combo: QComboBox) -> None:
+        combo.clearFocus()
+        self.cue_table.setFocus(Qt.OtherFocusReason)
+        self._update_spacebar_indicator(self.cue_table)
+
     def _update_spacebar_indicator(self, focus_widget=None) -> None:
         if focus_widget is None:
             focus_widget = QApplication.focusWidget()
         in_text = isinstance(
-            focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox)
-        )
+            focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox)
+        ) or (isinstance(focus_widget, QComboBox) and focus_widget.isEditable())
         armed = (not self._editor_active) and (not in_text)
         if armed:
             self.spacebar_led.setText("SPACEBAR ARMED")

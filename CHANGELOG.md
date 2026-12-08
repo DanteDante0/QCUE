@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.11.1] - 2026-12-07
+### Fixed
+- **Spacebar Re-Arms After Dropdown Selection (`ui/main_window.py`):** Non-editable `QComboBox` dropdowns no longer block `SPACEBAR ARMED`, and selecting any dropdown item (`activated`) automatically returns focus to `cue_table`.
+
 ## [1.11.0] - 2026-12-07
 ### Fixed & Added
 - **Rebranded to QCue (`main.py`, `package.sh`, `ui/main_window.py`):** Renamed application title, CLI `--version` output (`QCue 1.11.0`), and release archive (`QCue-v1.11.0.zip`).
