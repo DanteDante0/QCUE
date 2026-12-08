@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.12.2] - 2026-12-08
+### Added
+- **FadeCue Group Targeting (`core/engine.py`):** `FadeCue` now recursively targets all audio and visual cues inside a `GroupCue` when aimed at a group.
+
 ## [1.12.1] - 2026-12-08
 ### Fixed & Added
 - **FadeCue Level Hold (`media/audio_engine.py`):** Added `fade_hold_db` on `_AudioPipelineHandle` so completed `FadeCue`s hold their target dB level instead of reverting to the original volume on the next 50 Hz tick.

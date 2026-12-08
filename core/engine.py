@@ -578,23 +578,41 @@ class CueEngine:
         if aud_db is None and vid_op is None:
             aud_db = -60.0
             vid_op = 0.0
-        if isinstance(target, (AudioCue, VideoCue)) and self._audio is not None and aud_db is not None:
-            self._audio.start_fade(
-                target.id,
-                target_db=float(aud_db),
-                duration_ms=dur,
-                curve=cue.fade_curve,
-                relative=cue.audio_relative,
-                stop_when_done=cue.stop_target_when_done,
-            )
-        if isinstance(target, (VideoCue, ImageCue, TextCue)) and self._video is not None and vid_op is not None:
-            self._video.start_fade(
-                target.id,
-                target_opacity=float(vid_op),
-                duration_ms=dur,
-                curve=cue.fade_curve,
-                stop_when_done=cue.stop_target_when_done,
-            )
+
+        targets: list[BaseCue] = []
+        seen: set[str] = set()
+
+        def _collect(c: BaseCue) -> None:
+            if c.id in seen:
+                return
+            seen.add(c.id)
+            if isinstance(c, GroupCue):
+                for cid in c.children:
+                    child = self._show.get_cue(cid)
+                    if child is not None:
+                        _collect(child)
+            else:
+                targets.append(c)
+
+        _collect(target)
+        for t in targets:
+            if isinstance(t, (AudioCue, VideoCue)) and self._audio is not None and aud_db is not None:
+                self._audio.start_fade(
+                    t.id,
+                    target_db=float(aud_db),
+                    duration_ms=dur,
+                    curve=cue.fade_curve,
+                    relative=cue.audio_relative,
+                    stop_when_done=cue.stop_target_when_done,
+                )
+            if isinstance(t, (VideoCue, ImageCue, TextCue)) and self._video is not None and vid_op is not None:
+                self._video.start_fade(
+                    t.id,
+                    target_opacity=float(vid_op),
+                    duration_ms=dur,
+                    curve=cue.fade_curve,
+                    stop_when_done=cue.stop_target_when_done,
+                )
 
     def _execute_devamp_cue(self, cue: DevampCue, now_ns: int) -> None:
         if not cue.target_cue_id:

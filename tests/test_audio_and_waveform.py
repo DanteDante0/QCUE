@@ -939,6 +939,18 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertAlmostEqual(fc.audio_volume_db, -18.0)
         self.assertAlmostEqual(fc.video_opacity, 0.35)
         self.assertTrue(fc.stop_target_when_done)
+
+        # FadeCue targeting a GroupCue fades all child elements inside the group
+        from core.show_model import GroupCue
+
+        grp_f = GroupCue(number="96", name="FadeGrp", children=[c0.id, c1.id])
+        fc_grp = FadeCue(number="97", name="FadeGrpTarget", target_cue_id=grp_f.id, audio_volume_db=-30.0, fade_duration_ms=500)
+        win.engine.show.cues.extend([grp_f, fc_grp])
+        win.engine.trigger_out_of_band(c0.id)
+        win.engine.trigger_out_of_band(c1.id)
+        win.engine.trigger_out_of_band(fc_grp.id)
+        self.assertIsNotNone(win.audio._handles[c0.id].active_fade)
+        self.assertIsNotNone(win.audio._handles[c1.id].active_fade)
         win.engine.trigger_out_of_band(stc.id)
         self.assertEqual(win.engine.get_state(c1.id), CueState.LOADED)
         win.engine.trigger_out_of_band(lc.id)
