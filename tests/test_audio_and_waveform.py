@@ -790,6 +790,39 @@ class AudioAndWaveformTests(unittest.TestCase):
         # Clicking the last cue row immediately re-arms standby_cue_id without clicking another row first
         win._on_table_clicked(win.cue_model.index(0, 0))
         self.assertEqual(win.engine.standby_cue_id, fast.id)
+
+        # 6. P pause works via eventFilter even when standby moved to next cue
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QKeyEvent, QMouseEvent
+
+        second = AudioCue(number="14", name="SecondCue", file_path="/tmp/s.wav", duration_ms=5000)
+        win.engine.show.cues.append(second)
+        win.cue_model.refresh_all()
+        win.engine.set_standby(fast.id)
+        win.engine.go()  # fast is RUNNING, standby moved to second
+        win.cue_table.setFocus()
+        _app.processEvents()
+        p_ev = QKeyEvent(QEvent.KeyPress, Qt.Key_P, Qt.NoModifier, "p")
+        self.assertTrue(win.eventFilter(win.cue_table, p_ev))
+        self.assertEqual(win.engine.get_state(fast.id), CueState.PAUSED)
+        win.engine.hard_blackout()
+
+        # 7. Close slices stagger vertically (no overlapping rects) & can be dragged
+        win.audio_inspector.waveform.resize(400, 180)
+        fast.slices = [{"time_ms": 2000, "label": "S2", "repeat": 1}, {"time_ms": 2100, "label": "S3", "repeat": 1}]
+        win.audio_inspector.bind_cue(fast)
+        win.audio_inspector.waveform.grab()  # triggers paintEvent to compute staggered _slice_flag_rects
+        rects = [r for _, r in win.audio_inspector.waveform._slice_flag_rects]
+        self.assertEqual(len(rects), 3)
+        self.assertFalse(rects[0].intersects(rects[1]))
+        self.assertFalse(rects[1].intersects(rects[2]))
+        # Drag slice divider 0 from x(2000ms) to x(4000ms)
+        sx0 = win.audio_inspector.waveform._ms_to_x(2000)
+        sx1 = win.audio_inspector.waveform._ms_to_x(4000)
+        win.audio_inspector.waveform.mousePressEvent(QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(sx0, 80), QPointF(sx0, 80), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        win.audio_inspector.waveform.mouseMoveEvent(QMouseEvent(QMouseEvent.MouseMove, QPointF(sx1, 80), QPointF(sx1, 80), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        win.audio_inspector.waveform.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, QPointF(sx1, 80), QPointF(sx1, 80), Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+        self.assertGreater(fast.slices[0]["time_ms"], 3000)
         win.close()
 
 

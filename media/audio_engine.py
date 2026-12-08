@@ -1106,39 +1106,29 @@ class AudioEngine:
             buf = info.get_buffer()
             if buf is None:
                 return Gst.PadProbeReturn.OK
-            ok, map_info = buf.map(Gst.MapFlags.READ)
-            if not ok:
-                return Gst.PadProbeReturn.OK
-            try:
-                ceiling = max(1e-4, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
-                arr = np.frombuffer(map_info.data, dtype=np.float32).reshape(-1, 2).copy()
-            finally:
-                buf.unmap(map_info)
-
-            n = len(arr)
-            if n == 0:
-                return Gst.PadProbeReturn.OK
-            env_g = handle.limiter_env_gain
-            blk_sz = 32
-            for start in range(0, n, blk_sz):
-                blk = arr[start : start + blk_sz]
-                pk = float(np.max(np.abs(blk)))
-                tgt = min(1.0, ceiling / pk) if pk > ceiling else 1.0
-                prev_g = env_g
-                # Instant/fast attack on transients, smooth ~70ms release (no square-wave distortion)
-                env_g = tgt if tgt < env_g else env_g + (tgt - env_g) * 0.015
-                if prev_g < 0.9999 or env_g < 0.9999:
-                    ramp = np.linspace(prev_g, env_g, len(blk), dtype=np.float32)[:, None]
-                    blk *= ramp
-            np.clip(arr, -ceiling, ceiling, out=arr)
-            handle.limiter_env_gain = env_g
-
-            new_buf = Gst.Buffer.new_wrapped(arr.tobytes())
-            new_buf.pts = buf.pts
-            new_buf.dts = buf.dts
-            new_buf.duration = buf.duration
-            new_buf.offset = buf.offset
-            info.set_buffer(new_buf)
+            ok, map_info = buf.map(Gst.MapFlags.READ | Gst.MapFlags.WRITE)
+            if ok:
+                try:
+                    ceiling = max(1e-4, min(1.0, db_to_linear(float(comp.get("ceiling_db", -0.3)))))
+                    arr = np.frombuffer(map_info.data, dtype=np.float32).reshape(-1, 2)
+                    n = len(arr)
+                    if n > 0:
+                        env_g = handle.limiter_env_gain
+                        blk_sz = 32
+                        for start in range(0, n, blk_sz):
+                            blk = arr[start : start + blk_sz]
+                            pk = float(np.max(np.abs(blk)))
+                            tgt = min(1.0, ceiling / pk) if pk > ceiling else 1.0
+                            prev_g = env_g
+                            # Instant/fast attack on transients, smooth ~70ms release (no square-wave distortion)
+                            env_g = tgt if tgt < env_g else env_g + (tgt - env_g) * 0.015
+                            if prev_g < 0.9999 or env_g < 0.9999:
+                                ramp = np.linspace(prev_g, env_g, len(blk), dtype=np.float32)[:, None]
+                                blk *= ramp
+                        np.clip(arr, -ceiling, ceiling, out=arr)
+                        handle.limiter_env_gain = env_g
+                finally:
+                    buf.unmap(map_info)
             return Gst.PadProbeReturn.OK
 
         pad.add_probe(Gst.PadProbeType.BUFFER, _probe_cb)

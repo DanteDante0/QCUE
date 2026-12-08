@@ -907,6 +907,9 @@ class ShowCueMainWindow(QMainWindow):
             and self._is_spacebar_armed()
             and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
         ):
+            if event.key() == Qt.Key_P:
+                self._pause_selected()
+                return True
             key_text = QKeySequence(event.key()).toString().strip().lower()
             if key_text:
                 for cue in self.engine.show.cues:
@@ -973,6 +976,13 @@ class ShowCueMainWindow(QMainWindow):
 
     def _pause_selected(self) -> None:
         cue = self._selected_cue()
+        if cue and self.engine.get_state(cue.id) in (CueState.RUNNING, CueState.PAUSED):
+            self.engine.pause_resume_cue(cue.id)
+            return
+        for cid in self.engine.active_cue_ids():
+            if self.engine.get_state(cid) in (CueState.RUNNING, CueState.PAUSED):
+                self.engine.pause_resume_cue(cid)
+                return
         if cue:
             self.engine.pause_resume_cue(cue.id)
 

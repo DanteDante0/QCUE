@@ -2,6 +2,12 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.7] - 2026-12-07
+### Fixed & Added
+- **Limiter Probe In-Place `Gst.Buffer` Fix (`media/audio_engine.py`):** Removed `info.set_buffer()` (unsupported on PyGObject `PadProbeInfo`) and switched `_attach_limiter_probe()` to direct in-place `buf.map(READ | WRITE)` processing.
+- **Reliable `P` Pause Shortcut (`ui/main_window.py`):** Handled `Qt.Key_P` directly in `eventFilter()` when `SPACEBAR ARMED` is active and updated `_pause_selected()` to pause/resume active running/paused cues even after `standby` has advanced to the next cue.
+- **Staggered, Draggable, & Deletable Slice Markers (`ui/waveform_widget.py`):** Vertically staggered overlapping slice flags so every flag is cleanly clickable, added left-click drag to reposition slice dividers, and added a right-click context menu (`Edit Repeat...` / `Delete Slice`).
+
 ## [1.10.6] - 2026-12-07
 ### Fixed
 - **Enter Applies & Exits Textboxes (`ui/main_window.py`):** Pressing `Enter`/`Return` in any `QLineEdit`, `QSpinBox`, or `QDoubleSpinBox` now commits the edited value, clears focus, and returns focus to the cue table (`SPACEBAR ARMED`).

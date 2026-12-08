@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -578,6 +579,8 @@ class WaveformWidget(QWidget):
         self._edit_pan_mode: bool = False
         self._drag_dot_idx: int | None = None
         self._drag_pan_idx: int | None = None
+        self._drag_slice_idx: int | None = None
+        self._slice_flag_rects: list[tuple[int, QRectF]] = []
         self._drag_trim: str | None = None  # "start" | "end"
         self._scrubbing: bool = False
         self._panning_wave: bool = False
@@ -751,12 +754,14 @@ class WaveformWidget(QWidget):
             painter.setPen(QPen(QColor("#FFFFFF"), 1.5))
             painter.drawText(r, Qt.AlignCenter, "◀")
 
-        # Layer 4: Vertical slice split markers (K dividers -> K+1 parts: S1, S2, ..., SK+1)
+        # Layer 4: Vertical slice split markers (K dividers -> K+1 parts: S1..SK+1, vertically staggered)
+        self._slice_flag_rects.clear()
         ordered_slices = sorted(self._cue.slices, key=lambda s: float(s.get("time_ms", 0)))
         if ordered_slices:
             s_ms = float(getattr(self._cue, "start_time_ms", 0) or 0)
             part_starts = [s_ms] + [float(sl.get("time_ms", 0)) for sl in ordered_slices]
             part_reps = [getattr(self._cue, "slice_head_repeat", 1)] + [sl.get("repeat", 1) for sl in ordered_slices]
+            placed_rects: list[QRectF] = []
             for pidx, (p_start, rep) in enumerate(zip(part_starts, part_reps)):
                 px = int(self._ms_to_x(p_start))
                 rep_tag = "∞" if rep is None else ("skip" if rep == 0 else str(rep))
@@ -764,8 +769,17 @@ class WaveformWidget(QWidget):
                 if pidx > 0:
                     painter.setPen(QPen(col, 1.5, Qt.DashLine))
                     painter.drawLine(px, 0, px, h)
-                flag_rect = QRectF(max(4, px), 24, 62, 16)
+                fy = 24.0
+                fx = max(4.0, float(px))
+                flag_rect = QRectF(fx, fy, 62.0, 16.0)
+                while any(flag_rect.adjusted(-2, -2, 2, 2).intersects(pr) for pr in placed_rects) and fy + 20.0 < h - 22.0:
+                    fy += 20.0
+                    flag_rect = QRectF(fx, fy, 62.0, 16.0)
+                placed_rects.append(flag_rect)
+                self._slice_flag_rects.append((pidx, flag_rect))
                 painter.fillRect(flag_rect, QColor("#3A2A0A") if rep != 0 else QColor("#252B27"))
+                painter.setPen(QPen(col, 1.0))
+                painter.drawRect(flag_rect)
                 painter.setPen(QPen(QColor("#E6ECE8"), 1))
                 painter.drawText(flag_rect.adjusted(3, 0, -2, 0), Qt.AlignVCenter, f"S{pidx + 1} [{rep_tag}]")
 
@@ -919,50 +933,85 @@ class WaveformWidget(QWidget):
             return "end"
         return None
 
+    def _edit_slice_repeat_dialog(self, pidx: int) -> None:
+        if self._cue is None:
+            return
+        ordered_slices = sorted(self._cue.slices, key=lambda s: float(s.get("time_ms", 0)))
+        cur_rep = getattr(self._cue, "slice_head_repeat", 1) if pidx == 0 else ordered_slices[pidx - 1].get("repeat", 1)
+        cur_str = "" if cur_rep is None else str(cur_rep)
+        prompt = (
+            f"Slice {pidx + 1} repeat: 0 = skip, 1 = play once, 2+ = loop N times, empty = loop until devamped"
+            + (" ('del' to remove split):" if pidx > 0 else ":")
+        )
+        txt, ok = QInputDialog.getText(self, f"Slice {pidx + 1} Repeat Count", prompt, text=cur_str)
+        if not ok:
+            return
+        val = txt.strip().lower()
+        if pidx > 0 and val in ("del", "delete", "remove"):
+            self._cue.slices.remove(ordered_slices[pidx - 1])
+        else:
+            new_rep: int | None = cur_rep
+            if val == "":
+                new_rep = None
+            else:
+                try:
+                    new_rep = max(0, int(val))
+                except ValueError:
+                    pass
+            if pidx == 0:
+                self._cue.slice_head_repeat = new_rep
+            else:
+                ordered_slices[pidx - 1]["repeat"] = new_rep
+        self.volume_points_changed.emit()
+        self.update()
+
+    def _hit_slice_flag(self, pos: QPointF) -> int | None:
+        for pidx, rect in reversed(self._slice_flag_rects):
+            if rect.adjusted(-3, -3, 3, 3).contains(pos):
+                return pidx
+        return None
+
+    def _hit_slice_divider(self, pos: QPointF) -> int | None:
+        if self._cue is None:
+            return None
+        ordered = sorted(self._cue.slices, key=lambda s: float(s.get("time_ms", 0)))
+        for idx, sl in enumerate(ordered):
+            sx = self._ms_to_x(float(sl.get("time_ms", 0)))
+            if abs(pos.x() - sx) <= 6.0:
+                return self._cue.slices.index(sl)
+        return None
+
     def mouseDoubleClickEvent(self, event) -> None:
         if self._cue is None:
             return
-        pos = event.position()
-        ordered_slices = sorted(self._cue.slices, key=lambda s: float(s.get("time_ms", 0)))
-        if ordered_slices:
-            s_ms = float(getattr(self._cue, "start_time_ms", 0) or 0)
-            part_starts = [s_ms] + [float(sl.get("time_ms", 0)) for sl in ordered_slices]
-            part_reps = [getattr(self._cue, "slice_head_repeat", 1)] + [sl.get("repeat", 1) for sl in ordered_slices]
-            for pidx, (p_start, cur_rep) in enumerate(zip(part_starts, part_reps)):
-                px = max(4.0, self._ms_to_x(p_start))
-                if QRectF(px - 4, 20, 68, 24).contains(pos):
-                    cur_str = "" if cur_rep is None else str(cur_rep)
-                    prompt = (
-                        f"Slice {pidx + 1} repeat: 0 = skip, 1 = play once, 2+ = loop N times, empty = loop until devamped"
-                        + (" ('del' to remove split):" if pidx > 0 else ":")
-                    )
-                    txt, ok = QInputDialog.getText(self, f"Slice {pidx + 1} Repeat Count", prompt, text=cur_str)
-                    if ok:
-                        val = txt.strip().lower()
-                        if pidx > 0 and val in ("del", "delete", "remove"):
-                            self._cue.slices.remove(ordered_slices[pidx - 1])
-                        else:
-                            new_rep: int | None = cur_rep
-                            if val == "":
-                                new_rep = None
-                            else:
-                                try:
-                                    new_rep = max(0, int(val))
-                                except ValueError:
-                                    pass
-                            if pidx == 0:
-                                self._cue.slice_head_repeat = new_rep
-                            else:
-                                ordered_slices[pidx - 1]["repeat"] = new_rep
-                        self.volume_points_changed.emit()
-                        self.update()
-                    return
+        pidx = self._hit_slice_flag(event.position())
+        if pidx is not None:
+            self._edit_slice_repeat_dialog(pidx)
+            return
         super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if self._cue is None:
             return
         pos = event.position()
+
+        # Right-click slice flag -> Edit Repeat or Delete Slice menu
+        if event.button() == Qt.RightButton and not self._edit_volume_mode and not self._edit_pan_mode:
+            pidx = self._hit_slice_flag(pos)
+            if pidx is not None:
+                menu = QMenu(self)
+                act_edit = menu.addAction(f"Edit Slice {pidx + 1} Repeat...")
+                act_del = menu.addAction(f"Delete Slice {pidx + 1}") if pidx > 0 else None
+                chosen = menu.exec(event.globalPosition().toPoint())
+                if chosen == act_edit:
+                    self._edit_slice_repeat_dialog(pidx)
+                elif act_del is not None and chosen == act_del:
+                    ordered = sorted(self._cue.slices, key=lambda s: float(s.get("time_ms", 0)))
+                    if 0 <= pidx - 1 < len(ordered):
+                        self._cue.slices.remove(ordered[pidx - 1])
+                        self.volume_points_changed.emit()
+                        self.update()
+                return
 
         if event.button() == Qt.MiddleButton and self._zoom > 1.0:
             self._panning_wave = True
@@ -1031,6 +1080,18 @@ class WaveformWidget(QWidget):
             self._drag_trim = trim_hit
             return
 
+        if event.button() == Qt.LeftButton:
+            sl_idx = self._hit_slice_divider(pos)
+            if sl_idx is None:
+                pidx = self._hit_slice_flag(pos)
+                if pidx is not None and pidx > 0:
+                    ordered = sorted(self._cue.slices, key=lambda s: float(s.get("time_ms", 0)))
+                    if 0 <= pidx - 1 < len(ordered):
+                        sl_idx = self._cue.slices.index(ordered[pidx - 1])
+            if sl_idx is not None:
+                self._drag_slice_idx = sl_idx
+                return
+
         # Default mode: Scrub / seek playhead cleanly
         if event.button() == Qt.LeftButton:
             self._scrubbing = True
@@ -1093,6 +1154,13 @@ class WaveformWidget(QWidget):
             self._cue.pan_points[self._drag_pan_idx]["pan"] = pan
             self.pan_points_changed.emit()
             self.update()
+        elif self._drag_slice_idx is not None and 0 <= self._drag_slice_idx < len(self._cue.slices):
+            dur = self._duration_ms()
+            s_ms = int(getattr(self._cue, "start_time_ms", 0) or 0)
+            e_ms = int(getattr(self._cue, "end_time_ms", 0) or dur)
+            self._cue.slices[self._drag_slice_idx]["time_ms"] = max(s_ms + 20, min(e_ms - 20, ms))
+            self.volume_points_changed.emit()
+            self.update()
         elif self._scrubbing:
             self._playhead_ms = float(ms)
             self.scrub_requested.emit(float(ms))
@@ -1116,6 +1184,7 @@ class WaveformWidget(QWidget):
                 self._cue.pan_points.sort(key=lambda p: float(p.get("time_ms", 0)))
         self._drag_dot_idx = None
         self._drag_pan_idx = None
+        self._drag_slice_idx = None
         self._drag_trim = None
         self._scrubbing = False
         if self._panning_wave:
