@@ -413,6 +413,57 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
             self.assertIn(".showcue_cache", str(px))
             self.assertTrue(str(px).endswith("_proxy.mp4"))
 
+    def test_oversized_image_probe_resize_and_half_opacity_no_crisscross(self) -> None:
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QImage, QPainter
+        from core.show_model import ImageCue, ProjectionSurface, Show
+        from media.transcoder import exceeds_1080p, probe_media, resize_image_file
+        from media.video_gl import VideoStageManager, paint_surfaces_onto_qpainter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            big_p = Path(tmp) / "4k.png"
+            big_img = QImage(3840, 2160, QImage.Format_RGBA8888)
+            big_img.fill(QColor(200, 100, 50, 255))
+            self.assertTrue(big_img.save(str(big_p)))
+
+            probe = probe_media(big_p)
+            self.assertEqual((probe.width, probe.height), (3840, 2160))
+            self.assertTrue(exceeds_1080p(probe.width, probe.height))
+            self.assertFalse(exceeds_1080p(1920, 1080))
+
+            ok, out_p, _msg = resize_image_file(big_p, project_root=tmp, max_size=(1280, 720))
+            self.assertTrue(ok)
+            self.assertIsNotNone(out_p)
+            out_probe = probe_media(out_p)
+            self.assertEqual((out_probe.width, out_probe.height), (1280, 720))
+
+        # Warped surface at 50% opacity must render uniformly without dark crisscrossing seams
+        with tempfile.TemporaryDirectory() as tmp2:
+            flat_p = Path(tmp2) / "flat.png"
+            flat = QImage(200, 200, QImage.Format_RGBA8888)
+            flat.fill(QColor(255, 255, 255, 255))
+            self.assertTrue(flat.save(str(flat_p)))
+
+            show = Show()
+            surf = ProjectionSurface(id="s1", name="Main")
+            surf.control_points[0][0]["x"] = 0.02  # force non-rectangular warp mesh path
+            show.surfaces = [surf]
+            cue = ImageCue(number="1", name="Img", file_path=str(flat_p), surface_id="s1", opacity=0.5)
+            show.cues = [cue]
+
+            mgr = VideoStageManager(show=show)
+            self.assertTrue(mgr.start_image_cue(cue))
+
+            canvas = QImage(200, 200, QImage.Format_RGBA8888)
+            canvas.fill(QColor(0, 0, 0, 255))
+            p = QPainter(canvas)
+            paint_surfaces_onto_qpainter(p, QRectF(0, 0, 200, 200), show, mgr)
+            p.end()
+
+            # Interior pixels should all be ~127-128 (no double-blended ~191 or dark seam lines)
+            samples = [canvas.pixelColor(x, y).red() for x in range(40, 160, 10) for y in range(40, 160, 10)]
+            self.assertTrue(all(120 <= v <= 135 for v in samples), f"Unexpected seam variance: {set(samples)}")
+
 
 if __name__ == "__main__":
     unittest.main()

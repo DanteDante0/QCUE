@@ -503,13 +503,13 @@ def _create_video_gst_pipeline(media_path: Path, deinterlace: bool = False) -> t
 
 
 def proxy_video_path(media_path: Path, project_root: Path | None = None) -> Path:
-    """Return cache path for a tiny 320p all-intra preview proxy in .showcue_cache/."""
+    """Return cache path for a tiny 144p low-bitrate all-intra preview proxy in .showcue_cache/."""
     src = Path(media_path).resolve()
     try:
         mtime_ns = src.stat().st_mtime_ns
     except OSError:
         mtime_ns = 0
-    digest = hashlib.sha1(f"{src}:{mtime_ns}".encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha1(f"{src}:{mtime_ns}:144p".encode("utf-8")).hexdigest()[:10]
     root = Path(project_root).resolve() if project_root else src.parent
     return root / ".showcue_cache" / f"{src.stem}_{digest}_proxy.mp4"
 
@@ -522,7 +522,7 @@ def ensure_preview_proxy_async(
     project_root: Path | None = None,
     on_ready: Callable[[Path], None] | None = None,
 ) -> Path | None:
-    """Return existing 320p keyframe-every-frame proxy, or build it asynchronously in background."""
+    """Return existing 144p keyframe-every-frame proxy, or build it asynchronously in background."""
     p_path = proxy_video_path(media_path, project_root)
     if p_path.exists():
         return p_path
@@ -547,13 +547,19 @@ def ensure_preview_proxy_async(
                     "-i",
                     str(media_path),
                     "-vf",
-                    "scale=320:-2",
+                    "scale=-2:144",
                     "-c:v",
                     "libx264",
                     "-preset",
                     "ultrafast",
                     "-crf",
-                    "28",
+                    "34",
+                    "-b:v",
+                    "120k",
+                    "-maxrate",
+                    "180k",
+                    "-bufsize",
+                    "240k",
                     "-g",
                     "1",
                     "-an",
@@ -1184,6 +1190,29 @@ def _draw_warped_triangle(
     painter.restore()
 
 
+def _is_axis_aligned_rect_surface(grid: list[list[dict[str, float]]]) -> bool:
+    """Return True if a 2x2 grid is an unwarped axis-aligned rectangle with standard UVs."""
+    if len(grid) != 2 or len(grid[0]) != 2 or len(grid[1]) != 2:
+        return False
+    p00, p01 = grid[0][0], grid[0][1]
+    p10, p11 = grid[1][0], grid[1][1]
+    eps = 1e-4
+    return (
+        abs(p00["x"] - p10["x"]) < eps
+        and abs(p01["x"] - p11["x"]) < eps
+        and abs(p00["y"] - p01["y"]) < eps
+        and abs(p10["y"] - p11["y"]) < eps
+        and abs(p00.get("u", 0.0) - 0.0) < eps
+        and abs(p00.get("v", 0.0) - 0.0) < eps
+        and abs(p01.get("u", 1.0) - 1.0) < eps
+        and abs(p01.get("v", 0.0) - 0.0) < eps
+        and abs(p10.get("u", 0.0) - 0.0) < eps
+        and abs(p10.get("v", 1.0) - 1.0) < eps
+        and abs(p11.get("u", 1.0) - 1.0) < eps
+        and abs(p11.get("v", 1.0) - 1.0) < eps
+    )
+
+
 def _draw_image_warped_to_surface(
     painter: QPainter,
     rect: QRectF,
@@ -1195,6 +1224,20 @@ def _draw_image_warped_to_surface(
     rows = len(grid)
     cols = len(grid[0]) if rows else 0
     if rows < 2 or cols < 2 or img.isNull():
+        return
+
+    if _is_axis_aligned_rect_surface(grid):
+        p00, p11 = grid[0][0], grid[1][1]
+        dst = QRectF(
+            rect.left() + p00["x"] * rect.width(),
+            rect.top() + p00["y"] * rect.height(),
+            (p11["x"] - p00["x"]) * rect.width(),
+            (p11["y"] - p00["y"]) * rect.height(),
+        )
+        painter.save()
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.drawImage(dst, img)
+        painter.restore()
         return
 
     # Subdivide 2x2 corner-pins into a smooth 5x5 bilinear mesh so moving one corner never
@@ -1297,7 +1340,19 @@ def paint_surfaces_onto_qpainter(
                 translate_y=float(getattr(cue, "translate_y", 0.0)),
                 target_aspect=rect.width() / max(1.0, rect.height()),
             )
-            _draw_image_warped_to_surface(painter, rect, surf, img_to_draw)
+            # When drawing a warped mesh at <100% opacity, render the mesh opaque into an offscreen
+            # buffer first so adjacent triangle overlap seams never double-blend as dark crisscrossing.
+            if op < 0.999 and not _is_axis_aligned_rect_surface(surf.control_points):
+                buf_w = max(1, int(round(rect.width())))
+                buf_h = max(1, int(round(rect.height())))
+                buf = QImage(buf_w, buf_h, QImage.Format_ARGB32_Premultiplied)
+                buf.fill(Qt.transparent)
+                bp = QPainter(buf)
+                _draw_image_warped_to_surface(bp, QRectF(0.0, 0.0, float(buf_w), float(buf_h)), surf, img_to_draw)
+                bp.end()
+                painter.drawImage(rect, buf)
+            else:
+                _draw_image_warped_to_surface(painter, rect, surf, img_to_draw)
         else:
             xs = [pt["x"] for row in surf.control_points for pt in row]
             ys = [pt["y"] for row in surf.control_points for pt in row]

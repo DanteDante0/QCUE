@@ -75,11 +75,22 @@ def evaluate_video_compatibility(codec: str, pix_fmt: str = "", ext: str = "") -
 
 
 def probe_media(path: str | Path) -> MediaProbeResult:
-    """Inspect a media file using ffprobe (with extension fallback if ffprobe is absent)."""
+    """Inspect a media file using ffprobe (with extension/image-header fallback)."""
     p = Path(path)
     kind = classify_media_extension(p)
     if kind == "image":
-        return MediaProbeResult(compatible=True, codec="image", reason="Static image cue")
+        w, h = 0, 0
+        if p.exists():
+            try:
+                from PySide6.QtGui import QImageReader
+
+                reader = QImageReader(str(p))
+                sz = reader.size()
+                if sz.isValid():
+                    w, h = int(sz.width()), int(sz.height())
+            except Exception:
+                pass
+        return MediaProbeResult(compatible=True, codec="image", width=w, height=h, reason="Static image cue")
 
     ffprobe_bin = shutil.which("ffprobe")
     if ffprobe_bin and p.exists():
@@ -285,3 +296,42 @@ def transcode_to_h264_async(
     t = threading.Thread(target=_job, name="ShowCue-TranscodeWorker", daemon=True)
     t.start()
     return t
+
+
+def exceeds_1080p(width: int, height: int) -> bool:
+    """Return True when media dimensions exceed 1920x1080 (landscape or portrait)."""
+    w, h = int(width or 0), int(height or 0)
+    return max(w, h) > 1920 or min(w, h) > 1080
+
+
+def resize_image_file(
+    src_path: str | Path,
+    dst_path: str | Path | None = None,
+    project_root: str | Path | None = None,
+    max_size: tuple[int, int] = (1920, 1080),
+) -> tuple[bool, Path | None, str]:
+    """Resize an oversized image preserving aspect ratio and alpha into transcoded/."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+
+    src = Path(src_path)
+    if not src.exists():
+        return False, None, f"Source image does not exist: {src}"
+    img = QImage(str(src))
+    if img.isNull():
+        return False, None, f"Failed to decode image: {src}"
+
+    mw, mh = max(16, int(max_size[0])), max(16, int(max_size[1]))
+    scaled = img.scaled(mw, mh, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    ext = src.suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+        ext = ".png"
+    if dst_path is not None:
+        out = Path(dst_path)
+    else:
+        out_dir = (Path(project_root) / "transcoded") if project_root else src.parent
+        out = out_dir / f"{src.stem}_{mw}x{mh}{ext}"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not scaled.save(str(out)):
+        return False, None, f"Failed to save resized image: {out}"
+    return True, out, f"Resized image to {scaled.width()}x{scaled.height()}"

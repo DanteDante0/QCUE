@@ -76,7 +76,9 @@ from media.audio_engine import AudioEngine
 from media.transcoder import (
     RESOLUTION_PRESETS,
     classify_media_extension,
+    exceeds_1080p,
     probe_media,
+    resize_image_file,
     transcode_to_h264_async,
 )
 from media.video_gl import StageOutputWindow, VideoStageManager
@@ -341,6 +343,53 @@ class ReencodeOptionsDialog(QDialog):
             int(self.crf_combo.currentData() or 18),
             self.deint_chk.isChecked(),
         )
+
+
+class ResizeMediaDialog(QDialog):
+    """Offer to resize an image or video that exceeds 1080p."""
+
+    def __init__(self, filename: str, width: int, height: int, is_image: bool, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Media Exceeds 1080p")
+        self.choice = "keep"
+        layout = QVBoxLayout(self)
+        kind_lbl = "Image" if is_image else "Video"
+        layout.addWidget(
+            QLabel(
+                f"{kind_lbl} '{filename}' is {width}×{height}, which exceeds 1080p.\n"
+                "Resizing improves playback smoothness and reduces memory usage."
+            )
+        )
+        form = QFormLayout()
+        self.res_combo = QComboBox()
+        for label, dims in RESOLUTION_PRESETS.items():
+            if dims is not None:
+                self.res_combo.addItem(label, dims)
+        form.addRow("Target Size:", self.res_combo)
+        layout.addLayout(form)
+
+        row_btns = QHBoxLayout()
+        resize_btn = QPushButton("Resize")
+        keep_btn = QPushButton("Keep Original")
+        skip_btn = QPushButton("Skip")
+        resize_btn.setDefault(True)
+        resize_btn.clicked.connect(lambda: self._finish("resize"))
+        keep_btn.clicked.connect(lambda: self._finish("keep"))
+        skip_btn.clicked.connect(lambda: self._finish("cancel"))
+        row_btns.addWidget(resize_btn)
+        row_btns.addWidget(keep_btn)
+        row_btns.addWidget(skip_btn)
+        layout.addLayout(row_btns)
+
+    def _finish(self, choice: str) -> None:
+        self.choice = choice
+        if choice == "cancel":
+            self.reject()
+        else:
+            self.accept()
+
+    def target_resolution(self) -> tuple[int, int]:
+        return self.res_combo.currentData() or (1920, 1080)
 
 
 class ShowSettingsDialog(QDialog):
@@ -840,6 +889,7 @@ class ShowCueMainWindow(QMainWindow):
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
         self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
+        self.surface_editor.image_file_chosen.connect(self._on_image_file_chosen)
         self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
         self.surface_editor.blackout_display_toggled.connect(self._toggle_display_blackout)
 
@@ -1682,10 +1732,22 @@ class ShowCueMainWindow(QMainWindow):
                 )
                 extract_peaks_async(p, lambda wf, c=cue: self._on_dropped_audio_peaks(c, wf), project_root=project_root)
             elif kind == "image":
+                probe = probe_media(p)
+                img_path = p
+                if exceeds_1080p(probe.width, probe.height):
+                    choice, target_res = self._maybe_offer_resize(p.name, probe.width, probe.height, is_image=True)
+                    if choice == "cancel":
+                        continue
+                    if choice == "resize" and target_res is not None:
+                        ok, out_p, msg = resize_image_file(p, project_root=project_root, max_size=target_res)
+                        if ok and out_p is not None:
+                            img_path = out_p
+                        else:
+                            QMessageBox.warning(self, "Image Resize Failed", msg)
                 cue = ImageCue(
                     number=num,
                     name=stem,
-                    file_path=self._stored_media_path(p),
+                    file_path=self._stored_media_path(img_path),
                     surface_id=default_surf,
                 )
             elif kind == "video":
@@ -1708,6 +1770,13 @@ class ShowCueMainWindow(QMainWindow):
                     if choice == "reencode":
                         self._reencode_video_cue(cue, source_override=p)
                     continue
+                resize_res: tuple[int, int] | None = None
+                if exceeds_1080p(probe.width, probe.height):
+                    choice, target_res = self._maybe_offer_resize(p.name, probe.width, probe.height, is_image=False)
+                    if choice == "cancel":
+                        continue
+                    if choice == "resize":
+                        resize_res = target_res
                 cue = VideoCue(
                     number=num,
                     name=stem,
@@ -1716,6 +1785,12 @@ class ShowCueMainWindow(QMainWindow):
                     end_time_ms=probe.duration_ms,
                     surface_id=default_surf,
                 )
+                if resize_res is not None:
+                    self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, row))
+                    row += 1
+                    added += 1
+                    self._start_video_transcode(cue, p, resolution=resize_res)
+                    continue
             else:
                 continue
 
@@ -1733,6 +1808,30 @@ class ShowCueMainWindow(QMainWindow):
             cue.duration_ms = wf.duration_ms
             cue.end_time_ms = wf.duration_ms
             self.cue_model.refresh_cue(cue.id)
+
+    def _maybe_offer_resize(
+        self, filename: str, width: int, height: int, is_image: bool
+    ) -> tuple[str, tuple[int, int] | None]:
+        dlg = ResizeMediaDialog(filename, width, height, is_image, self)
+        dlg.exec()
+        if dlg.choice == "resize":
+            return "resize", dlg.target_resolution()
+        return dlg.choice, None
+
+    def _on_image_file_chosen(self, cue: ImageCue, path_str: str) -> None:
+        p = Path(path_str)
+        probe = probe_media(p)
+        if exceeds_1080p(probe.width, probe.height):
+            choice, target_res = self._maybe_offer_resize(p.name, probe.width, probe.height, is_image=True)
+            if choice == "resize" and target_res is not None:
+                project_root = self._show_path.parent if self._show_path else None
+                ok, out_p, msg = resize_image_file(p, project_root=project_root, max_size=target_res)
+                if ok and out_p is not None:
+                    cue.file_path = self._stored_media_path(out_p)
+                    self.cue_model.refresh_cue(cue.id)
+                    self.surface_editor.bind_cue(cue)
+                else:
+                    QMessageBox.warning(self, "Image Resize Failed", msg)
 
     def _on_video_file_chosen(self, cue: VideoCue, path_str: str) -> None:
         p = Path(path_str)
@@ -1754,6 +1853,10 @@ class ShowCueMainWindow(QMainWindow):
             cue.duration_ms = probe.duration_ms
             cue.end_time_ms = probe.duration_ms
         self.cue_model.refresh_cue(cue.id)
+        if exceeds_1080p(probe.width, probe.height):
+            choice, target_res = self._maybe_offer_resize(p.name, probe.width, probe.height, is_image=False)
+            if choice == "resize" and target_res is not None:
+                self._start_video_transcode(cue, p, resolution=target_res)
 
     def _prompt_incompatible_codec(self, filename: str, reason: str) -> str:
         box = QMessageBox(self)
@@ -1784,7 +1887,17 @@ class ShowCueMainWindow(QMainWindow):
         if opts_dlg.exec() != QDialog.Accepted:
             return
         resolution, crf, deint = opts_dlg.selected_options()
+        self._start_video_transcode(cue, src, resolution=resolution, crf=crf, deinterlace=deint)
 
+    def _start_video_transcode(
+        self,
+        cue: VideoCue,
+        src: Path,
+        resolution: tuple[int, int] | None = None,
+        crf: int = 18,
+        deinterlace: bool = False,
+    ) -> None:
+        project_root = self._show_path.parent if self._show_path else None
         dlg = QProgressDialog(f"Re-encoding {src.name} to 8-bit H.264 MP4...", None, 0, 0, self)
         dlg.setWindowTitle("FFmpeg H.264 Transcode")
         dlg.setWindowModality(Qt.WindowModal)

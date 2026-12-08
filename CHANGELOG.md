@@ -2,6 +2,12 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.2] - 2026-12-08
+### Fixed & Improved
+- **144p Low-Bitrate Preview Proxies (`media/video_gl.py`):** Compressed preview proxies to `scale=-2:144` with `-crf 34`, `-b:v 120k`, `-maxrate 180k`, `-bufsize 240k`, and `-g 1` for tiny cache size and instant scrubbing.
+- **>1080p Media Resize Prompt (`media/transcoder.py`, `ui/main_window.py`):** Added image dimension probing, `exceeds_1080p()`, `resize_image_file()`, and `ResizeMediaDialog` (offering 1080p / 720p / XGA / 480p presets) when adding oversized images or videos.
+- **50% Opacity Crisscrossing Fix (`media/video_gl.py`):** Added a single-draw fast path for unwarped rectangular surfaces and an offscreen full-opacity buffer for warped meshes at `<100%` opacity so triangle overlap seams never double-blend.
+
 ## [1.14.1] - 2026-12-08
 ### Fixed
 - **FadeCue Stop Target on Completion (`core/engine.py`):** Calling `stop_cue(cue.target_cue_id, auto_load=False)` in `_complete_cue` when a `FadeCue` with `stop_target_when_done` finishes, so the targeted cue and Active Running Cues clear their progress bars.
