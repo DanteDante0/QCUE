@@ -16,6 +16,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QBrush, QColor, QDrag, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHeaderView,
     QMenu,
     QStyle,
@@ -28,6 +29,7 @@ from core.engine import CueEngine
 from core.show_model import (
     BaseCue,
     CueState,
+    FollowMode,
     GroupCue,
     GroupMode,
     Show,
@@ -69,6 +71,35 @@ def _fmt_ms(ms: int) -> str:
     m, rem = divmod(total_ms, 60_000)
     s, ms_rem = divmod(rem, 1000)
     return f"{m:02d}:{s:02d}:{ms_rem:03d}"
+
+
+def _parse_time_to_ms(text: str) -> int | None:
+    """Parse MM:SS:mmm, MM:SS.mmm, '<n>ms', or seconds into non-negative milliseconds."""
+    s = text.strip().lower()
+    if not s:
+        return None
+    if s.endswith("ms"):
+        try:
+            return max(0, int(round(float(s[:-2].strip()))))
+        except ValueError:
+            return None
+    if s.endswith("s"):
+        s = s[:-1].strip()
+    if ":" in s:
+        parts = s.replace(".", ":").split(":")
+        try:
+            if len(parts) == 3:
+                mins, secs, ms_p = int(parts[0]), float(parts[1]), float(parts[2].ljust(3, "0")[:3])
+                return max(0, int(round(mins * 60_000 + secs * 1000 + ms_p)))
+            if len(parts) == 2:
+                mins, secs = int(parts[0]), float(parts[1])
+                return max(0, int(round(mins * 60_000 + secs * 1000)))
+        except ValueError:
+            return None
+    try:
+        return max(0, int(round(float(s) * 1000.0)))
+    except ValueError:
+        return None
 
 
 class CueTableModel(QAbstractTableModel):
@@ -175,8 +206,12 @@ class CueTableModel(QAbstractTableModel):
         col = index.column()
         if col == COL_ARMED:
             return base | Qt.ItemIsUserCheckable
-        if col in (COL_NUMBER, COL_NAME, COL_NOTES, COL_HOTKEY):
+        if col in (COL_NUMBER, COL_NAME, COL_NOTES, COL_PRE_WAIT, COL_POST_WAIT, COL_FOLLOW, COL_HOTKEY):
             return base | Qt.ItemIsEditable
+        if col == COL_DURATION:
+            cue = self.cue_at(index.row())
+            if cue is not None and not isinstance(cue, GroupCue):
+                return base | Qt.ItemIsEditable
         return base
 
     def supportedDropActions(self) -> Qt.DropActions:
@@ -292,6 +327,27 @@ class CueTableModel(QAbstractTableModel):
             return True
         if role == Qt.EditRole:
             text = str(value).strip()
+            if col in (COL_PRE_WAIT, COL_DURATION, COL_POST_WAIT):
+                parsed = _parse_time_to_ms(text)
+                if parsed is None:
+                    return False
+                field_name = {
+                    COL_PRE_WAIT: "pre_wait_ms",
+                    COL_DURATION: "duration_ms",
+                    COL_POST_WAIT: "post_wait_ms",
+                }[col]
+                old_val = int(getattr(cue, field_name))
+                if old_val != parsed:
+                    self.cue_edited.emit(cue.id, field_name, old_val, parsed)
+                return True
+            if col == COL_FOLLOW:
+                norm = text.lower().replace(" ", "_")
+                valid = [m.value for m in FollowMode]
+                if norm not in valid:
+                    return False
+                if cue.follow_mode != norm:
+                    self.cue_edited.emit(cue.id, "follow_mode", cue.follow_mode, norm)
+                return True
             field_map = {
                 COL_NUMBER: "number",
                 COL_NAME: "name",
@@ -314,6 +370,27 @@ class CueRowDelegate(QStyledItemDelegate):
     def __init__(self, engine: CueEngine, parent=None) -> None:
         super().__init__(parent)
         self._engine = engine
+
+    def createEditor(self, parent, option, index: QModelIndex):
+        if index.column() == COL_FOLLOW:
+            cb = QComboBox(parent)
+            for m in FollowMode:
+                cb.addItem(m.value)
+            return cb
+        return super().createEditor(parent, option, index)
+
+    def setEditorData(self, editor, index: QModelIndex) -> None:
+        if index.column() == COL_FOLLOW and isinstance(editor, QComboBox):
+            val = str(index.data(Qt.EditRole) or FollowMode.MANUAL.value)
+            editor.setCurrentText(val)
+            return
+        super().setEditorData(editor, index)
+
+    def setModelData(self, editor, model, index: QModelIndex) -> None:
+        if index.column() == COL_FOLLOW and isinstance(editor, QComboBox):
+            model.setData(index, editor.currentText(), Qt.EditRole)
+            return
+        super().setModelData(editor, model, index)
 
     def editorEvent(self, event, model, option, index: QModelIndex) -> bool:
         if index.column() == COL_ARMED and not (index.flags() & Qt.ItemIsEditable):

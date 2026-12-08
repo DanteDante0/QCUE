@@ -2,6 +2,11 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.4] - 2026-12-08
+### Fixed & Improved
+- **Inline Cue List Editing & Inspector Sync (`ui/cue_table.py`, `ui/main_window.py`):** Enabled double-click inline editing on `Pre-Wait`, `Duration` (for non-group cues), `Post-Wait`, and `Follow` (via dropdown `QComboBox`) in addition to `Cue #`, `Name`, `Notes`, and `Hotkey`. All inline edits push undoable commands and immediately sync to the inspector.
+- **Multi-Cue Shared Hotkeys (`ui/main_window.py`):** Pressing a hotkey now triggers every armed cue assigned to that hotkey instead of stopping after the first match.
+
 ## [1.14.3] - 2026-12-08
 ### Improved
 - **Inspector Toggle Placement (`ui/main_window.py`):** Moved the Quick Hide/Show Inspector toggle button (`▾ Inspector` / `▸ Inspector`) into the top toolbar row alongside the main transport controls instead of taking a full row above the splitter.

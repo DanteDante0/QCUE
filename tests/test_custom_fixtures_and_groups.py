@@ -149,17 +149,41 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         _app = QApplication.instance() or QApplication([])
         win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
         lc = LightCue(number="90", name="HotkeyCue", duration_ms=5000, hotkey="9")
+        lc2 = LightCue(number="91", name="HotkeyCue2", duration_ms=5000, hotkey="9")
         win.engine.show.cues.insert(0, lc)
+        win.engine.show.cues.insert(1, lc2)
         win.cue_model.refresh_all()
+        win.cue_table.selectRow(0)
         win.cue_table.setFocus()
         _app.processEvents()
         self.assertTrue(win._is_spacebar_armed())
 
+        # Inline editing in cue table updates both cue and inspector
+        from ui.cue_table import COL_DURATION, COL_FOLLOW, COL_POST_WAIT, COL_PRE_WAIT
+
+        for col in (COL_PRE_WAIT, COL_DURATION, COL_POST_WAIT, COL_FOLLOW):
+            self.assertTrue(bool(win.cue_model.flags(win.cue_model.index(0, col)) & Qt.ItemIsEditable))
+        win.cue_model.setData(win.cue_model.index(0, COL_PRE_WAIT), "1.5", Qt.EditRole)
+        win.cue_model.setData(win.cue_model.index(0, COL_DURATION), "00:07:250", Qt.EditRole)
+        win.cue_model.setData(win.cue_model.index(0, COL_POST_WAIT), "2.0", Qt.EditRole)
+        win.cue_model.setData(win.cue_model.index(0, COL_FOLLOW), "auto_continue", Qt.EditRole)
+        self.assertEqual(lc.pre_wait_ms, 1500)
+        self.assertEqual(lc.duration_ms, 7250)
+        self.assertEqual(lc.post_wait_ms, 2000)
+        self.assertEqual(lc.follow_mode, "auto_continue")
+        self.assertEqual(win.b_pre_wait.value(), 1500)
+        self.assertEqual(win.b_dur.text(), "00:07:250")
+        self.assertEqual(win.b_post_wait.value(), 2000)
+        self.assertEqual(win.b_follow.currentText(), "auto_continue")
+
+        # Shared hotkey triggers ALL matching cues
         ev = QKeyEvent(QKeyEvent.KeyPress, Qt.Key_9, Qt.NoModifier, "9")
         handled = win.eventFilter(win.cue_table, ev)
         self.assertTrue(handled)
-        self.assertEqual(win.engine.get_state(lc.id), CueState.RUNNING)
+        self.assertEqual(win.engine.get_state(lc.id), CueState.PRE_WAIT)
+        self.assertEqual(win.engine.get_state(lc2.id), CueState.RUNNING)
         win.engine.stop_cue(lc.id)
+        win.engine.stop_cue(lc2.id)
         win.close()
 
 

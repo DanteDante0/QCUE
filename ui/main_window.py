@@ -1297,6 +1297,12 @@ class ShowCueMainWindow(QMainWindow):
             new_val = cleaned
         cmd = EditCueFieldCommand(self.cue_model, self.engine.show, cue_id, field, old_val, new_val)
         self.undo_stack.push(cmd)
+        if field == "duration_ms":
+            c = self.engine.show.get_cue(cue_id)
+            if isinstance(c, (AudioCue, VideoCue)) and int(getattr(c, "end_time_ms", 0)) > 0:
+                rate = max(0.1, float(getattr(c, "playback_rate", 1.0) or 1.0))
+                c.end_time_ms = int(c.start_time_ms) + int(round(int(new_val) * rate))
+                self.cue_model.refresh_cue(cue_id)
         sel = self._selected_cue()
         if sel is not None and sel.id == cue_id:
             self._sync_inspector_to_cue(sel)
@@ -1378,11 +1384,17 @@ class ShowCueMainWindow(QMainWindow):
                 return True
             key_text = QKeySequence(event.key()).toString().strip().lower()
             if key_text:
-                for cue in self.engine.show.cues:
-                    if cue.hotkey and cue.hotkey.strip().lower() == key_text:
+                matched = [
+                    cue
+                    for cue in self.engine.show.cues
+                    if cue.hotkey and cue.hotkey.strip().lower() == key_text
+                ]
+                if matched:
+                    for cue in matched:
                         self.engine.trigger_out_of_band(cue.id, source="hotkey")
-                        self.statusBar().showMessage(f"Hotkey [{cue.hotkey}] -> {cue.name}", 2500)
-                        return True
+                    names = ", ".join(c.name for c in matched)
+                    self.statusBar().showMessage(f"Hotkey [{matched[0].hotkey}] -> {names}", 2500)
+                    return True
         return super().eventFilter(obj, event)
 
     def _on_combo_activated(self, combo: QComboBox) -> None:
