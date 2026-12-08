@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.3] - 2026-12-08
+### Improved
+- **Inspector Toggle Placement (`ui/main_window.py`):** Moved the Quick Hide/Show Inspector toggle button (`▾ Inspector` / `▸ Inspector`) into the top toolbar row alongside the main transport controls instead of taking a full row above the splitter.
+
 ## [1.14.2] - 2026-12-08
 ### Fixed & Improved
 - **144p Low-Bitrate Preview Proxies (`media/video_gl.py`):** Compressed preview proxies to `scale=-2:144` with `-crf 34`, `-b:v 120k`, `-maxrate 180k`, `-bufsize 240k`, and `-g 1` for tiny cache size and instant scrubbing.

@@ -740,6 +740,11 @@ class ShowCueMainWindow(QMainWindow):
             "background-color: #1E5631; color: #E6ECE8; padding: 3px 8px; border-radius: 3px; font-weight: 700;"
         )
 
+        self.toggle_inspector_btn = QPushButton("▾ Inspector")
+        self.toggle_inspector_btn.setCheckable(True)
+        self.toggle_inspector_btn.setToolTip("Quick hide/show bottom inspector panel")
+        self.toggle_inspector_btn.toggled.connect(self._toggle_inspector_panel)
+
         for w in (
             self.go_btn,
             self.panic_btn,
@@ -751,6 +756,7 @@ class ShowCueMainWindow(QMainWindow):
         ):
             tb_row1.addWidget(w)
         tb_row1.addStretch(1)
+        tb_row1.addWidget(self.toggle_inspector_btn)
         tb_row1.addWidget(self.spacebar_led)
         tb_row1.addWidget(self.artnet_led)
 
@@ -840,11 +846,6 @@ class ShowCueMainWindow(QMainWindow):
         insp_layout.addWidget(self.inspector_tabs)
 
         v_split.addWidget(h_split)
-        self.toggle_inspector_btn = QPushButton("▾ Hide Inspector")
-        self.toggle_inspector_btn.setCheckable(True)
-        self.toggle_inspector_btn.setMaximumHeight(22)
-        self.toggle_inspector_btn.toggled.connect(self._toggle_inspector_panel)
-        outer.addWidget(self.toggle_inspector_btn)
         self._inspector_frame = inspector_frame
         v_split.addWidget(inspector_frame)
         v_split.setStretchFactor(0, 3)
@@ -2113,7 +2114,7 @@ class ShowCueMainWindow(QMainWindow):
 
     def _toggle_inspector_panel(self, hidden: bool) -> None:
         self._inspector_frame.setVisible(not hidden)
-        self.toggle_inspector_btn.setText("▸ Show Inspector" if hidden else "▾ Hide Inspector")
+        self.toggle_inspector_btn.setText("▸ Inspector" if hidden else "▾ Inspector")
 
     def _open_settings_dialog(self) -> None:
         if getattr(self, "_settings_dlg", None) is None:
