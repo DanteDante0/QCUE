@@ -16,8 +16,8 @@ import numpy as np
 
 
 PEAKS_MAGIC = b"SCPK"
-PEAKS_VERSION = 2
-DEFAULT_BINS = 12000
+PEAKS_VERSION = 3
+DEFAULT_BINS = 48000
 
 
 @dataclass

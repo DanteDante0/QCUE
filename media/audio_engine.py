@@ -672,10 +672,6 @@ class AudioEngine:
         if h.state != "PLAYING":
             return float(h.cue.start_time_ms)
         rate = max(0.1, float(h.cue.playback_rate or 1.0))
-        if abs(rate - 1.0) <= 1e-3 and h.pipeline is not None and GST_AVAILABLE:
-            ok, pos_ns = h.pipeline.query_position(Gst.Format.TIME)
-            if ok and pos_ns >= 0:
-                return pos_ns / 1_000_000.0
         now_clock = time.monotonic_ns() if now_ns is None else now_ns
         elapsed_ms = (now_clock - h.started_ns) / 1_000_000.0
         return elapsed_ms * rate

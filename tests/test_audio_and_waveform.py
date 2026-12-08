@@ -824,18 +824,43 @@ class AudioAndWaveformTests(unittest.TestCase):
         win.audio_inspector.waveform.mouseReleaseEvent(QMouseEvent(QMouseEvent.MouseButtonRelease, QPointF(sx1, 80), QPointF(sx1, 80), Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
         self.assertGreater(fast.slices[0]["time_ms"], 3000)
 
-        # 8. update_live_envelope preserves cue.gain_db & waveform supports deep zoom (up to 128x)
+        # 8. update_live_envelope preserves cue.gain_db & waveform supports 512x zoom + 48000 bins
         from media.waveform import DEFAULT_BINS
+        from ui.cue_table import COL_ARMED, COL_NUMBER, COLUMNS
 
-        self.assertEqual(DEFAULT_BINS, 12000)
-        win.audio_inspector.waveform.set_zoom(96.0)
-        self.assertAlmostEqual(win.audio_inspector.waveform._zoom, 96.0)
+        self.assertEqual(DEFAULT_BINS, 48000)
+        win.audio_inspector.waveform.set_zoom(400.0)
+        self.assertAlmostEqual(win.audio_inspector.waveform._zoom, 400.0)
         fast.gain_db = -24.0
         fast.volume_points = [{"time_ms": 0, "db_value": 0.0, "curve": "linear"}]
         win.audio.start_cue(fast, _now_ns=1_000_000_000)
         win.audio.update_live_envelope(fast.id)
         self.assertAlmostEqual(win.audio._handles[fast.id].current_db, -24.0)
         win.audio.stop_cue(fast.id)
+
+        # 9. QCue branding, narrow Armed/Cue# columns, Basics Armed + MM:SS:MS, and Show Lock toast
+        self.assertTrue(win.windowTitle().startswith("QCue"))
+        self.assertEqual(COLUMNS[COL_ARMED], "")
+        self.assertLessEqual(win.cue_table.columnWidth(COL_ARMED), 32)
+        self.assertLessEqual(win.cue_table.columnWidth(COL_NUMBER), 50)
+
+        win.cue_table.selectRow(0)
+        win._sync_inspector_to_cue(fast)
+        win.b_armed.setChecked(False)
+        self.assertFalse(fast.armed)
+        win.b_armed.setChecked(True)
+        self.assertTrue(fast.armed)
+        win.b_dur.setText("01:23:450")
+        win._apply_basics_to_selected()
+        self.assertEqual(fast.duration_ms, 83450)
+
+        # Show Lock blocks edits inside inspector_tabs and triggers _lock_toast
+        win.lock_btn.setChecked(True)
+        click_ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(10, 10), QPointF(10, 10), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        self.assertTrue(win.eventFilter(win.audio_inspector.comp_chk, click_ev))
+        self.assertFalse(win._lock_toast.isHidden())
+        self.assertTrue(win._lock_toast_timer.isActive())
+        win.lock_btn.setChecked(False)
         win.close()
 
 

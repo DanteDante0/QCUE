@@ -50,7 +50,7 @@ COL_HOTKEY = 9
 COL_STATUS = 10
 
 COLUMNS = [
-    "Armed",
+    "",
     "Cue #",
     "Name",
     "Notes",
@@ -385,10 +385,12 @@ class CueTableView(QTableView):
         self.verticalHeader().setVisible(False)
         self.verticalHeader().setDefaultSectionSize(28)
         self.horizontalHeader().setStretchLastSection(True)
+        self.horizontalHeader().setMinimumSectionSize(24)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.setItemDelegate(CueRowDelegate(engine, self))
-        self.setColumnWidth(COL_ARMED, 58)
+        self.setColumnWidth(COL_ARMED, 28)
+        self.setColumnWidth(COL_NUMBER, 46)
 
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
@@ -397,6 +399,11 @@ class CueTableView(QTableView):
         self.setDefaultDropAction(Qt.MoveAction)
         self.setDragDropOverwriteMode(False)
         self.setDragDropMode(QAbstractItemView.DragDrop)
+
+    def setModel(self, model) -> None:
+        super().setModel(model)
+        self.setColumnWidth(COL_ARMED, 28)
+        self.setColumnWidth(COL_NUMBER, 46)
 
     def set_locked(self, locked: bool) -> None:
         self._locked = bool(locked)

@@ -615,7 +615,7 @@ class WaveformWidget(QWidget):
     def set_zoom(self, zoom: float, anchor_ms: float | None = None) -> None:
         dur = float(max(1, self._duration_ms()))
         old_span = dur / max(1.0, self._zoom)
-        new_zoom = max(1.0, min(128.0, float(zoom)))
+        new_zoom = max(1.0, min(512.0, float(zoom)))
         new_span = dur / new_zoom
         if anchor_ms is None:
             anchor_ms = self._view_start_ms + old_span * 0.5

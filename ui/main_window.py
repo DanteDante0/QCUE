@@ -83,7 +83,7 @@ from ui.cue_table import CueTableModel, CueTableView
 from ui.group_inspector import GroupInspectorWidget
 from ui.light_inspector import LightInspectorWidget
 from ui.surface_editor import SurfaceEditorWidget
-from ui.waveform_widget import AudioInspectorWidget
+from ui.waveform_widget import AudioInspectorWidget, format_mm_ss_ms
 
 
 class EditCueFieldCommand(QUndoCommand):
@@ -396,7 +396,7 @@ class ShowCueMainWindow(QMainWindow):
         start_artnet: bool = True,
     ) -> None:
         super().__init__()
-        self.setWindowTitle("ShowCue — Live Show Control")
+        self.setWindowTitle("QCue — Live Show Control")
         self.resize(1180, 780)
 
         self._show_path: Path | None = Path(show_path) if show_path else None
@@ -421,10 +421,23 @@ class ShowCueMainWindow(QMainWindow):
         self.engine = CueEngine(show=show, artnet=self.artnet, audio=self.audio, video=self.video)
         self.undo_stack = QUndoStack(self)
         self.stage_window: StageOutputWindow | None = None
+        self._prev_play_state: tuple[str, CueState] | None = None
 
         self._build_ui()
         self._setup_shortcuts()
         self._bind_show_to_ui()
+
+        self._lock_toast = QLabel("🔒 Show is Locked — Unlock [Ctrl+L] to edit", self)
+        self._lock_toast.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._lock_toast.setStyleSheet(
+            "background-color: rgba(45, 32, 8, 235); color: #FFD166; border: 1px solid #E5A00D; "
+            "border-radius: 6px; padding: 6px 12px; font-weight: 700;"
+        )
+        self._lock_toast.adjustSize()
+        self._lock_toast.hide()
+        self._lock_toast_timer = QTimer(self)
+        self._lock_toast_timer.setSingleShot(True)
+        self._lock_toast_timer.timeout.connect(self._lock_toast.hide)
 
         # 50Hz / 20ms deterministic engine tick + waveform/preview repaint
         self._tick_timer = QTimer(self)
@@ -680,19 +693,21 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
         self.surface_editor.blackout_display_toggled.connect(self._toggle_display_blackout)
 
-        self.statusBar().showMessage("ShowCue ready")
+        self.statusBar().showMessage("QCue ready")
 
     def _build_basics_tab(self) -> QWidget:
         w = QWidget()
         layout = QFormLayout(w)
+        self.b_armed = QCheckBox("Armed (Enable cue playback)")
+        self.b_armed.toggled.connect(self._on_basics_armed_toggled)
         self.b_name = QLineEdit()
         self.b_notes = QLineEdit()
         self.b_pre_wait = QSpinBox()
         self.b_pre_wait.setRange(0, 3600000)
         self.b_pre_wait.setSuffix(" ms")
-        self.b_dur = QSpinBox()
-        self.b_dur.setRange(0, 3600000)
-        self.b_dur.setSuffix(" ms")
+        self.b_dur = QLineEdit("00:00:000")
+        self.b_dur.setPlaceholderText("MM:SS:MS")
+        self.b_dur.setToolTip("Duration in MM:SS:MS (e.g. 01:23:450)")
         self.b_post_wait = QSpinBox()
         self.b_post_wait.setRange(0, 3600000)
         self.b_post_wait.setSuffix(" ms")
@@ -704,10 +719,11 @@ class ShowCueMainWindow(QMainWindow):
         self.b_target = QComboBox()
         self.b_skip = QCheckBox("Skip automatically when disarmed")
 
+        layout.addRow("Status:", self.b_armed)
         layout.addRow("Cue Name:", self.b_name)
         layout.addRow("SM Notes:", self.b_notes)
         layout.addRow("Pre-Wait:", self.b_pre_wait)
-        layout.addRow("Duration:", self.b_dur)
+        layout.addRow("Duration (MM:SS:MS):", self.b_dur)
         layout.addRow("Post-Wait:", self.b_post_wait)
         layout.addRow("Follow Mode:", self.b_follow)
         layout.addRow("Hotkey / OSC:", self.b_hotkey)
@@ -792,10 +808,13 @@ class ShowCueMainWindow(QMainWindow):
             self._sync_inspector_to_cue(cue)
 
     def _sync_inspector_to_cue(self, cue: BaseCue) -> None:
+        self.b_armed.blockSignals(True)
+        self.b_armed.setChecked(bool(cue.armed))
+        self.b_armed.blockSignals(False)
         self.b_name.setText(cue.name)
         self.b_notes.setText(cue.notes)
         self.b_pre_wait.setValue(cue.pre_wait_ms)
-        self.b_dur.setValue(cue.duration_ms)
+        self.b_dur.setText(format_mm_ss_ms(cue.duration_ms))
         self.b_post_wait.setValue(cue.post_wait_ms)
         self.b_follow.setCurrentText(cue.follow_mode)
         self.b_hotkey.setText(cue.hotkey or "")
@@ -826,9 +845,40 @@ class ShowCueMainWindow(QMainWindow):
         elif isinstance(cue, GroupCue):
             self.inspector_tabs.setCurrentWidget(self.group_inspector)
 
+    @staticmethod
+    def _parse_mm_ss_ms(text: str) -> int | None:
+        s = text.strip()
+        if not s:
+            return None
+        parts = s.split(":")
+        try:
+            if len(parts) == 3:
+                return max(0, int(parts[0]) * 60_000 + int(parts[1]) * 1000 + int(parts[2]))
+            if len(parts) == 2:
+                return max(0, int(parts[0]) * 60_000 + int(float(parts[1]) * 1000))
+            return max(0, int(float(s)))
+        except ValueError:
+            return None
+
+    def _on_basics_armed_toggled(self, checked: bool) -> None:
+        cue = self._selected_cue()
+        if cue is None:
+            return
+        if self.engine.show.settings.show_locked:
+            self.b_armed.blockSignals(True)
+            self.b_armed.setChecked(bool(cue.armed))
+            self.b_armed.blockSignals(False)
+            self.show_lock_toast()
+            return
+        cue.armed = bool(checked)
+        self.cue_model.refresh_cue(cue.id)
+
     def _apply_basics_to_selected(self) -> None:
         cue = self._selected_cue()
-        if cue is None or self.engine.show.settings.show_locked:
+        if cue is None:
+            return
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
             return
         new_name = self.b_name.text().strip()
         if not new_name:
@@ -839,10 +889,14 @@ class ShowCueMainWindow(QMainWindow):
             QMessageBox.warning(self, "Duplicate Cue Name", f"Another cue is already named '{new_name}'.")
             self.b_name.setText(cue.name)
             return
+        cue.armed = self.b_armed.isChecked()
         cue.name = new_name
         cue.notes = self.b_notes.text().strip()
         cue.pre_wait_ms = self.b_pre_wait.value()
-        cue.duration_ms = self.b_dur.value()
+        parsed_dur = self._parse_mm_ss_ms(self.b_dur.text())
+        if parsed_dur is not None:
+            cue.duration_ms = parsed_dur
+        self.b_dur.setText(format_mm_ss_ms(cue.duration_ms))
         cue.post_wait_ms = self.b_post_wait.value()
         cue.follow_mode = self.b_follow.currentText()
         cue.hotkey = self.b_hotkey.text().strip() or None
@@ -885,7 +939,39 @@ class ShowCueMainWindow(QMainWindow):
         if self._is_spacebar_armed():
             fn()
 
+    def show_lock_toast(self) -> None:
+        """Display an unintrusive floating toast when user attempts an edit while Show Lock is active."""
+        self._lock_toast.adjustSize()
+        x = max(12, self.width() - self._lock_toast.width() - 18)
+        y = max(12, self.height() - self._lock_toast.height() - 36)
+        self._lock_toast.move(x, y)
+        self._lock_toast.raise_()
+        self._lock_toast.show()
+        self._lock_toast_timer.start(1800)
+
     def eventFilter(self, obj, event) -> bool:
+        if self.engine.show.settings.show_locked and isinstance(obj, QWidget):
+            # Allow tab switching on inspector_tabs.tabBar(), row selection in cue_table, and transport hotkeys
+            if (
+                self.inspector_tabs.isAncestorOf(obj)
+                and obj is not self.inspector_tabs.tabBar()
+                and not self.inspector_tabs.tabBar().isAncestorOf(obj)
+            ):
+                if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.Wheel):
+                    self.show_lock_toast()
+                    return True
+                if event.type() == QEvent.KeyPress and event.key() not in (
+                    Qt.Key_Space,
+                    Qt.Key_Escape,
+                    Qt.Key_P,
+                    Qt.Key_Tab,
+                    Qt.Key_Backtab,
+                ):
+                    self.show_lock_toast()
+                    return True
+            if (obj is self.cue_table or self.cue_table.isAncestorOf(obj)) and event.type() == QEvent.MouseButtonDblClick:
+                self.show_lock_toast()
+                return True
         if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
             fw = QApplication.focusWidget()
             if fw is not None and self.isAncestorOf(fw):
@@ -1564,20 +1650,29 @@ class ShowCueMainWindow(QMainWindow):
         self._refresh_active_sidebar()
 
         play_cue = self.audio_inspector.current_cue or self._selected_cue()
-        if (
-            isinstance(play_cue, (AudioCue, VideoCue))
-            and self.engine.get_state(play_cue.id) == CueState.RUNNING
-            and not self.audio_inspector.waveform._scrubbing
-        ):
-            if isinstance(play_cue, AudioCue):
-                self.audio_inspector.waveform.set_playhead_ms(self.audio.query_position_ms(play_cue.id))
-            else:
-                pos = self.audio.query_position_ms(play_cue.id)
-                if pos <= 0.0:
-                    rt = self.engine.get_runtime(play_cue.id)
-                    rate = max(0.1, float(play_cue.playback_rate or 1.0))
-                    pos = float(play_cue.start_time_ms) + float(rt.elapsed_ms(self.engine._clock_ns())) * rate
-                self.audio_inspector.waveform.set_playhead_ms(pos)
+        if isinstance(play_cue, (AudioCue, VideoCue)):
+            st = self.engine.get_state(play_cue.id)
+            if (
+                self._prev_play_state == (play_cue.id, CueState.RUNNING)
+                and st == CueState.LOADED
+                and not self.audio_inspector.waveform._scrubbing
+            ):
+                end_ms = float(getattr(play_cue, "end_time_ms", 0) or getattr(play_cue, "duration_ms", 0) or 0)
+                if end_ms > 0:
+                    self.audio_inspector.waveform.set_playhead_ms(end_ms)
+            self._prev_play_state = (play_cue.id, st)
+            if st == CueState.RUNNING and not self.audio_inspector.waveform._scrubbing:
+                if isinstance(play_cue, AudioCue):
+                    self.audio_inspector.waveform.set_playhead_ms(self.audio.query_position_ms(play_cue.id))
+                else:
+                    pos = self.audio.query_position_ms(play_cue.id)
+                    if pos <= 0.0:
+                        rt = self.engine.get_runtime(play_cue.id)
+                        rate = max(0.1, float(play_cue.playback_rate or 1.0))
+                        pos = float(play_cue.start_time_ms) + float(rt.elapsed_ms(self.engine._clock_ns())) * rate
+                    self.audio_inspector.waveform.set_playhead_ms(pos)
+        else:
+            self._prev_play_state = None
         self.surface_editor.preview_widget.update()
         if self.stage_window is not None and self.stage_window.isVisible():
             self.stage_window.update()

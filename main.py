@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ShowCue application entry point."""
+"""QCue application entry point."""
 
 from __future__ import annotations
 
@@ -34,27 +34,27 @@ def install_excepthook() -> None:
         sys.stderr.write(formatted)
         app = QApplication.instance()
         if app is not None:
-            QMessageBox.critical(None, "ShowCue Error", formatted)
+            QMessageBox.critical(None, "QCue Error", formatted)
 
     sys.excepthook = _hook
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="ShowCue Theatrical Show Control System")
+    parser = argparse.ArgumentParser(description="QCue Theatrical Show Control System")
     parser.add_argument("--show", type=str, default=None, help="Path to .cueshow project file")
     parser.add_argument("--safe-mode", action="store_true", help="Disable hardware sockets & GPU hooks")
-    parser.add_argument("--version", action="store_true", help="Print ShowCue version and exit")
+    parser.add_argument("--version", action="store_true", help="Print QCue version and exit")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.version:
-        print(f"ShowCue {read_version()}")
+        print(f"QCue {read_version()}")
         return 0
 
     app = QApplication(sys.argv if argv is None else [sys.argv[0], *argv])
-    app.setApplicationName("ShowCue")
+    app.setApplicationName("QCue")
     app.setApplicationVersion(read_version())
     app.setStyleSheet(BOOTH_QSS)
     install_excepthook()

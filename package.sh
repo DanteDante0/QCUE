@@ -5,12 +5,12 @@ cd "$SCRIPT_DIR"
 
 VERSION="$(tr -d '[:space:]' < VERSION)"
 OUT_DIR="$SCRIPT_DIR/dist"
-ARCHIVE_NAME="ShowCue-v${VERSION}.zip"
+ARCHIVE_NAME="QCue-v${VERSION}.zip"
 STAGE_ROOT="$(mktemp -d)"
 trap 'rm -rf "$STAGE_ROOT"' EXIT
 
 mkdir -p "$OUT_DIR"
-mkdir -p "$STAGE_ROOT/showcue"
+mkdir -p "$STAGE_ROOT/qcue"
 
 # Prevent macOS AppleDouble (._*) metadata files inside the Linux Mint archive
 export COPYFILE_DISABLE=1
@@ -26,12 +26,12 @@ rsync -a \
     --exclude='dist' \
     --exclude='.DS_Store' \
     --exclude='._*' \
-    "$SCRIPT_DIR/" "$STAGE_ROOT/showcue/"
+    "$SCRIPT_DIR/" "$STAGE_ROOT/qcue/"
 
 (
     cd "$STAGE_ROOT"
     rm -f "$OUT_DIR/$ARCHIVE_NAME"
-    zip -r -q "$OUT_DIR/$ARCHIVE_NAME" "showcue" -x '*/._*' '*/.DS_Store'
+    zip -r -q "$OUT_DIR/$ARCHIVE_NAME" "qcue" -x '*/._*' '*/.DS_Store'
 )
 
 echo "Created $OUT_DIR/$ARCHIVE_NAME"

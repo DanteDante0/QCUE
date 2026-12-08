@@ -1,6 +1,13 @@
 # Changelog
 
-All notable changes to ShowCue are documented in this file.
+All notable changes to QCue are documented in this file.
+
+## [1.11.0] - 2026-12-07
+### Fixed & Added
+- **Rebranded to QCue (`main.py`, `package.sh`, `ui/main_window.py`):** Renamed application title, CLI `--version` output (`QCue 1.11.0`), and release archive (`QCue-v1.11.0.zip`).
+- **Playhead Reaches Exact End & 512x High-Res Zoom (`media/audio_engine.py`, `media/waveform.py`, `ui/waveform_widget.py`, `ui/main_window.py`):** Removed sink-buffer position lag in `_handle_pos_ms()`, snapped playhead cleanly to `end_time_ms` on natural completion, raised `DEFAULT_BINS` to `48000` (`PEAKS_VERSION = 3`), and expanded waveform zoom to `512x`.
+- **Compact Cue List & Basics Armed / `MM:SS:MS` Duration (`ui/cue_table.py`, `ui/main_window.py`):** Narrowed `Armed` (checkbox-only `28px`) and `Cue #` (`46px`) columns, added a mirrored `Armed` checkbox to the `Basics` tab, and formatted `Basics` Duration in `MM:SS:MS`.
+- **Full Show Lock + Unintrusive Toast (`ui/main_window.py`):** Blocked all edits across Cue Table and all Inspector tabs (`Basics`, `Audio`, `Stage`, `Lights`, `Groups`) when `Show Lock` is active, popping up an unintrusive auto-hiding toast instead.
 
 ## [1.10.8] - 2026-12-07
 ### Fixed & Added
