@@ -964,6 +964,39 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertEqual(win.engine.show.cues[-1].fade_duration_ms, 2750)
         win._add_cue("audio")
         self.assertAlmostEqual(win.engine.show.cues[-1].gain_db, -9.0)
+
+        # Non-modal ShowSettingsDialog, per-cue-type follow defaults, OSC Patches, & OscCue UDP send
+        import socket
+        from core.show_model import OscCue
+
+        win._open_settings_dialog()
+        self.assertFalse(win._settings_dlg.isModal())
+        win._settings_dlg.follow_by_type_combos["osc"].setCurrentText("auto_follow")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(0.5)
+        osc_port = sock.getsockname()[1]
+        win._settings_dlg.osc_p_name.setText("QLab")
+        win._settings_dlg.osc_p_host.setText("127.0.0.1")
+        win._settings_dlg.osc_p_port.setValue(osc_port)
+        win._settings_dlg._add_osc_patch()
+        win._settings_dlg.apply()
+        win._settings_dlg.close()
+
+        win._add_cue("osc")
+        oc = win.engine.show.cues[-1]
+        self.assertIsInstance(oc, OscCue)
+        self.assertEqual(oc.follow_mode, "auto_follow")
+        win._sync_inspector_to_cue(oc)
+        win.o_patch_combo.setCurrentText("QLab")
+        win.o_addr_edit.setText("/cue/99/start")
+        win.o_addr_edit.editingFinished.emit()
+        win.o_args_edit.setText("42")
+        win.o_args_edit.editingFinished.emit()
+        win.engine.trigger_out_of_band(oc.id)
+        pkt, _ = sock.recvfrom(1024)
+        sock.close()
+        self.assertIn(b"/cue/99/start", pkt)
         win.engine.trigger_out_of_band(stc.id)
         self.assertEqual(win.engine.get_state(c1.id), CueState.LOADED)
         win.engine.trigger_out_of_band(lc.id)

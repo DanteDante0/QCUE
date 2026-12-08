@@ -206,3 +206,43 @@ def send_osc_message(host: str, port: int, address: str, *args: Any) -> bool:
     client = SimpleUDPClient(host, int(port))
     client.send_message(address, list(args))
     return True
+
+
+def send_osc_udp(host: str, port: int, address: str, args_str: str = "") -> bool:
+    """Send a minimal OSC 1.0 UDP packet (supports int, float, and string args)."""
+    import socket
+    import struct
+
+    def _pad(b: bytes) -> bytes:
+        rem = len(b) % 4
+        return b + (b"\x00" * (4 - rem if rem else 4))
+
+    addr = address.strip() or "/"
+    if not addr.startswith("/"):
+        addr = "/" + addr
+    tags = [","]
+    payload = bytearray()
+    for raw in [a.strip() for a in args_str.split(",") if a.strip()]:
+        if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+            tags.append("s")
+            payload.extend(_pad(raw[1:-1].encode("utf-8")))
+        else:
+            try:
+                iv = int(raw)
+                tags.append("i")
+                payload.extend(struct.pack(">i", iv))
+            except ValueError:
+                try:
+                    fv = float(raw)
+                    tags.append("f")
+                    payload.extend(struct.pack(">f", fv))
+                except ValueError:
+                    tags.append("s")
+                    payload.extend(_pad(raw.encode("utf-8")))
+    pkt = _pad(addr.encode("utf-8")) + _pad("".join(tags).encode("utf-8")) + bytes(payload)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(pkt, (host.strip() or "127.0.0.1", int(port)))
+        return True
+    except OSError:
+        return False

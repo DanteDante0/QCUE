@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -56,6 +57,7 @@ from core.show_model import (
     LightCue,
     LoadCue,
     MemoCue,
+    OscCue,
     Show,
     StartCue,
     StopCue,
@@ -342,14 +344,22 @@ class ReencodeOptionsDialog(QDialog):
 
 
 class ShowSettingsDialog(QDialog):
-    """Show Settings dialog for Art-Net, Audio Buses, GO debounce, and Panic fade."""
+    """Non-modal Show Settings dialog: General/Buses, Per-Cue-Type Defaults, and OSC Patches."""
+
+    settings_applied = Signal()
 
     def __init__(self, show: Show, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Show Settings")
+        self.setWindowTitle("Show Settings & Defaults")
+        self.setModal(False)
+        self.resize(520, 460)
         self._show = show
-        layout = QFormLayout(self)
+        root_l = QVBoxLayout(self)
+        tabs = QTabWidget()
 
+        # Tab 1: General, Art-Net & Audio Buses
+        gen_w = QWidget()
+        layout = QFormLayout(gen_w)
         self.ip_edit = QLineEdit(show.settings.artnet_interface_ip)
         self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "2.255.255.255"))
         self.bus_main_edit = QLineEdit(show.settings.audio_buses.get("Main L/R", "default"))
@@ -369,6 +379,13 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Bus 'Stage Monitor' Sink:", self.bus_mon_edit)
         layout.addRow("Panic Fade Duration:", self.panic_spin)
         layout.addRow("GO Double-Tap Guard:", self.debounce_spin)
+        tabs.addTab(gen_w, "General & Buses")
+
+        # Tab 2: Compartmentalized Per-Cue-Type Defaults
+        def_scroll = QScrollArea()
+        def_scroll.setWidgetResizable(True)
+        def_w = QWidget()
+        def_l = QFormLayout(def_w)
 
         self.def_fade_ms = QSpinBox()
         self.def_fade_ms.setRange(0, 60000)
@@ -399,19 +416,90 @@ class ShowSettingsDialog(QDialog):
         self.def_light_fade.setSuffix(" ms")
         self.def_light_fade.setValue(show.settings.default_light_fade_ms)
 
-        layout.addRow("Default Fade Duration:", self.def_fade_ms)
-        layout.addRow("Default Fade Curve:", self.def_fade_curve)
-        layout.addRow("Default Fade Audio Target:", self.def_fade_db)
-        layout.addRow("Default Fade Video Opacity:", self.def_fade_op)
-        layout.addRow("", self.def_fade_stop)
-        layout.addRow("Default Audio Gain:", self.def_aud_gain)
-        layout.addRow("Default Follow Mode:", self.def_follow)
-        layout.addRow("Default Light Fade:", self.def_light_fade)
+        def_l.addRow("Default Fade Duration:", self.def_fade_ms)
+        def_l.addRow("Default Fade Curve:", self.def_fade_curve)
+        def_l.addRow("Default Fade Audio Target:", self.def_fade_db)
+        def_l.addRow("Default Fade Video Opacity:", self.def_fade_op)
+        def_l.addRow("", self.def_fade_stop)
+        def_l.addRow("Default Audio Gain:", self.def_aud_gain)
+        def_l.addRow("Default Light Fade:", self.def_light_fade)
+        def_l.addRow("Fallback Follow Mode:", self.def_follow)
 
-        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        btns.accepted.connect(self.accept)
-        btns.rejected.connect(self.reject)
-        layout.addRow(btns)
+        self.follow_by_type_combos: dict[str, QComboBox] = {}
+        for ctype in ("audio", "video", "image", "text", "light", "group", "fade", "start", "stop", "load", "goto", "devamp", "wait", "osc", "memo"):
+            cb = QComboBox()
+            cb.addItems(["none", "auto_continue", "auto_follow"])
+            cb.setCurrentText(show.settings.default_follow_by_type.get(ctype, show.settings.default_follow_mode))
+            self.follow_by_type_combos[ctype] = cb
+            def_l.addRow(f"{ctype.capitalize()} Follow:", cb)
+        def_scroll.setWidget(def_w)
+        tabs.addTab(def_scroll, "Per-Cue Defaults")
+
+        # Tab 3: OSC Destination Patches
+        osc_w = QWidget()
+        osc_l = QVBoxLayout(osc_w)
+        self.osc_patch_list = QListWidget()
+        osc_l.addWidget(self.osc_patch_list, 1)
+        osc_form = QFormLayout()
+        self.osc_p_name = QLineEdit("Main")
+        self.osc_p_host = QLineEdit("127.0.0.1")
+        self.osc_p_port = QSpinBox()
+        self.osc_p_port.setRange(1, 65535)
+        self.osc_p_port.setValue(53000)
+        osc_form.addRow("Patch Name:", self.osc_p_name)
+        osc_form.addRow("Host IP:", self.osc_p_host)
+        osc_form.addRow("UDP Port:", self.osc_p_port)
+        osc_l.addLayout(osc_form)
+        osc_btns = QHBoxLayout()
+        add_p_btn = QPushButton("+ Add / Update Patch")
+        rem_p_btn = QPushButton("- Remove Patch")
+        add_p_btn.clicked.connect(self._add_osc_patch)
+        rem_p_btn.clicked.connect(self._remove_osc_patch)
+        osc_btns.addWidget(add_p_btn)
+        osc_btns.addWidget(rem_p_btn)
+        osc_l.addLayout(osc_btns)
+        self._refresh_osc_patch_list()
+        tabs.addTab(osc_w, "OSC Patches")
+
+        root_l.addWidget(tabs, 1)
+        btns = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Apply).clicked.connect(self._on_apply_clicked)
+        btns.accepted.connect(self._on_ok_clicked)
+        btns.rejected.connect(self.close)
+        root_l.addWidget(btns)
+
+    def _refresh_osc_patch_list(self) -> None:
+        self.osc_patch_list.clear()
+        for name, cfg in (self._show.settings.osc_patches or {}).items():
+            item = QListWidgetItem(f"{name}  →  {cfg.get('host', '127.0.0.1')}:{cfg.get('port', 53000)}")
+            item.setData(Qt.UserRole, name)
+            self.osc_patch_list.addItem(item)
+
+    def _add_osc_patch(self) -> None:
+        name = self.osc_p_name.text().strip() or "Patch"
+        self._show.settings.osc_patches[name] = {
+            "host": self.osc_p_host.text().strip() or "127.0.0.1",
+            "port": self.osc_p_port.value(),
+        }
+        self._refresh_osc_patch_list()
+        self.settings_applied.emit()
+
+    def _remove_osc_patch(self) -> None:
+        item = self.osc_patch_list.currentItem()
+        if item is not None:
+            name = item.data(Qt.UserRole)
+            self._show.settings.osc_patches.pop(name, None)
+            self._refresh_osc_patch_list()
+            self.settings_applied.emit()
+
+    def _on_apply_clicked(self) -> None:
+        self.apply()
+        self.settings_applied.emit()
+
+    def _on_ok_clicked(self) -> None:
+        self.apply()
+        self.settings_applied.emit()
+        self.close()
 
     def apply(self) -> None:
         self._show.settings.artnet_interface_ip = self.ip_edit.text().strip() or "2.0.0.10"
@@ -428,6 +516,8 @@ class ShowSettingsDialog(QDialog):
         self._show.settings.default_audio_gain_db = float(self.def_aud_gain.value())
         self._show.settings.default_follow_mode = self.def_follow.currentText()
         self._show.settings.default_light_fade_ms = self.def_light_fade.value()
+        for ctype, cb in self.follow_by_type_combos.items():
+            self._show.settings.default_follow_by_type[ctype] = cb.currentText()
 
 
 class ShowCueMainWindow(QMainWindow):
@@ -586,6 +676,7 @@ class ShowCueMainWindow(QMainWindow):
             ("Stop Cue", "stop"),
             ("Goto Cue", "goto"),
             ("Wait Cue", "wait"),
+            ("OSC Cue", "osc"),
             ("Memo Cue", "memo"),
         ):
             act = add_menu.addAction(label)
@@ -687,6 +778,7 @@ class ShowCueMainWindow(QMainWindow):
         self.light_inspector = LightInspectorWidget(self.artnet, self)
         self.group_inspector = GroupInspectorWidget(self)
         self.fade_inspector = self._build_fade_tab()
+        self.osc_inspector = self._build_osc_tab()
 
         self.inspector_tabs.addTab(self.basics_tab, "Basics & Triggers")
         self.inspector_tabs.addTab(self.audio_inspector, "Audio & DSP")
@@ -694,6 +786,7 @@ class ShowCueMainWindow(QMainWindow):
         self.inspector_tabs.addTab(self.light_inspector, "Lighting & Patch")
         self.inspector_tabs.addTab(self.group_inspector, "Group Cue")
         self.inspector_tabs.addTab(self.fade_inspector, "Fade Cue")
+        self.inspector_tabs.addTab(self.osc_inspector, "OSC Cue")
 
         insp_layout.addWidget(self.inspector_tabs)
 
@@ -829,6 +922,41 @@ class ShowCueMainWindow(QMainWindow):
             self.cue_model.refresh_cue(cue.id)
         finally:
             self._syncing_fade = False
+
+    def _build_osc_tab(self) -> QWidget:
+        w = QWidget()
+        layout = QFormLayout(w)
+        self._syncing_osc = False
+        self.o_patch_combo = QComboBox()
+        self.o_addr_edit = QLineEdit("/cue/1/go")
+        self.o_args_edit = QLineEdit()
+        self.o_args_edit.setPlaceholderText('Optional args, e.g. 1, 0.5, "hello"')
+        layout.addRow("OSC Patch:", self.o_patch_combo)
+        layout.addRow("OSC Address:", self.o_addr_edit)
+        layout.addRow("Arguments:", self.o_args_edit)
+        self.o_patch_combo.currentTextChanged.connect(lambda _t: self._apply_osc_inspector())
+        self.o_addr_edit.editingFinished.connect(self._apply_osc_inspector)
+        self.o_args_edit.editingFinished.connect(self._apply_osc_inspector)
+        return w
+
+    def _apply_osc_inspector(self) -> None:
+        if getattr(self, "_syncing_osc", False):
+            return
+        cue = self._selected_cue()
+        if not isinstance(cue, OscCue):
+            return
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            self._sync_inspector_to_cue(cue)
+            return
+        self._syncing_osc = True
+        try:
+            cue.osc_patch = self.o_patch_combo.currentText() or "Main"
+            cue.osc_address = self.o_addr_edit.text().strip() or "/"
+            cue.osc_args = self.o_args_edit.text().strip()
+            self.cue_model.refresh_cue(cue.id)
+        finally:
+            self._syncing_osc = False
 
     def _build_basics_tab(self) -> QWidget:
         w = QWidget()
@@ -1009,6 +1137,19 @@ class ShowCueMainWindow(QMainWindow):
             finally:
                 self._syncing_fade = False
             self.inspector_tabs.setCurrentWidget(self.fade_inspector)
+        elif isinstance(cue, OscCue):
+            self._syncing_osc = True
+            try:
+                self.o_patch_combo.clear()
+                patches = list((self.engine.show.settings.osc_patches or {"Main": {}}).keys())
+                self.o_patch_combo.addItems(patches)
+                if cue.osc_patch in patches:
+                    self.o_patch_combo.setCurrentText(cue.osc_patch)
+                self.o_addr_edit.setText(cue.osc_address)
+                self.o_args_edit.setText(cue.osc_args)
+            finally:
+                self._syncing_osc = False
+            self.inspector_tabs.setCurrentWidget(self.osc_inspector)
 
     @staticmethod
     def _parse_mm_ss_ms(text: str) -> int | None:
@@ -1747,11 +1888,12 @@ class ShowCueMainWindow(QMainWindow):
             "stop": lambda: StopCue(number=num, name=u(f"Stop Cue {num or 'New'}")),
             "goto": lambda: GotoCue(number=num, name=u(f"Goto Cue {num or 'New'}")),
             "wait": lambda: WaitCue(number=num, name=u(f"Wait {num or 'New'}")),
+            "osc": lambda: OscCue(number=num, name=u(f"OSC {num or 'New'}")),
             "memo": lambda: MemoCue(number=num, name=u(f"Memo {num or 'New'}")),
         }
         cue = builders.get(cue_type, lambda: MemoCue(number=num, name=u(f"Cue {num or 'New'}")))()
         st = self.engine.show.settings
-        cue.follow_mode = st.default_follow_mode
+        cue.follow_mode = st.default_follow_by_type.get(cue_type, st.default_follow_mode)
         if isinstance(cue, FadeCue):
             cue.fade_duration_ms = st.default_fade_ms
             cue.duration_ms = st.default_fade_ms
@@ -1861,12 +2003,21 @@ class ShowCueMainWindow(QMainWindow):
         self.toggle_inspector_btn.setText("▸ Show Inspector" if hidden else "▾ Hide Inspector")
 
     def _open_settings_dialog(self) -> None:
-        dlg = ShowSettingsDialog(self.engine.show, self)
-        if dlg.exec() == QDialog.Accepted:
-            dlg.apply()
-            self.artnet.configure_from_show(self.engine.show)
-            root = self._show_path.parent if self._show_path else None
-            self.audio_inspector.bind_show(self.engine.show, project_root=root)
+        if getattr(self, "_settings_dlg", None) is None:
+            self._settings_dlg = ShowSettingsDialog(self.engine.show, self)
+
+            def _on_applied() -> None:
+                self.artnet.configure_from_show(self.engine.show)
+                root = self._show_path.parent if self._show_path else None
+                self.audio_inspector.bind_show(self.engine.show, project_root=root)
+                sel = self._selected_cue()
+                if isinstance(sel, OscCue):
+                    self._sync_inspector_to_cue(sel)
+
+            self._settings_dlg.settings_applied.connect(_on_applied)
+        self._settings_dlg.show()
+        self._settings_dlg.raise_()
+        self._settings_dlg.activateWindow()
 
     def _open_preflight_dialog(self) -> None:
         root = self._show_path.parent if self._show_path else None

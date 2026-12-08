@@ -2,6 +2,12 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.0] - 2026-12-08
+### Added
+- **Non-Modal Tabbed Show Settings (`ui/main_window.py`):** Made `ShowSettingsDialog` non-modal with `Apply` / `Ok` / `Cancel` so the cue list remains accessible while editing settings, organized into `General & Buses`, `Per-Cue Defaults`, and `OSC Patches` tabs.
+- **Per-Cue-Type Follow & Parameter Defaults (`core/show_model.py`, `ui/main_window.py`):** Added `default_follow_by_type` so every cue type (`audio`, `video`, `image`, `text`, `light`, `group`, `fade`, `start`, `stop`, `load`, `goto`, `devamp`, `wait`, `osc`, `memo`) has its own configurable default follow mode.
+- **OSC Cue & Destination Patches (`core/show_model.py`, `core/osc_midi.py`, `core/engine.py`, `ui/main_window.py`):** Added `OscCue`, `osc_patches` in `ShowSettings`, `send_osc_udp()`, `+ Cue → OSC Cue`, and the `OSC Cue` inspector tab.
+
 ## [1.13.0] - 2026-12-08
 ### Fixed & Added
 - **FadeCue Parameter Persistence (`ui/main_window.py`):** Guarded `_apply_fade_inspector()` with `_syncing_fade` around `refresh_cue()` and auto-enabled `f_audio_chk`/`f_video_chk` when editing `f_audio_db`/`f_video_op` so parameters never reset.

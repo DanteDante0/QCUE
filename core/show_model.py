@@ -390,6 +390,17 @@ class MemoCue(BaseCue):
     color: str = "#3A3A3C"
 
 
+@dataclass
+class OscCue(BaseCue):
+    """Outgoing OSC command cue targeting a named OSC destination patch."""
+
+    type: str = "osc"
+    color: str = "#2B4C7E"
+    osc_patch: str = "Main"
+    osc_address: str = "/cue/1/go"
+    osc_args: str = ""
+
+
 CUE_CLASS_BY_TYPE: dict[str, type[BaseCue]] = {
     "audio": AudioCue,
     "video": VideoCue,
@@ -405,6 +416,7 @@ CUE_CLASS_BY_TYPE: dict[str, type[BaseCue]] = {
     "goto": GotoCue,
     "wait": WaitCue,
     "memo": MemoCue,
+    "osc": OscCue,
 }
 
 
@@ -487,6 +499,10 @@ class ShowSettings:
     default_audio_fade_in_ms: int = 0
     default_audio_fade_out_ms: int = 0
     default_follow_mode: str = FollowMode.NONE.value
+    default_follow_by_type: dict[str, str] = field(default_factory=dict)
+    osc_patches: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {"Main": {"host": "127.0.0.1", "port": 53000}}
+    )
     default_light_fade_ms: int = 1000
     artnet_targets: dict[str, str] = field(default_factory=lambda: {"0": "2.255.255.255"})
     audio_buses: dict[str, str] = field(

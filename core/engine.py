@@ -21,6 +21,7 @@ from core.show_model import (
     GroupMode,
     ImageCue,
     LightCue,
+    OscCue,
     Show,
     TextCue,
     VideoCue,
@@ -533,6 +534,11 @@ class CueEngine:
             self._execute_fade_cue(cue)
         elif isinstance(cue, DevampCue):
             self._execute_devamp_cue(cue, now_ns)
+        elif isinstance(cue, OscCue):
+            from core.osc_midi import send_osc_udp
+
+            patch = (self._show.settings.osc_patches or {}).get(cue.osc_patch) or {"host": "127.0.0.1", "port": 53000}
+            send_osc_udp(str(patch.get("host", "127.0.0.1")), int(patch.get("port", 53000)), cue.osc_address, cue.osc_args)
         elif cue.type == "start" and cue.target_cue_id:
             offset = int(getattr(cue, "start_offset_ms", 0) or 0)
             target = self._show.get_cue(cue.target_cue_id)
@@ -563,6 +569,7 @@ class CueEngine:
             "goto",
             "memo",
             "devamp",
+            "osc",
         ):
             self._complete_cue(cue, rt, now_ns)
 
