@@ -700,6 +700,98 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertEqual(len(win.audio._panic_tails), 0)
         win.close()
 
+    def test_end_of_chain_limiter_mm_ss_ms_scrub_sync_fades_and_slice_repeats(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import CueState
+        from ui.cue_table import _fmt_ms
+        from ui.main_window import ShowCueMainWindow
+        from ui.waveform_widget import format_mm_ss_ms
+
+        _app = QApplication.instance() or QApplication([])
+        # 1. MM:SS:MS formatting
+        self.assertEqual(_fmt_ms(83450), "01:23:450")
+        self.assertEqual(format_mm_ss_ms(5025), "00:05:025")
+
+        # 2. End-of-chain True Peak Limiter comes AFTER cue_vol2
+        cue = AudioCue(number="10", name="LimChain", file_path="/tmp/test.wav", duration_ms=10000, end_time_ms=10000)
+        cue.fx["compressor"]["enabled"] = True
+        pstr = build_gst_pipeline_string(cue, "/tmp/test.wav")
+        self.assertGreater(pstr.index("cue_comp_gain"), pstr.index("cue_vol2"))
+        self.assertGreater(pstr.index("cue_limiter"), pstr.index("cue_comp_gain"))
+
+        # 3. Trimmed Fade-In starts at fade_env=0.0 & Fade-Out reaches 0.0 before end_time_ms
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "trim.wav"
+            _write_test_wav(wav, duration_s=1.0)
+            tc = AudioCue(
+                number="11",
+                name="TrimFade",
+                file_path=str(wav),
+                start_time_ms=200,
+                end_time_ms=800,
+                duration_ms=1000,
+                fade_in_ms=200,
+                fade_out_ms=200,
+            )
+            ae = AudioEngine()
+            ae.configure(Show(cues=[tc]), project_root=tmp)
+            ae.start_cue(tc, _now_ns=1_000_000_000)
+            self.assertAlmostEqual(ae._handles[tc.id].fade_env, 0.0)
+            ae.tick_50hz(now_ns=1_000_000_000 + 590 * 1_000_000)  # pos = 790ms (within 25ms of 800ms end)
+            self.assertAlmostEqual(ae._handles[tc.id].fade_env, 0.0)
+            ae.stop_cue(tc.id)
+
+            # 4. Slice repeat counts: 0=skip, 2=loop twice, None=loop until devamped
+            sc = AudioCue(
+                number="12",
+                name="SliceRepeats",
+                file_path=str(wav),
+                start_time_ms=0,
+                end_time_ms=1000,
+                duration_ms=1000,
+                slices=[
+                    {"time_ms": 200, "label": "S1", "repeat": 2},
+                    {"time_ms": 500, "label": "S2", "repeat": None},
+                ],
+            )
+            ae2 = AudioEngine(Show(cues=[sc]))
+            ae2.configure(Show(cues=[sc]), project_root=tmp)
+            ae2.start_cue(sc, _now_ns=1_000_000_000)
+            h_sc = ae2._handles[sc.id]
+            # Cross 200ms -> loops back to 0ms once (count 1 < 2)
+            ae2.tick_50hz(now_ns=1_000_000_000 + 210 * 1_000_000)
+            self.assertEqual(h_sc.slice_counts.get(0), 1)
+            # Cross 500ms with repeat=None -> loops until devamp_armed
+            h_sc.last_slice_pos_ms = 450.0
+            ae2.tick_50hz(now_ns=h_sc.started_ns + 510 * 1_000_000)
+            self.assertLess(ae2._handle_pos_ms(h_sc), 300.0)
+            ae2.arm_devamp(sc.id)
+            h_sc.last_slice_pos_ms = 450.0
+            exited = ae2.tick_50hz(now_ns=h_sc.started_ns + 510 * 1_000_000)
+            self.assertIn(sc.id, exited)
+            ae2.stop_cue(sc.id)
+
+        # 5. Scrubbing at 2.0x speed updates CueEngine & Active Cues timer; end of list clears selection
+        win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        fast = AudioCue(number="13", name="FastScrub", file_path="/tmp/f.wav", duration_ms=10000, end_time_ms=10000, playback_rate=2.0)
+        win.engine.show.cues.clear()
+        win.engine.show.cues.append(fast)
+        win.cue_model.refresh_all()
+        t_ns = 2_000_000_000
+        win.engine._clock_ns = lambda: t_ns
+        win.engine.set_standby(fast.id)
+        win.engine.go()
+        win.engine.seek_cue(fast.id, 6000.0)  # 6000ms at 2.0x = 3000ms elapsed wall-clock, 2000ms remaining
+        win._refresh_active_sidebar()
+        self.assertIn("00:03 / -00:02", win.active_list.item(0).text())
+        # Completing last cue clears standby_cue_id and cue_table selection
+        t_ns += 2100 * 1_000_000
+        win.engine.tick(t_ns)
+        self.assertEqual(win.engine.get_state(fast.id), CueState.LOADED)
+        self.assertIsNone(win.engine.standby_cue_id)
+        self.assertEqual(len(win.cue_table.selectionModel().selectedRows()), 0)
+        win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

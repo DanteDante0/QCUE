@@ -39,6 +39,14 @@ from ui.slider_utils import enable_right_click_reset
 BAND_COLORS = ["#50C878", "#4DA3FF", "#E5A00D", "#D97BFF", "#FF6B6B"]
 
 
+def format_mm_ss_ms(ms: float | int) -> str:
+    """Format milliseconds as MM:SS:MS (00:00:000)."""
+    total_ms = max(0, int(round(ms)))
+    m, rem = divmod(total_ms, 60_000)
+    s, ms_rem = divmod(rem, 1000)
+    return f"{m:02d}:{s:02d}:{ms_rem:03d}"
+
+
 def format_volume_dot_label(db_value: float) -> str:
     """Format volume dot level with explicit #.# dB unit."""
     return f"{float(db_value):+.1f} dB"
@@ -201,6 +209,37 @@ class DynamicsCurveWidget(QWidget):
         p.fillRect(bar_x + 1, 8 + bar_h - fill_h, 5, fill_h, QColor("#50C878"))
         gr_h = int(bar_h * min(1.0, gr / 24.0))
         p.fillRect(bar_x + 7, 8, 4, gr_h, QColor("#FF9F1C"))
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self._cue is None:
+            return
+        pos = event.position()
+        for idx, sl in enumerate(self._cue.slices):
+            sx = self._ms_to_x(float(sl.get("time_ms", 0)))
+            if QRectF(sx - 4, 20, 68, 24).contains(pos):
+                cur_rep = sl.get("repeat", 1)
+                cur_str = "" if cur_rep is None else str(cur_rep)
+                txt, ok = QInputDialog.getText(
+                    self,
+                    "Slice Repeat Count",
+                    "0 = skip, 1 = play once, 2+ = loop N times, empty = loop until devamped ('del' to remove):",
+                    text=cur_str,
+                )
+                if ok:
+                    val = txt.strip().lower()
+                    if val in ("del", "delete", "remove"):
+                        self._cue.slices.pop(idx)
+                    elif val == "":
+                        sl["repeat"] = None
+                    else:
+                        try:
+                            sl["repeat"] = max(0, int(val))
+                        except ValueError:
+                            pass
+                    self.envelope_edited.emit()
+                    self.update()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if self._comp is None or event.button() != Qt.LeftButton:
@@ -368,6 +407,37 @@ class ParametricEQWidget(QWidget):
             painter.drawEllipse(QPointF(lx, ly), 6.5, 6.5)
             painter.setPen(QPen(QColor("#FF9F1C"), 1))
             painter.drawText(int(lx - 28), int(ly - 4), "LPF")
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self._cue is None:
+            return
+        pos = event.position()
+        for idx, sl in enumerate(self._cue.slices):
+            sx = self._ms_to_x(float(sl.get("time_ms", 0)))
+            if QRectF(sx - 4, 20, 68, 24).contains(pos):
+                cur_rep = sl.get("repeat", 1)
+                cur_str = "" if cur_rep is None else str(cur_rep)
+                txt, ok = QInputDialog.getText(
+                    self,
+                    "Slice Repeat Count",
+                    "0 = skip, 1 = play once, 2+ = loop N times, empty = loop until devamped ('del' to remove):",
+                    text=cur_str,
+                )
+                if ok:
+                    val = txt.strip().lower()
+                    if val in ("del", "delete", "remove"):
+                        self._cue.slices.pop(idx)
+                    elif val == "":
+                        sl["repeat"] = None
+                    else:
+                        try:
+                            sl["repeat"] = max(0, int(val))
+                        except ValueError:
+                            pass
+                    self.envelope_edited.emit()
+                    self.update()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if not self._fx:
@@ -663,14 +733,18 @@ class WaveformWidget(QWidget):
             painter.setPen(QPen(QColor("#FFFFFF"), 1.5))
             painter.drawText(r, Qt.AlignCenter, "◀")
 
-        # Layer 4: Vertical devamp slice markers with label flags
+        # Layer 4: Vertical devamp/repeat slice markers with label & repeat count flags
         for sl in self._cue.slices:
             sx = int(self._ms_to_x(float(sl.get("time_ms", 0))))
-            painter.setPen(QPen(QColor("#E5A00D"), 1.5, Qt.DashLine))
+            rep = sl.get("repeat", 1)
+            rep_tag = "∞" if rep is None else ("skip" if rep == 0 else str(rep))
+            col = QColor("#8B5CF6") if rep is None else (QColor("#78867E") if rep == 0 else QColor("#E5A00D"))
+            painter.setPen(QPen(col, 1.5, Qt.DashLine))
             painter.drawLine(sx, 0, sx, h)
-            painter.fillRect(sx, 24, 52, 16, QColor("#6B4C11"))
+            flag_rect = QRectF(sx, 24, 64, 16)
+            painter.fillRect(flag_rect, QColor("#3A2A0A") if rep != 0 else QColor("#252B27"))
             painter.setPen(QPen(QColor("#E6ECE8"), 1))
-            painter.drawText(sx + 3, 36, str(sl.get("label", "Slice"))[:7])
+            painter.drawText(flag_rect.adjusted(3, 0, -2, 0), Qt.AlignVCenter, f"{str(sl.get('label', 'S'))[:5]} [{rep_tag}]")
 
         # Layer 5: Anti-aliased volume curve + dots + 60Hz playhead
         pts = sorted(self._cue.volume_points, key=lambda p: float(p.get("time_ms", 0)))
@@ -748,6 +822,19 @@ class WaveformWidget(QWidget):
         painter.setPen(Qt.NoPen)
         painter.drawPolygon(tri)
 
+        # MM:SS:MS playhead / effective duration overlay
+        rate = max(0.1, float(getattr(self._cue, "playback_rate", 1.0) or 1.0))
+        s_ms = float(getattr(self._cue, "start_time_ms", 0) or 0)
+        e_ms = float(getattr(self._cue, "end_time_ms", 0) or dur)
+        eff_dur = max(0.0, (e_ms - s_ms) / rate)
+        cur_eff = max(0.0, (self._playhead_ms - s_ms) / rate)
+        time_txt = f"{format_mm_ss_ms(cur_eff)} / {format_mm_ss_ms(eff_dur)}"
+        fm = painter.fontMetrics()
+        tw = fm.horizontalAdvance(time_txt) + 12
+        painter.fillRect(6, 4, tw, 18, QColor(8, 12, 10, 200))
+        painter.setPen(QPen(QColor("#86EFAC"), 1))
+        painter.drawText(12, 17, time_txt)
+
     def _draw_dot_badge(
         self,
         painter: QPainter,
@@ -808,6 +895,37 @@ class WaveformWidget(QWidget):
         if end_top.contains(pos) or end_bot.contains(pos) or abs(pos.x() - end_x) <= self.TRIM_HIT_PX:
             return "end"
         return None
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self._cue is None:
+            return
+        pos = event.position()
+        for idx, sl in enumerate(self._cue.slices):
+            sx = self._ms_to_x(float(sl.get("time_ms", 0)))
+            if QRectF(sx - 4, 20, 68, 24).contains(pos):
+                cur_rep = sl.get("repeat", 1)
+                cur_str = "" if cur_rep is None else str(cur_rep)
+                txt, ok = QInputDialog.getText(
+                    self,
+                    "Slice Repeat Count",
+                    "0 = skip, 1 = play once, 2+ = loop N times, empty = loop until devamped ('del' to remove):",
+                    text=cur_str,
+                )
+                if ok:
+                    val = txt.strip().lower()
+                    if val in ("del", "delete", "remove"):
+                        self._cue.slices.pop(idx)
+                    elif val == "":
+                        sl["repeat"] = None
+                    else:
+                        try:
+                            sl["repeat"] = max(0, int(val))
+                        except ValueError:
+                            pass
+                    self.envelope_edited.emit()
+                    self.update()
+                return
+        super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if self._cue is None:
@@ -981,6 +1099,7 @@ class AudioInspectorWidget(QWidget):
     def __init__(self, audio_engine: AudioEngine, parent=None) -> None:
         super().__init__(parent)
         self._audio = audio_engine
+        self._seek_callback: Callable[[str, float], None] | None = None
         self._show: Show | None = None
         self._project_root: Path | None = None
         self._cue: AudioCue | VideoCue | None = None
@@ -1623,17 +1742,23 @@ class AudioInspectorWidget(QWidget):
             self.bind_cue(self._cue)
             self.cue_modified.emit()
 
+    def set_seek_callback(self, cb: Callable[[str, float], None] | None) -> None:
+        self._seek_callback = cb
+
     def _add_slice_at_playhead(self) -> None:
         if self._cue is None:
             return
         ms = int(self.waveform._playhead_ms)
-        self._cue.slices.append({"time_ms": ms, "label": f"S{len(self._cue.slices) + 1}", "loop": True})
+        self._cue.slices.append({"time_ms": ms, "label": f"S{len(self._cue.slices) + 1}", "repeat": 1})
         self.waveform.update()
         self.cue_modified.emit()
 
     def _on_scrub_requested(self, pos_ms: float) -> None:
         if self._cue:
-            self._audio.seek_ms(self._cue.id, pos_ms)
+            if self._seek_callback is not None:
+                self._seek_callback(self._cue.id, pos_ms)
+            else:
+                self._audio.seek_ms(self._cue.id, pos_ms)
 
     def _on_edit_vol_toggled(self, checked: bool) -> None:
         if checked and self.edit_pan_chk.isChecked():

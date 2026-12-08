@@ -669,6 +669,7 @@ class ShowCueMainWindow(QMainWindow):
         self.preflight_btn.clicked.connect(self._open_preflight_dialog)
         self.sb_pause_btn.clicked.connect(self._pause_sidebar_selected)
         self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
+        self.audio_inspector.set_seek_callback(self.engine.seek_cue)
         self.audio_inspector.cue_modified.connect(self._on_audio_cue_modified)
         self.surface_editor.show_modified.connect(self._on_visual_cue_modified)
         self.group_inspector.group_modified.connect(self._on_group_modified)
@@ -927,6 +928,8 @@ class ShowCueMainWindow(QMainWindow):
             row = self.cue_model.row_for_cue(self.engine.standby_cue_id)
             if row >= 0:
                 self.cue_table.selectRow(row)
+        else:
+            self.cue_table.clearSelection()
 
     def _on_escape_pressed(self) -> None:
         if self._editor_active:

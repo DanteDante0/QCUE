@@ -65,9 +65,10 @@ COLUMNS = [
 
 
 def _fmt_ms(ms: int) -> str:
-    if ms <= 0:
-        return "0.0s"
-    return f"{ms / 1000.0:.2f}s"
+    total_ms = max(0, int(round(ms)))
+    m, rem = divmod(total_ms, 60_000)
+    s, ms_rem = divmod(rem, 1000)
+    return f"{m:02d}:{s:02d}:{ms_rem:03d}"
 
 
 class CueTableModel(QAbstractTableModel):

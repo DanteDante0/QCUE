@@ -233,15 +233,6 @@ def build_gst_pipeline_string(
     eq_bands = fx.get("eq_bands") or []
     parts.append(f"equalizer-nbands num-bands={max(5, len(eq_bands))} name=cue_eq")
 
-    # Adobe Audition-style True Peak Limiter: Input Boost (cue_comp_gain) -> Envelope-Following Brickwall Limiter (cue_limiter)
-    comp = fx.get("compressor") or {}
-    if comp.get("enabled"):
-        makeup = max(1.0, min(16.0, db_to_linear(float(comp.get("makeup_db", 0.0)))))
-    else:
-        makeup = 1.0
-    parts.append(f"volume name=cue_comp_gain volume={makeup:.4f}")
-    parts.append("identity name=cue_limiter")
-
     # Delay / Echo (pre-allocate max-delay=2s ring buffer so live enable/disable & delay time changes work)
     delay = fx.get("delay") or {}
     if delay.get("enabled"):
@@ -273,6 +264,15 @@ def build_gst_pipeline_string(
     parts.append(f"audiopanorama name=cue_pan method=psychoacoustic panorama={init_pan:.4f}")
     parts.append("volume name=cue_vol volume=1.0")
     parts.append("volume name=cue_vol2 volume=1.0")
+
+    # Adobe Audition-style True Peak Limiter at END of chain: Input Boost -> Envelope Brickwall Limiter
+    comp = fx.get("compressor") or {}
+    if comp.get("enabled"):
+        makeup = max(1.0, min(16.0, db_to_linear(float(comp.get("makeup_db", 0.0)))))
+    else:
+        makeup = 1.0
+    parts.append(f"volume name=cue_comp_gain volume={makeup:.4f}")
+    parts.append("identity name=cue_limiter")
 
     enabled_sends = [s for s in (cue.mix_sends or []) if s.get("enabled")]
     main_sink = _sink_fragment(sink_device, audition)
@@ -332,6 +332,8 @@ class _AudioPipelineHandle:
     fade_env: float = 1.0
     last_rate: float = 1.0
     limiter_env_gain: float = 1.0
+    slice_counts: dict[int, int] = field(default_factory=dict)
+    last_slice_pos_ms: float = 0.0
 
 
 class AudioEngine:
@@ -445,16 +447,17 @@ class AudioEngine:
             handle.state = "PLAYING"
             handle.devamp_armed = False
             handle.active_fade = None
-            handle.fade_env = 1.0
+            fi_ms = int(getattr(cue, "fade_in_ms", 0) or 0)
+            handle.fade_env = 0.0 if (fi_ms > 0 and start_ms <= float(cue.start_time_ms) + 1.0 and not _is_loop_restart) else 1.0
+            handle.slice_counts.clear()
+            handle.last_slice_pos_ms = start_ms
             handle.current_db = float(getattr(cue, "gain_db", 0.0)) + interpolate_volume_db(cue.volume_points, start_ms)
             handle.current_pan = interpolate_pan(cue.pan_points, start_ms)
 
             if handle.pipeline is not None and GST_AVAILABLE:
                 self._apply_handle_gain(handle)
                 self._apply_handle_pan(handle)
-                handle.pipeline.set_state(Gst.State.PLAYING)
                 if start_ms > 0:
-                    # Wait briefly for preroll before seeking so decodebin pads are linked
                     ret, cur_st, _pend = handle.pipeline.get_state(200 * Gst.MSECOND)
                     if cur_st in (Gst.State.PLAYING, Gst.State.PAUSED) and ret != Gst.StateChangeReturn.FAILURE:
                         handle.pipeline.seek_simple(
@@ -462,6 +465,7 @@ class AudioEngine:
                             Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
                             int(start_ms * Gst.MSECOND),
                         )
+                handle.pipeline.set_state(Gst.State.PLAYING)
         return True
 
     def pause_cue(self, cue_id: str) -> None:
@@ -882,27 +886,67 @@ class AudioEngine:
                 fi_ms = int(getattr(h.cue, "fade_in_ms", 0) or 0)
                 if fi_ms > 0 and h.loops_completed == 0 and h.xfade_fadein_ms <= 0.0:
                     in_p = max(0.0, min(1.0, (pos_ms - start_ms) / float(fi_ms)))
-                    env *= math.sin(in_p * (math.pi * 0.5))
+                    env *= smoothstep(in_p)
                 fo_ms = int(getattr(h.cue, "fade_out_ms", 0) or 0)
                 if fo_ms > 0 and not can_loop and end_ms > start_ms:
                     eff_fo = min(float(fo_ms), max(10.0, end_ms - start_ms))
-                    if pos_ms >= end_ms - eff_fo:
-                        out_p = max(0.0, min(1.0, (end_ms - pos_ms) / eff_fo))
-                        env *= math.sin(out_p * (math.pi * 0.5))
+                    fo_end = max(start_ms + 5.0, end_ms - 25.0)
+                    fo_start = max(start_ms, fo_end - eff_fo)
+                    if pos_ms >= fo_start:
+                        out_p = max(0.0, min(1.0, (fo_end - pos_ms) / max(1.0, fo_end - fo_start)))
+                        env *= smoothstep(out_p)
                 h.fade_env = env
 
                 self._apply_handle_gain(h)
                 h.current_pan = interpolate_pan(h.cue.pan_points, pos_ms)
                 self._apply_handle_pan(h)
 
-                # Slice / Devamp check
-                if h.devamp_armed and h.cue.slices:
-                    for sl in h.cue.slices:
+                # Slice repeat / skip / devamp logic:
+                # repeat: 0 = skip slice, 1 = play once (default), >=2 = loop N times, None = loop until devamped
+                slices = sorted(h.cue.slices or [], key=lambda s: float(s.get("time_ms", 0)))
+                if slices:
+                    prev_pos = h.last_slice_pos_ms
+                    h.last_slice_pos_ms = pos_ms
+                    jumped = False
+                    for idx, sl in enumerate(slices):
                         t_ms = float(sl.get("time_ms", 0))
-                        if pos_ms >= t_ms:
-                            h.devamp_armed = False
-                            devamp_exited.append(cid)
+                        seg_start = start_ms if idx == 0 else float(slices[idx - 1].get("time_ms", start_ms))
+                        next_t = float(slices[idx + 1].get("time_ms", end_ms)) if idx + 1 < len(slices) else end_ms
+                        rep = sl.get("repeat", 1)
+
+                        # Entering slice with repeat == 0 skips straight to next slice / end
+                        if rep == 0 and prev_pos < seg_start <= pos_ms < t_ms:
+                            self.seek_ms(cid, t_ms + 5.0)
+                            h.last_slice_pos_ms = t_ms + 5.0
+                            jumped = True
                             break
+
+                        # Crossing slice end marker
+                        if prev_pos < t_ms <= pos_ms:
+                            if rep is None:
+                                if h.devamp_armed:
+                                    h.devamp_armed = False
+                                    devamp_exited.append(cid)
+                                else:
+                                    self.seek_ms(cid, seg_start)
+                                    h.last_slice_pos_ms = seg_start
+                                    jumped = True
+                                    break
+                            elif isinstance(rep, int) and rep >= 2:
+                                done = h.slice_counts.get(idx, 0) + 1
+                                if done < rep:
+                                    h.slice_counts[idx] = done
+                                    self.seek_ms(cid, seg_start)
+                                    h.last_slice_pos_ms = seg_start
+                                    jumped = True
+                                    break
+                                h.slice_counts[idx] = 0
+                            elif h.devamp_armed:
+                                h.devamp_armed = False
+                                devamp_exited.append(cid)
+                                break
+                    if jumped:
+                        continue
 
                 # Out-trim & loop handling (with optional overlapping crossfade)
                 end_ms = float(h.cue.end_time_ms or h.cue.duration_ms or 0)
@@ -1050,7 +1094,9 @@ class AudioEngine:
             buf = info.get_buffer()
             if buf is None:
                 return Gst.PadProbeReturn.OK
-            ok, map_info = buf.map(Gst.MapFlags.READ | Gst.MapFlags.WRITE)
+            wbuf = buf.make_writable()
+            info.set_buffer(wbuf)
+            ok, map_info = wbuf.map(Gst.MapFlags.READ | Gst.MapFlags.WRITE)
             if not ok:
                 return Gst.PadProbeReturn.OK
             try:
@@ -1071,9 +1117,10 @@ class AudioEngine:
                     if prev_g < 0.9999 or env_g < 0.9999:
                         ramp = np.linspace(prev_g, env_g, len(blk), dtype=np.float32)[:, None]
                         blk *= ramp
+                np.clip(arr, -ceiling, ceiling, out=arr)
                 handle.limiter_env_gain = env_g
             finally:
-                buf.unmap(map_info)
+                wbuf.unmap(map_info)
             return Gst.PadProbeReturn.OK
 
         pad.add_probe(Gst.PadProbeType.BUFFER, _probe_cb)

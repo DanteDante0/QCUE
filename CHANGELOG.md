@@ -2,6 +2,15 @@
 
 All notable changes to ShowCue are documented in this file.
 
+## [1.10.4] - 2026-12-07
+### Fixed & Added
+- **End-of-Chain True Peak Limiter (`media/audio_engine.py`):** Moved `cue_comp_gain` (Input Boost) and `cue_limiter` (Max Amplitude) to the very end of the audio chain (post-EQ, Delay, Reverb, Gain, and Volume Dots) and ensured `buf.make_writable()` + peak safety clamp in `_attach_limiter_probe()`.
+- **Scrubbing Sync at Non-1x Speeds & Active Cues Timer (`core/engine.py`, `ui/waveform_widget.py`, `ui/main_window.py`):** Added `CueEngine.seek_cue()` and synced `phase_start_ns` on start/scrub so scrubbing at `0.25x–4.0x` keeps `CueEngine` completion and Active Cues elapsed/remaining timers accurate.
+- **Trimmed Fade-In / Fade-Out Accuracy (`media/audio_engine.py`):** Initialized `fade_env = 0.0` before `PLAYING` + `PAUSED` seek when `fade_in_ms > 0` (preventing a loud start pop) and used `smoothstep` reaching `0.0` 25 ms before `end_time_ms` for complete fade-outs.
+- **End-of-Cuelist Selection Clear (`ui/main_window.py`):** Cleared `cue_table` selection when `standby_cue_id` is `None` so finished cues at the end of a playlist don't stay highlighted as ready.
+- **`MM:SS:MS` Time Display (`ui/cue_table.py`, `ui/waveform_widget.py`):** Formatted cue durations and waveform playhead/duration overlays as `MM:SS:MS` (`00:00:000`).
+- **Slice Repeat Counts (`media/audio_engine.py`, `ui/waveform_widget.py`):** Added per-slice `repeat` values (`0` = skip slice, `1` = play once default, `2+` = loop N times before continuing, empty/`None` = loop until devamped), editable via double-click on slice flags.
+
 ## [1.10.3] - 2026-12-07
 ### Fixed
 - **Distortion-Free Envelope True Peak Limiter (`media/audio_engine.py`, `ui/waveform_widget.py`):** Replaced the instantaneous `audiodynamic` sample clipper with a smooth envelope-following NumPy peak limiter pad probe on `identity name=cue_limiter` (fast attack + smooth ~70 ms release) and expanded `Max Amplitude` down to `-80.0 dB` with zero square-wave distortion.
