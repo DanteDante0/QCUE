@@ -1174,6 +1174,8 @@ class ShowCueMainWindow(QMainWindow):
         stage_sc.setContext(Qt.ApplicationShortcut)
         f11_sc = QShortcut(QKeySequence(Qt.Key_F11), self, activated=lambda: self.stage_btn.toggle())
         f11_sc.setContext(Qt.ApplicationShortcut)
+        cancel_panic_sc = QShortcut(QKeySequence("`"), self, activated=self._cancel_panic)
+        cancel_panic_sc.setContext(Qt.ApplicationShortcut)
 
         for key_seq, handler in (
             (Qt.Key_Space, self._trigger_go),
@@ -1546,6 +1548,11 @@ class ShowCueMainWindow(QMainWindow):
         if self._editor_active:
             self.cue_table.setFocus(Qt.OtherFocusReason)
         self.engine.panic()
+
+    def _cancel_panic(self) -> None:
+        if self.engine.cancel_panic():
+            self.cue_model.refresh_all()
+            self.statusBar().showMessage("PANIC cancelled — restored previous playback & levels", 3000)
 
     def _load_selected(self) -> None:
         cue = self._selected_cue()

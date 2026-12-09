@@ -486,10 +486,12 @@ class LightInspectorWidget(QWidget):
         self.quick_group_combo = QComboBox()
         self.quick_add_grp_btn = QPushButton("+ Add to Group")
         self.quick_rem_grp_btn = QPushButton("- Remove from Group")
+        self.quick_new_grp_btn = QPushButton("New Group...")
         quick_grp_row.addWidget(QLabel("Group:"))
         quick_grp_row.addWidget(self.quick_group_combo, 1)
         quick_grp_row.addWidget(self.quick_add_grp_btn)
         quick_grp_row.addWidget(self.quick_rem_grp_btn)
+        quick_grp_row.addWidget(self.quick_new_grp_btn)
         patch_layout.addLayout(quick_grp_row)
 
         patch_io_row = QHBoxLayout()
@@ -651,6 +653,7 @@ class LightInspectorWidget(QWidget):
         self.select_group_btn.clicked.connect(self._select_group_fixtures)
         self.quick_add_grp_btn.clicked.connect(self._quick_add_selected_to_group)
         self.quick_rem_grp_btn.clicked.connect(self._quick_remove_selected_from_group)
+        self.quick_new_grp_btn.clicked.connect(self._create_group)
         self.group_checklist.itemChanged.connect(self._on_group_checklist_changed)
         self.popout_btn.clicked.connect(self._open_fixtures_groups_window)
         self._popout_dlg: FixturesGroupsDialog | None = None
@@ -1149,10 +1152,14 @@ class LightInspectorWidget(QWidget):
         self.show_modified.emit()
 
     def _load_selected_fixture_into_controls(self) -> None:
-        if self._cue is None or not self._selected_channels:
+        if not self._selected_channels:
             return
-        ch_key = str(self._selected_channels[0])
-        st = self._cue.fixture_states.get(ch_key, {})
+        ch_num = self._selected_channels[0]
+        ch_key = str(ch_num)
+        if self._cue is not None:
+            st = self._cue.fixture_states.get(ch_key, {})
+        else:
+            st = self._artnet.get_live_override(ch_num)
         self._updating_ui = True
         try:
             self._dimmer_slider.setValue(int(st.get("dimmer", 0) or 0))
@@ -1165,16 +1172,18 @@ class LightInspectorWidget(QWidget):
 
             raw_ch = st.get("raw_channels") or {}
             for offset, (sl, lbl) in self._extra_sliders.items():
-                if str(offset) in raw_ch:
-                    v = max(0, min(255, int(raw_ch[str(offset)])))
-                    sl.setValue(v)
-                    lbl.setText(f"{v:3d}")
+                v = max(0, min(255, int(raw_ch.get(str(offset), 0))))
+                sl.setValue(v)
+                lbl.setText(f"{v:3d}")
 
             pan = st.get("pan_16bit")
             tilt = st.get("tilt_16bit")
             if pan is not None and tilt is not None:
                 self.stage_pad.set_pan_tilt(pan, tilt)
                 self.pan_tilt_label.setText(f"Pan: {pan} | Tilt: {tilt}")
+            else:
+                self.stage_pad.set_pan_tilt(32768, 16384)
+                self.pan_tilt_label.setText("Pan: 32768 | Tilt: 16384")
         finally:
             self._updating_ui = False
 

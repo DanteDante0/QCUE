@@ -182,6 +182,7 @@ class ArtNetEngine:
         self._panic_start_ns: int = 0
         self._panic_duration_ms: int = 1500
         self._panic_dimmer_scale: float = 1.0
+        self._panic_saved_dimmers: dict[str, dict[str, Any]] = {}
 
         # Network & thread lifecycle
         self._sock: socket.socket | None = None
@@ -322,6 +323,11 @@ class ArtNetEngine:
             self._panic_dimmer_scale = 1.0
             self._live_overrides[str(channel_num)] = dict(state)
 
+    def get_live_override(self, channel_num: int) -> dict[str, Any]:
+        """Return the current manual override dictionary for channel_num, if any."""
+        with self._lock:
+            return dict(self._live_overrides.get(str(channel_num), {}))
+
     def clear_live_overrides(self) -> None:
         """Clear manual LightInspector overrides."""
         with self._lock:
@@ -387,9 +393,26 @@ class ArtNetEngine:
             if duration_ms <= 0:
                 self.hard_blackout()
                 return
+            self._panic_saved_dimmers = {
+                cid: {k: st.get("dimmer") for k, st in cue.target_states.items()}
+                for cid, cue in self._active_cues.items()
+            }
             self._panic_active = True
             self._panic_start_ns = now
             self._panic_duration_ms = int(duration_ms)
+
+    def cancel_panic(self) -> None:
+        """Cancel dimmer-only panic fade and restore pre-panic dimmer intensities."""
+        with self._lock:
+            self._panic_active = False
+            self._panic_dimmer_scale = 1.0
+            for cid, cue in self._active_cues.items():
+                saved = self._panic_saved_dimmers.get(cid, {})
+                for k, dim in saved.items():
+                    if k in cue.target_states and dim is not None:
+                        cue.target_states[k]["dimmer"] = dim
+                cue.paused = False
+            self._panic_saved_dimmers.clear()
 
     def hard_blackout(self) -> None:
         """Instantaneous dimmer blackout while preserving last Pan/Tilt LTP positions."""

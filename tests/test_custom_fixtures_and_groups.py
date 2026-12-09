@@ -255,7 +255,7 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
     def test_color_wheel_sync_group_select_dimmer_hide_and_role_reorder(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
-        from core.show_model import FixtureGroup, LightCue, PatchedFixture
+        from core.show_model import CueState, FixtureGroup, LightCue, PatchedFixture
         from ui.light_inspector import FixtureProfileEditorDialog
         from ui.main_window import ShowCueMainWindow
 
@@ -348,6 +348,24 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
             self.assertTrue(li.import_patch_and_groups(json_p))
             self.assertEqual(len(win.engine.show.patch), 3)
             self.assertEqual(len(win.engine.show.fixture_groups), 1)
+
+        # 6. Switching fixtures when NO LightCue is selected loads independent live values (not stuck)
+        li.bind_cue(None)
+        li.patch_table.selectRow(0)
+        li._dimmer_slider.setValue(200)
+        li.patch_table.selectRow(2)
+        self.assertEqual(li._dimmer_slider.value(), 0)
+        self.assertTrue(hasattr(li, "quick_new_grp_btn"))
+
+        # 7. Esc panic -> ` cancel_panic restores active LightCue & dimmer scale
+        win.engine.trigger_out_of_band(lc.id)
+        self.assertEqual(win.engine.panic(), "fade_out")
+        self.assertTrue(win.artnet._panic_active)
+        self.assertTrue(win.engine.cancel_panic())
+        self.assertFalse(win.artnet._panic_active)
+        self.assertEqual(win.artnet._panic_dimmer_scale, 1.0)
+        self.assertEqual(win.engine.get_state(lc.id), CueState.RUNNING)
+        win.engine.stop_cue(lc.id)
         win.close()
 
 

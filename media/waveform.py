@@ -16,7 +16,7 @@ import numpy as np
 
 
 PEAKS_MAGIC = b"SCPK"
-PEAKS_VERSION = 3
+PEAKS_VERSION = 4
 DEFAULT_BINS = 48000
 
 
@@ -142,14 +142,14 @@ def extract_peaks(
     if ffmpeg_bin and src.exists():
         try:
             proc = subprocess.run(
-                [ffmpeg_bin, "-v", "error", "-i", str(src), "-ac", "1", "-f", "s16le", "-ar", "8000", "-"],
+                [ffmpeg_bin, "-v", "error", "-i", str(src), "-vn", "-ac", "1", "-f", "s16le", "-ar", "16000", "-"],
                 capture_output=True,
                 timeout=30,
                 check=False,
             )
             if proc.returncode == 0 and proc.stdout:
                 samples = np.frombuffer(proc.stdout, dtype="<i2")
-                wf = _downsample_pcm(samples, 8000, target_bins)
+                wf = _downsample_pcm(samples, 16000, target_bins)
         except (subprocess.SubprocessError, OSError):
             wf = None
 

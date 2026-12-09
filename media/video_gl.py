@@ -819,7 +819,7 @@ class VideoStageManager:
         rate = max(0.1, min(4.0, float(getattr(cue, "playback_rate", 1.0) or 1.0)))
         resolved = resolve_media_path(cue.file_path, self._project_root)
         thumb = (
-            extract_video_frame_at_ms(resolved, start_ms)
+            extract_video_thumbnail(resolved, pos_sec=start_ms / 1000.0)
             if (resolved and resolved.exists() and start_ms > 0)
             else (extract_video_thumbnail(resolved) if (resolved and resolved.exists()) else None)
         )
@@ -981,6 +981,21 @@ class VideoStageManager:
                     stop_when_done=True,
                 )
                 self._layers[f"__panic_{now}_{cid}"] = layer
+
+    def cancel_panic(self) -> int:
+        """Restore layers that were fading out during panic_fade back to their pre-panic opacity."""
+        restored = 0
+        with self._lock:
+            self._panic_active = False
+            self._master_opacity = 1.0
+            for k in [key for key in self._layers.keys() if key.startswith("__panic_")]:
+                layer = self._layers.pop(k)
+                if layer.active_fade is not None:
+                    layer.current_opacity = layer.active_fade.start_opacity
+                    layer.active_fade = None
+                self._layers[layer.cue_id] = layer
+                restored += 1
+        return restored
 
     def hard_blackout(self) -> None:
         with self._lock:

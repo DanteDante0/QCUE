@@ -82,6 +82,7 @@ class CueEngine:
 
         self._last_go_ns: int = 0
         self._last_panic_ns: int = 0
+        self._panic_restore_cues: list[tuple[str, CueState, int, int, bool, str | None]] = []
         self._audition_mode: bool = False
         self._stage_blackout: bool = False
         self._playlist_parents: dict[str, str] = {}  # child_cue_id -> group_cue_id
@@ -381,6 +382,12 @@ class CueEngine:
             return "hard_blackout"
 
         fade_ms = max(0, int(self._show.settings.panic_fade_ms))
+        self._panic_restore_cues = []
+        for cid in list(self.active_cue_ids()):
+            rt = self.get_runtime(cid)
+            self._panic_restore_cues.append(
+                (cid, rt.state, rt.phase_start_ns, rt.paused_elapsed_ns, rt.audition, rt.active_group_id)
+            )
         if self._artnet is not None:
             self._artnet.panic_fade(fade_ms, now)
         if self._audio is not None:
@@ -394,6 +401,28 @@ class CueEngine:
             self.load_cue(cid)
         self._emit_notice(f"PANIC fade-out ({fade_ms} ms)")
         return "fade_out"
+
+    def cancel_panic(self) -> bool:
+        """Cancel an active panic fade-out and restore previously playing cues & levels."""
+        if not self._panic_restore_cues:
+            return False
+        if self._artnet is not None and hasattr(self._artnet, "cancel_panic"):
+            self._artnet.cancel_panic()
+        if self._audio is not None and hasattr(self._audio, "cancel_panic"):
+            self._audio.cancel_panic()
+        if self._video is not None and hasattr(self._video, "cancel_panic"):
+            self._video.cancel_panic()
+        for cid, state, phase_start_ns, paused_elapsed_ns, audition, active_group_id in self._panic_restore_cues:
+            rt = self.get_runtime(cid)
+            rt.state = state
+            rt.phase_start_ns = phase_start_ns
+            rt.paused_elapsed_ns = paused_elapsed_ns
+            rt.audition = audition
+            rt.active_group_id = active_group_id
+            self._emit_state(cid)
+        self._panic_restore_cues.clear()
+        self._emit_notice("PANIC cancelled — restored previous cues & levels")
+        return True
 
     def hard_blackout(self) -> None:
         if self._artnet is not None:

@@ -734,9 +734,12 @@ class WaveformWidget(QWidget):
             b_start = (v_start / max(1, dur)) * bins
             b_span = (v_span / max(1, dur)) * bins
             for px in range(w):
-                b_idx = max(0, min(bins - 1, int(b_start + (px / max(1, w)) * b_span)))
-                y_top = mid_y - float(self._waveform.maxs[b_idx]) * amp_h
-                y_bot = mid_y - float(self._waveform.mins[b_idx]) * amp_h
+                b0 = max(0, min(bins - 1, int(b_start + (px / max(1, w)) * b_span)))
+                b1 = max(b0 + 1, min(bins, int(b_start + ((px + 1) / max(1, w)) * b_span) + 1))
+                seg_max = float(np.max(self._waveform.maxs[b0:b1]))
+                seg_min = float(np.min(self._waveform.mins[b0:b1]))
+                y_top = mid_y - seg_max * amp_h
+                y_bot = mid_y - seg_min * amp_h
                 painter.drawLine(px, int(y_top), px, int(y_bot))
 
         if self._cue is None:

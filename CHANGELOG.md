@@ -2,6 +2,14 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.8] - 2026-12-09
+### Fixed & Added
+- **Cancel Panic with `` ` `` (`core/engine.py`, `core/artnet.py`, `media/audio_engine.py`, `media/video_gl.py`, `ui/main_window.py`):** Pressing `` ` `` (the key below `Esc`) cancels an active Panic fade-out and restores previously playing audio, video, and lighting cues to their pre-panic levels and intensity.
+- **Video Audio Waveform Rendering (`media/waveform.py`, `ui/waveform_widget.py`):** Added `-vn -ar 16000` in FFmpeg peak extraction (`PEAKS_VERSION = 4`) so video files skip video decoding, and aggregated true min/max peaks across each pixel column (`b0..b1`) in `WaveformWidget.paintEvent` to eliminate splashy/missing-piece waveforms.
+- **Fixture Controls Stuck When Selecting (`ui/light_inspector.py`, `core/artnet.py`):** Updated `_load_selected_fixture_into_controls()` to read `ArtNetEngine.get_live_override(ch_num)` (and reset defaults when unset) even when no `LightCue` is selected (`_cue is None`), preventing sliders and the color wheel from staying stuck across fixtures.
+- **Create Group Button in Patch Panel (`ui/light_inspector.py`):** Added `New Group...` (`quick_new_grp_btn`) directly in the Patch Fixtures panel.
+- **Trimmed Video Thumbnail Crash (`media/video_gl.py`):** Fixed `NameError: name 'extract_video_frame_at_ms' is not defined` in `start_video_cue()` by calling `extract_video_thumbnail(resolved, pos_sec=start_ms / 1000.0)`.
+
 ## [1.14.7] - 2026-12-09
 ### Fixed
 - **Video Trim & Scrub Sync (`media/video_gl.py`, `core/engine.py`):** `VideoStageManager.start_video_cue()` now seeks to `cue.start_time_ms` and applies `cue.playback_rate` on start, and `CueEngine.seek_cue()` forwards seeks to `VideoStageManager.seek_ms()` so video picture stays in sync with trimmed and scrubbed audio.

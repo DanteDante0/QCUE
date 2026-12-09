@@ -651,6 +651,27 @@ class AudioEngine:
                 self._panic_tails.append(th)
             self._xfade_tails.clear()
 
+    def cancel_panic(self) -> int:
+        """Restore panicked audio handles back to active playback at their pre-panic dB level."""
+        restored = 0
+        with self._lock:
+            self._panic_active = False
+            self._master_scale = 1.0
+            remaining: list[_AudioPipelineHandle] = []
+            for h in self._panic_tails:
+                if h.state in ("PLAYING", "PAUSED") and h.cue_id not in self._handles:
+                    if h.active_fade is not None:
+                        h.current_db = h.active_fade.start_db
+                        h.active_fade = None
+                    h.xfade_out_end_ms = 0.0
+                    h.xfade_out_ms = 0.0
+                    self._handles[h.cue_id] = h
+                    restored += 1
+                else:
+                    remaining.append(h)
+            self._panic_tails = remaining
+        return restored
+
     def hard_stop_all(self) -> None:
         with self._lock:
             self._panic_active = False
