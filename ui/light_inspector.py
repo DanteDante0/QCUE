@@ -225,6 +225,8 @@ class FixtureProfileEditorDialog(QDialog):
 
     def _move_selected_channel(self, delta: int) -> None:
         row = self.ch_table.currentRow()
+        if row < 0 and self.ch_table.selectedIndexes():
+            row = self.ch_table.selectedIndexes()[0].row()
         target = row + delta
         if row < 0 or not (0 <= target < self.ch_table.rowCount()):
             return

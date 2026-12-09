@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.7] - 2026-12-09
+### Fixed
+- **Video Trim & Scrub Sync (`media/video_gl.py`, `core/engine.py`):** `VideoStageManager.start_video_cue()` now seeks to `cue.start_time_ms` and applies `cue.playback_rate` on start, and `CueEngine.seek_cue()` forwards seeks to `VideoStageManager.seek_ms()` so video picture stays in sync with trimmed and scrubbed audio.
+
 ## [1.14.6] - 2026-12-09
 ### Fixed & Added
 - **Color Wheel Sync & Dimmer Hiding (`ui/light_inspector.py`):** Synced `hsv_wheel` from the selected fixture's RGB values (and on RGB slider edits), and hid/disabled `hsv_wheel` when only single-channel dimmers or non-color fixtures are selected.

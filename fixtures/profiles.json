@@ -172,6 +172,32 @@
       "channels": [
         {
           "offset": 0,
+          "role": "red",
+          "label": "Red",
+          "default": 0
+        },
+        {
+          "offset": 1,
+          "role": "green",
+          "label": "Green",
+          "default": 0
+        },
+        {
+          "offset": 2,
+          "role": "blue",
+          "label": "Blue",
+          "default": 0
+        }
+      ]
+    },
+    {
+      "id": "test_rgb_reorder",
+      "name": "Test RGB Reorder",
+      "footprint": 3,
+      "virtual_dimmer": true,
+      "channels": [
+        {
+          "offset": 0,
           "role": "green",
           "label": "Green",
           "default": 0

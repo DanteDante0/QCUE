@@ -815,8 +815,14 @@ class VideoStageManager:
         return img is not None
 
     def start_video_cue(self, cue: VideoCue, audition: bool = False) -> bool:
+        start_ms = max(0, int(getattr(cue, "start_time_ms", 0) or 0))
+        rate = max(0.1, min(4.0, float(getattr(cue, "playback_rate", 1.0) or 1.0)))
         resolved = resolve_media_path(cue.file_path, self._project_root)
-        thumb = extract_video_thumbnail(resolved) if (resolved and resolved.exists()) else None
+        thumb = (
+            extract_video_frame_at_ms(resolved, start_ms)
+            if (resolved and resolved.exists() and start_ms > 0)
+            else (extract_video_thumbnail(resolved) if (resolved and resolved.exists()) else None)
+        )
         self.stop_cue(cue.id)
 
         pipeline = None
@@ -824,6 +830,18 @@ class VideoStageManager:
         if GST_AVAILABLE and resolved and resolved.exists():
             try:
                 pipeline, vsink = _create_video_gst_pipeline(resolved, deinterlace=cue.deinterlace)
+                if start_ms > 0 or abs(rate - 1.0) > 1e-3:
+                    pipeline.set_state(Gst.State.PAUSED)
+                    pipeline.get_state(Gst.SECOND)
+                    pipeline.seek(
+                        rate,
+                        Gst.Format.TIME,
+                        Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                        Gst.SeekType.SET,
+                        int(start_ms * 1_000_000),
+                        Gst.SeekType.NONE,
+                        0,
+                    )
                 pipeline.set_state(Gst.State.PLAYING)
             except Exception:
                 pipeline = None
@@ -899,6 +917,26 @@ class VideoStageManager:
         if layer and layer.pipeline is not None and GST_AVAILABLE:
             try:
                 layer.pipeline.set_state(Gst.State.NULL)
+            except Exception:
+                pass
+
+    def seek_ms(self, cue_id: str, pos_ms: float, rate: float = 1.0) -> None:
+        """Seek an active video layer to pos_ms (keeping video picture synced with trimmed/scrubbed audio)."""
+        with self._lock:
+            layer = self._layers.get(cue_id)
+            pipeline = layer.pipeline if layer is not None else None
+        if pipeline is not None and GST_AVAILABLE:
+            try:
+                r = max(0.1, min(4.0, float(rate or 1.0)))
+                pipeline.seek(
+                    r,
+                    Gst.Format.TIME,
+                    Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                    Gst.SeekType.SET,
+                    int(max(0.0, float(pos_ms)) * 1_000_000),
+                    Gst.SeekType.NONE,
+                    0,
+                )
             except Exception:
                 pass
 

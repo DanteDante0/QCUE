@@ -275,6 +275,7 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         lc = LightCue(
             number="70",
             name="ColorTest",
+            fade_time_ms=0,
             fixture_states={
                 "1": {"dimmer": 255, "rgbwauv": [0, 0, 255, 0, 0, 0]},  # pure blue (hue 240)
                 "2": {"dimmer": 255, "rgbwauv": [0, 255, 0, 0, 0, 0]},  # pure green (hue 120)
@@ -305,9 +306,20 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         self.assertEqual(lc.fixture_states["2"]["rgbwauv"][:3], [255, 0, 0])
 
         # 4. Moving channel roles in FixtureProfileEditorDialog routes color wheel to new offsets
-        prof = dict(win.artnet.profiles["rgb_par_3ch"])
+        prof = {
+            "id": "test_rgb_reorder",
+            "name": "Test RGB Reorder",
+            "footprint": 3,
+            "virtual_dimmer": True,
+            "channels": [
+                {"offset": 0, "role": "red", "label": "Red", "default": 0},
+                {"offset": 1, "role": "green", "label": "Green", "default": 0},
+                {"offset": 2, "role": "blue", "label": "Blue", "default": 0},
+            ],
+        }
+        win.engine.show.patch[0].profile_id = "test_rgb_reorder"
         dlg = FixtureProfileEditorDialog(existing_profile=prof, parent=win)
-        dlg.ch_table.selectRow(0)  # red at Ch 1 -> move down to Ch 2
+        dlg.ch_table.setCurrentCell(0, 0)  # red at Ch 1 -> move down to Ch 2
         dlg._move_selected_channel(1)
         updated = dlg.build_profile()
         win.artnet.register_profile(updated, persist=False)

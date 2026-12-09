@@ -331,6 +331,9 @@ class CueEngine:
                 rt.paused_elapsed_ns = int(wall_elapsed_ms * 1_000_000)
         if self._audio is not None:
             self._audio.seek_ms(cue_id, clamped)
+        if self._video is not None and hasattr(self._video, "seek_ms"):
+            rate = max(0.1, float(getattr(cue, "playback_rate", 1.0) or 1.0)) if cue is not None else 1.0
+            self._video.seek_ms(cue_id, clamped, rate=rate)
 
     def pause_resume_cue(self, cue_id: str) -> CueState:
         now = self._clock_ns()
