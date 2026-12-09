@@ -186,6 +186,72 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         win.engine.stop_cue(lc2.id)
         win.close()
 
+    def test_patch_label_persistence_inspector_undo_and_20_action_autosave(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import tempfile
+        from pathlib import Path
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import FadeCue, autosave_path
+        from ui.main_window import ShowCueMainWindow
+
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+            win._show_path = Path(tmp) / "test_show.cueshow"
+
+            # 1. Add two fixtures, rename the first in patch_table, remove the second -> label must persist
+            li = win.light_inspector
+            base_count = len(win.engine.show.patch)
+            li.label_edit.setText("Spot 1")
+            li._add_patched_fixture()
+            li.label_edit.setText("Spot 2")
+            li._add_patched_fixture()
+            self.assertEqual(len(win.engine.show.patch), base_count + 2)
+
+            idx0 = base_count
+            idx1 = base_count + 1
+            li.patch_table.item(idx0, 1).setText("Hero Front")
+            self.assertEqual(win.engine.show.patch[idx0].label, "Hero Front")
+
+            li.patch_table.selectRow(idx1)
+            li._remove_selected_fixtures()
+            self.assertEqual(len(win.engine.show.patch), base_count + 1)
+            self.assertEqual(win.engine.show.patch[idx0].label, "Hero Front")
+            self.assertEqual(li.patch_table.item(idx0, 1).text(), "Hero Front")
+
+            # 2. Undo removes -> restores Spot 2; Undo rename -> restores Spot 1
+            win.undo_stack.undo()
+            self.assertEqual(len(win.engine.show.patch), base_count + 2)
+            self.assertEqual(win.engine.show.patch[idx0].label, "Hero Front")
+            win.undo_stack.undo()
+            self.assertEqual(win.engine.show.patch[idx0].label, "Spot 1")
+
+            # 3. Inspector undo works for FadeCue & Basics edits
+            fc = FadeCue(number="50", name="FadeTest", fade_duration_ms=2000, duration_ms=2000)
+            win.engine.show.cues.insert(0, fc)
+            win.cue_model.refresh_all()
+            win.cue_table.selectRow(0)
+            _app.processEvents()
+
+            win.f_dur_spin.setValue(4500)
+            win._apply_fade_inspector()
+            self.assertEqual(fc.fade_duration_ms, 4500)
+            win.undo_stack.undo()
+            self.assertEqual(win.engine.show.get_cue(fc.id).fade_duration_ms, 2000)
+            self.assertEqual(win.f_dur_spin.value(), 2000)
+
+            # 4. Autosave triggers every 20 actions (not timer)
+            auto_p = autosave_path(win._show_path)
+            if auto_p.exists():
+                auto_p.unlink()
+            win._actions_since_autosave = 0
+            for i in range(20):
+                win.b_notes.setText(f"Note {i}")
+                win._apply_basics_to_selected(keep_focus=True)
+            self.assertTrue(auto_p.exists())
+            self.assertEqual(win._actions_since_autosave, 0)
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

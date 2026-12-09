@@ -624,6 +624,7 @@ class LightInspectorWidget(QWidget):
         self.add_patch_btn.clicked.connect(self._add_patched_fixture)
         self.remove_patch_btn.clicked.connect(self._remove_selected_fixtures)
         self.patch_table.itemSelectionChanged.connect(self._on_patch_selection_changed)
+        self.patch_table.itemChanged.connect(self._on_patch_item_changed)
 
         self.groups_list.currentRowChanged.connect(lambda _r: self._refresh_group_members())
         self.new_group_btn.clicked.connect(self._create_group)
@@ -738,16 +739,68 @@ class LightInspectorWidget(QWidget):
     def _refresh_patch_table(self) -> None:
         if self._show is None:
             return
-        self.patch_table.setRowCount(len(self._show.patch))
-        for r, fx in enumerate(self._show.patch):
-            self.patch_table.setItem(r, 0, QTableWidgetItem(str(fx.channel_num)))
-            self.patch_table.setItem(r, 1, QTableWidgetItem(fx.label))
-            self.patch_table.setItem(r, 2, QTableWidgetItem(fx.profile_id))
-            self.patch_table.setItem(r, 3, QTableWidgetItem(str(fx.universe)))
-            self.patch_table.setItem(r, 4, QTableWidgetItem(str(fx.dmx_address)))
-            self.patch_table.setItem(r, 5, QTableWidgetItem(self._fixture_groups_for_channel(fx.channel_num)))
-        if self._show.patch and not self._selected_channels:
-            self.patch_table.selectRow(0)
+        self.patch_table.blockSignals(True)
+        try:
+            self.patch_table.setRowCount(len(self._show.patch))
+            for r, fx in enumerate(self._show.patch):
+                ch_item = QTableWidgetItem(str(fx.channel_num))
+                ch_item.setFlags(ch_item.flags() & ~Qt.ItemIsEditable)
+                prof_item = QTableWidgetItem(fx.profile_id)
+                prof_item.setFlags(prof_item.flags() & ~Qt.ItemIsEditable)
+                grp_item = QTableWidgetItem(self._fixture_groups_for_channel(fx.channel_num))
+                grp_item.setFlags(grp_item.flags() & ~Qt.ItemIsEditable)
+                self.patch_table.setItem(r, 0, ch_item)
+                self.patch_table.setItem(r, 1, QTableWidgetItem(fx.label))
+                self.patch_table.setItem(r, 2, prof_item)
+                self.patch_table.setItem(r, 3, QTableWidgetItem(str(fx.universe)))
+                self.patch_table.setItem(r, 4, QTableWidgetItem(str(fx.dmx_address)))
+                self.patch_table.setItem(r, 5, grp_item)
+            if self._show.patch and not self._selected_channels:
+                self.patch_table.selectRow(0)
+        finally:
+            self.patch_table.blockSignals(False)
+
+    def _on_patch_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._show is None or self._locked:
+            return
+        r = item.row()
+        c = item.column()
+        if not (0 <= r < len(self._show.patch)):
+            return
+        fx = self._show.patch[r]
+        changed = False
+        self.patch_table.blockSignals(True)
+        try:
+            if c == 1:
+                new_label = item.text().strip() or f"Fixture {fx.channel_num}"
+                if new_label != fx.label:
+                    fx.label = new_label
+                    changed = True
+                item.setText(fx.label)
+            elif c == 3:
+                try:
+                    new_uni = max(1, min(16, int(item.text().strip())))
+                except ValueError:
+                    new_uni = fx.universe
+                if new_uni != fx.universe:
+                    fx.universe = new_uni
+                    changed = True
+                item.setText(str(fx.universe))
+            elif c == 4:
+                try:
+                    new_addr = max(1, min(512, int(item.text().strip())))
+                except ValueError:
+                    new_addr = fx.dmx_address
+                if new_addr != fx.dmx_address:
+                    fx.dmx_address = new_addr
+                    changed = True
+                item.setText(str(fx.dmx_address))
+        finally:
+            self.patch_table.blockSignals(False)
+        if changed:
+            self._artnet.configure_from_show(self._show)
+            self._refresh_groups()
+            self.show_modified.emit()
 
     def _refresh_groups(self, select_group_id: str | None = None) -> None:
         prev_id = select_group_id

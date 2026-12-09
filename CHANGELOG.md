@@ -2,6 +2,12 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.5] - 2026-12-09
+### Fixed & Added
+- **Light Patch Label Persistence (`ui/light_inspector.py`):** Connected `patch_table.itemChanged` (with `blockSignals` during table refresh) so inline edits to fixture `Label`, `Univ`, and `DMX` persist in `Show.patch` when other instruments are removed.
+- **Full Inspector & Patch Undo/Redo (`ui/main_window.py`):** Added `CueSnapshotCommand` and `ShowPatchSnapshotCommand` covering all inspector tabs (`Basics`, `Audio & DSP`, `Video Surfaces`, `Lighting & Patch`, `Group Cue`, `Fade Cue`, `OSC Cue`) and patch fixture add/remove/edit actions via `Ctrl+Z` / `Ctrl+Y`.
+- **20-Action Autosave (`ui/main_window.py`):** Replaced timer-based autosave with an action counter (`AUTOSAVE_ACTION_INTERVAL = 20`) hooked to `undo_stack.indexChanged` that autosaves `.cueshow.autosave` every 20 actions.
+
 ## [1.14.4] - 2026-12-08
 ### Fixed & Improved
 - **Inline Cue List Editing & Inspector Sync (`ui/cue_table.py`, `ui/main_window.py`):** Enabled double-click inline editing on `Pre-Wait`, `Duration` (for non-group cues), `Post-Wait`, and `Follow` (via dropdown `QComboBox`) in addition to `Cue #`, `Name`, `Notes`, and `Hotkey`. All inline edits push undoable commands and immediately sync to the inspector.

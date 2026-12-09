@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 import shutil
 from typing import Any
@@ -66,6 +67,7 @@ from core.show_model import (
     WaitCue,
     autosave_path,
     create_default_show,
+    cue_from_dict,
     effective_cue_duration_ms,
     load_show,
     make_relative_media_path,
@@ -307,6 +309,95 @@ class ReorderCueCommand(QUndoCommand):
             self._model.refresh_all()
             if self._table is not None:
                 self._table.selectRow(dest)
+
+
+class CueSnapshotCommand(QUndoCommand):
+    """QUndoCommand restoring a full cue snapshot for any inspector edit."""
+
+    def __init__(
+        self,
+        win: "ShowCueMainWindow",
+        cue_id: str,
+        before_cue: BaseCue,
+        after_cue: BaseCue,
+        text: str = "Edit Inspector",
+    ) -> None:
+        super().__init__(text)
+        self.win = win
+        self.cue_id = cue_id
+        self.before_cue = copy.deepcopy(before_cue)
+        self.after_cue = copy.deepcopy(after_cue)
+        self._skip_first_redo = True
+
+    def _apply(self, snap: BaseCue) -> None:
+        show = self.win.engine.show
+        idx = show.cue_index(self.cue_id)
+        if idx < 0:
+            return
+        restored = copy.deepcopy(snap)
+        show.cues[idx] = restored
+        self.win._cue_snapshots[self.cue_id] = copy.deepcopy(snap)
+        self.win._restoring_undo = True
+        try:
+            self.win.cue_model.refresh_all()
+            row = self.win.cue_model.row_for_cue(self.cue_id)
+            if row is not None:
+                self.win.cue_table.selectRow(row)
+            self.win._sync_inspector_to_cue(restored)
+        finally:
+            self.win._restoring_undo = False
+
+    def undo(self) -> None:
+        self._apply(self.before_cue)
+
+    def redo(self) -> None:
+        if self._skip_first_redo:
+            self._skip_first_redo = False
+            return
+        self._apply(self.after_cue)
+
+
+class ShowPatchSnapshotCommand(QUndoCommand):
+    """QUndoCommand restoring Light Patch, Fixture Groups, Custom Profiles, and Surfaces."""
+
+    def __init__(
+        self,
+        win: "ShowCueMainWindow",
+        before_snap: dict[str, Any],
+        after_snap: dict[str, Any],
+        text: str = "Edit Patch",
+    ) -> None:
+        super().__init__(text)
+        self.win = win
+        self.before_snap = copy.deepcopy(before_snap)
+        self.after_snap = copy.deepcopy(after_snap)
+        self._skip_first_redo = True
+
+    def _apply(self, snap: dict[str, Any]) -> None:
+        show = self.win.engine.show
+        show.patch = copy.deepcopy(snap["patch"])
+        show.fixture_groups = copy.deepcopy(snap["fixture_groups"])
+        show.custom_profiles = copy.deepcopy(snap["custom_profiles"])
+        show.surfaces = copy.deepcopy(snap["surfaces"])
+        self.win._patch_snapshot = copy.deepcopy(snap)
+        self.win._restoring_undo = True
+        try:
+            self.win.artnet.configure_from_show(show)
+            self.win.light_inspector.bind_show(show)
+            sel = self.win._selected_cue()
+            if sel is not None:
+                self.win._sync_inspector_to_cue(sel)
+        finally:
+            self.win._restoring_undo = False
+
+    def undo(self) -> None:
+        self._apply(self.before_snap)
+
+    def redo(self) -> None:
+        if self._skip_first_redo:
+            self._skip_first_redo = False
+            return
+        self._apply(self.after_snap)
 
 
 class ReencodeOptionsDialog(QDialog):
@@ -605,6 +696,12 @@ class ShowCueMainWindow(QMainWindow):
 
         self.engine = CueEngine(show=show, artnet=self.artnet, audio=self.audio, video=self.video)
         self.undo_stack = QUndoStack(self)
+        self._cue_snapshots: dict[str, dict[str, Any]] = {}
+        self._patch_snapshot: dict[str, Any] = {}
+        self._restoring_undo = False
+        self._actions_since_autosave = 0
+        self.AUTOSAVE_ACTION_INTERVAL = 20
+        self.undo_stack.indexChanged.connect(self._on_undo_index_changed)
         self.stage_window: StageOutputWindow | None = None
         self._prev_play_state: tuple[str, CueState] | None = None
 
@@ -631,12 +728,6 @@ class ShowCueMainWindow(QMainWindow):
         self._tick_timer.setInterval(20)
         self._tick_timer.timeout.connect(self._on_tick)
         self._tick_timer.start()
-
-        # Autosave timer (.cueshow.autosave)
-        self._autosave_timer = QTimer(self)
-        self._autosave_timer.setInterval(max(10, show.settings.autosave_interval_s) * 1000)
-        self._autosave_timer.timeout.connect(self._run_autosave)
-        self._autosave_timer.start()
 
         app = QApplication.instance()
         if app is not None:
@@ -886,6 +977,7 @@ class ShowCueMainWindow(QMainWindow):
         self.audio_inspector.set_seek_callback(self.engine.seek_cue)
         self.audio_inspector.cue_modified.connect(self._on_audio_cue_modified)
         self.surface_editor.show_modified.connect(self._on_visual_cue_modified)
+        self.light_inspector.show_modified.connect(self._on_light_show_modified)
         self.group_inspector.group_modified.connect(self._on_group_modified)
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
@@ -971,6 +1063,7 @@ class ShowCueMainWindow(QMainWindow):
             cue.fade_curve = self.f_curve_combo.currentText()
             cue.stop_target_when_done = self.f_stop_chk.isChecked()
             self.cue_model.refresh_cue(cue.id)
+            self._commit_cue_inspector_undo(cue, "Edit Fade Cue")
         finally:
             self._syncing_fade = False
 
@@ -1006,6 +1099,7 @@ class ShowCueMainWindow(QMainWindow):
             cue.osc_address = self.o_addr_edit.text().strip() or "/"
             cue.osc_args = self.o_args_edit.text().strip()
             self.cue_model.refresh_cue(cue.id)
+            self._commit_cue_inspector_undo(cue, "Edit OSC Cue")
         finally:
             self._syncing_osc = False
 
@@ -1114,6 +1208,8 @@ class ShowCueMainWindow(QMainWindow):
         if self.engine.show.cues:
             self.cue_table.selectRow(0)
             self._sync_inspector_to_cue(self.engine.show.cues[0])
+        self._patch_snapshot = self._capture_patch_snapshot()
+        self._cue_snapshots = {c.id: copy.deepcopy(c) for c in self.engine.show.cues}
         self.cue_table.setFocus(Qt.OtherFocusReason)
 
     def _selected_cue(self) -> BaseCue | None:
@@ -1136,6 +1232,9 @@ class ShowCueMainWindow(QMainWindow):
             self._sync_inspector_to_cue(cue)
 
     def _sync_inspector_to_cue(self, cue: BaseCue) -> None:
+        if not self._restoring_undo:
+            self._cue_snapshots[cue.id] = copy.deepcopy(cue)
+            self._patch_snapshot = self._capture_patch_snapshot()
         self._syncing_basics = True
         try:
             self.b_armed.setChecked(bool(cue.armed))
@@ -1280,6 +1379,7 @@ class ShowCueMainWindow(QMainWindow):
         cue.target_cue_id = self.b_target.currentData()
         cue.skip_if_disarmed = self.b_skip.isChecked()
         self.cue_model.refresh_cue(cue.id)
+        self._commit_cue_inspector_undo(cue, "Edit Basics")
         if not keep_focus:
             self.cue_table.setFocus(Qt.OtherFocusReason)
 
@@ -1479,7 +1579,12 @@ class ShowCueMainWindow(QMainWindow):
         cur = cue.follow_mode if cue.follow_mode in order else "none"
         nxt = order[(order.index(cur) + 1) % len(order)]
         self.undo_stack.push(EditCueFieldCommand(self.cue_model, self.engine.show, cue.id, "follow_mode", cur, nxt))
-        self.b_follow.setCurrentText(nxt)
+        self._cue_snapshots[cue.id] = copy.deepcopy(cue)
+        self._syncing_basics = True
+        try:
+            self.b_follow.setCurrentText(nxt)
+        finally:
+            self._syncing_basics = False
         self.statusBar().showMessage(f"Follow Mode -> {nxt}", 2500)
 
     def _on_engine_state_change(self, cue_id: str) -> None:
@@ -1635,6 +1740,9 @@ class ShowCueMainWindow(QMainWindow):
 
     def _on_group_modified(self) -> None:
         self.cue_model.refresh_all()
+        c = self._selected_cue()
+        if isinstance(c, GroupCue):
+            self._commit_cue_inspector_undo(c, "Edit Group Cue")
 
     def _toggle_group_expanded(self, group_id: str) -> None:
         grp = self.engine.show.get_cue(group_id)
@@ -2172,6 +2280,7 @@ class ShowCueMainWindow(QMainWindow):
         c = self.audio_inspector.current_cue
         if c is not None:
             self.cue_model.refresh_cue(c.id)
+            self._commit_cue_inspector_undo(c, "Edit Audio & DSP")
         else:
             self.cue_model.refresh_all()
 
@@ -2179,8 +2288,50 @@ class ShowCueMainWindow(QMainWindow):
         c = self._selected_cue()
         if c is not None:
             self.cue_model.refresh_cue(c.id)
+            self._commit_cue_inspector_undo(c, "Edit Video / Surface")
         else:
             self.cue_model.refresh_all()
+        self._commit_patch_undo("Edit Surface")
+
+    def _on_light_show_modified(self) -> None:
+        self._commit_patch_undo("Edit Light Patch")
+        c = self._selected_cue()
+        if isinstance(c, LightCue):
+            self.cue_model.refresh_cue(c.id)
+            self._commit_cue_inspector_undo(c, "Edit Light Cue")
+
+    def _capture_patch_snapshot(self) -> dict[str, Any]:
+        s = self.engine.show
+        return {
+            "patch": copy.deepcopy(s.patch),
+            "fixture_groups": copy.deepcopy(s.fixture_groups),
+            "custom_profiles": copy.deepcopy(s.custom_profiles),
+            "surfaces": copy.deepcopy(s.surfaces),
+        }
+
+    def _commit_cue_inspector_undo(self, cue: BaseCue, label: str = "Edit Inspector") -> None:
+        if self._restoring_undo:
+            return
+        before = self._cue_snapshots.get(cue.id)
+        after = copy.deepcopy(cue)
+        if before is None:
+            self._cue_snapshots[cue.id] = after
+            return
+        if before != after:
+            self._cue_snapshots[cue.id] = after
+            self.undo_stack.push(CueSnapshotCommand(self, cue.id, before, after, label))
+
+    def _commit_patch_undo(self, label: str = "Edit Patch") -> None:
+        if self._restoring_undo:
+            return
+        before = self._patch_snapshot
+        after = self._capture_patch_snapshot()
+        if not before:
+            self._patch_snapshot = after
+            return
+        if before != after:
+            self._patch_snapshot = after
+            self.undo_stack.push(ShowPatchSnapshotCommand(self, before, after, label))
 
     def _on_tick(self) -> None:
         self.osc_midi.drain_into_engine(self.engine)
@@ -2277,9 +2428,18 @@ class ShowCueMainWindow(QMainWindow):
             self.engine.set_show(load_show(self._show_path), project_root=self._show_path.parent)
             self._bind_show_to_ui()
 
+    def _on_undo_index_changed(self, _idx: int) -> None:
+        if self._restoring_undo:
+            return
+        self._actions_since_autosave += 1
+        if self._actions_since_autosave >= self.AUTOSAVE_ACTION_INTERVAL:
+            self._actions_since_autosave = 0
+            self._run_autosave()
+
     def _run_autosave(self) -> None:
-        if self._show_path is not None:
-            save_show(self.engine.show, autosave_path(self._show_path))
+        target = autosave_path(self._show_path) if self._show_path is not None else (Path.home() / ".qcue_untitled.cueshow.autosave")
+        save_show(self.engine.show, target)
+        self.statusBar().showMessage(f"Autosaved ({self.AUTOSAVE_ACTION_INTERVAL} actions)", 2500)
 
     def closeEvent(self, event) -> None:
         if self.stage_window is not None:
