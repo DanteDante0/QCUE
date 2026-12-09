@@ -379,6 +379,12 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         self.assertEqual(len(win.audio._panic_tails), 0)
         self.assertAlmostEqual(win.audio._handles[ac.id].current_db, -3.0, delta=0.1)
         self.assertEqual(win.audio._handles[ac.id].fade_env, 1.0)
+
+        # 8. If panic fade has already completed, cancel_panic does nothing and returns False
+        win.engine._last_panic_ns = 0
+        self.assertEqual(win.engine.panic(), "fade_out")
+        win.engine._panic_deadline_ns = win.engine._clock_ns() - 1
+        self.assertFalse(win.engine.cancel_panic())
         win.engine.stop_cue(lc.id)
         win.close()
 

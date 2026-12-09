@@ -82,6 +82,7 @@ class CueEngine:
 
         self._last_go_ns: int = 0
         self._last_panic_ns: int = 0
+        self._panic_deadline_ns: int = 0
         self._panic_restore_cues: list[tuple[str, CueState, int, int, bool, str | None]] = []
         self._audition_mode: bool = False
         self._stage_blackout: bool = False
@@ -382,6 +383,7 @@ class CueEngine:
             return "hard_blackout"
 
         fade_ms = max(0, int(self._show.settings.panic_fade_ms))
+        self._panic_deadline_ns = now + fade_ms * 1_000_000
         self._panic_restore_cues = []
         for cid in list(self.active_cue_ids()):
             rt = self.get_runtime(cid)
@@ -404,7 +406,9 @@ class CueEngine:
 
     def cancel_panic(self) -> bool:
         """Cancel an active panic fade-out and restore previously playing cues & levels."""
-        if not self._panic_restore_cues:
+        if not self._panic_restore_cues or (self._panic_deadline_ns and self._clock_ns() >= self._panic_deadline_ns):
+            self._panic_restore_cues.clear()
+            self._panic_deadline_ns = 0
             return False
         if self._artnet is not None and hasattr(self._artnet, "cancel_panic"):
             self._artnet.cancel_panic()
@@ -421,10 +425,13 @@ class CueEngine:
             rt.active_group_id = active_group_id
             self._emit_state(cid)
         self._panic_restore_cues.clear()
+        self._panic_deadline_ns = 0
         self._emit_notice("PANIC cancelled — restored previous cues & levels")
         return True
 
     def hard_blackout(self) -> None:
+        self._panic_restore_cues.clear()
+        self._panic_deadline_ns = 0
         if self._artnet is not None:
             self._artnet.hard_blackout()
         if self._audio is not None:
@@ -502,6 +509,8 @@ class CueEngine:
                     self._complete_cue(cue, rt, now)
 
     def _trigger_cue(self, cue: BaseCue, source: str, audition: bool, now_ns: int) -> str:
+        self._panic_restore_cues.clear()
+        self._panic_deadline_ns = 0
         rt = self.get_runtime(cue.id)
         rt.started_ns = now_ns
         rt.audition = audition

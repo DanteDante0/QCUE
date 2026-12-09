@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.15.2] - 2026-12-09
+### Fixed
+- **Completed Panic Expiry (`core/engine.py`):** Added `_panic_deadline_ns` and cleared `_panic_restore_cues` on panic completion, `hard_blackout()`, and new cue triggers so pressing `` ` `` after a panic has finished does nothing.
+
 ## [1.15.1] - 2026-12-09
 ### Fixed
 - **Audio Unpanic Handle Replacement (`media/audio_engine.py`):** `AudioEngine.cancel_panic()` now replaces any `LOADED`/`STOPPED` handle created by `CueEngine.panic() -> load_cue()` with the active `PLAYING` handle from `_panic_tails`, restoring audio playback and volume cleanly.
