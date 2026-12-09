@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.15.1] - 2026-12-09
+### Fixed
+- **Audio Unpanic Handle Replacement (`media/audio_engine.py`):** `AudioEngine.cancel_panic()` now replaces any `LOADED`/`STOPPED` handle created by `CueEngine.panic() -> load_cue()` with the active `PLAYING` handle from `_panic_tails`, restoring audio playback and volume cleanly.
+
 ## [1.15.0] - 2026-12-09
 ### Added
 - **Audition Audio Out & Video Out Settings (`core/show_model.py`, `media/audio_engine.py`, `media/video_gl.py`, `ui/main_window.py`):** Added `audition_audio_device` and `audition_video_display` to `ShowSettings` and `ShowSettingsDialog` (`General & Buses`), routing Audition Mode / Preview audio to the chosen audio device and visual previews to either `Operator Preview Only` or a dedicated `StageOutputWindow` (`include_audition=True`) on the selected display.

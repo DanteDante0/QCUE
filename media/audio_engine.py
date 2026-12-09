@@ -660,7 +660,14 @@ class AudioEngine:
             self._master_scale = 1.0
             remaining: list[_AudioPipelineHandle] = []
             for h in self._panic_tails:
-                if h.state in ("PLAYING", "PAUSED") and h.cue.id not in self._handles:
+                existing = self._handles.get(h.cue.id)
+                can_replace = existing is None or existing.state in ("LOADED", "STOPPED")
+                if h.state in ("PLAYING", "PAUSED") and can_replace:
+                    if existing is not None and existing.pipeline is not None and GST_AVAILABLE:
+                        try:
+                            existing.pipeline.set_state(Gst.State.NULL)
+                        except Exception:
+                            pass
                     if h.active_fade is not None:
                         h.current_db = h.active_fade.start_db
                         h.active_fade = None

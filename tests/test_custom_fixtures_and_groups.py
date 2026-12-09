@@ -362,6 +362,8 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         from media.audio_engine import _AudioPipelineHandle
 
         ac = AudioCue(number="71", name="AudPanic", duration_ms=5000)
+        win.engine.show.cues.append(ac)
+        win.engine.get_runtime(ac.id).state = CueState.RUNNING
         win.audio._handles[ac.id] = _AudioPipelineHandle(cue=ac, pipeline_str="fakesink", state="PLAYING", current_db=-3.0)
         win.engine.trigger_out_of_band(lc.id)
         self.assertEqual(win.engine.panic(), "fade_out")
@@ -373,6 +375,8 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         self.assertEqual(win.artnet._panic_dimmer_scale, 1.0)
         self.assertEqual(win.engine.get_state(lc.id), CueState.RUNNING)
         self.assertIn(ac.id, win.audio._handles)
+        self.assertEqual(win.audio._handles[ac.id].state, "PLAYING")
+        self.assertEqual(len(win.audio._panic_tails), 0)
         self.assertAlmostEqual(win.audio._handles[ac.id].current_db, -3.0, delta=0.1)
         self.assertEqual(win.audio._handles[ac.id].fade_env, 1.0)
         win.engine.stop_cue(lc.id)
