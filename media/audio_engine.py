@@ -176,7 +176,7 @@ def discover_audio_output_devices() -> list[tuple[str, str]]:
 
 
 def _sink_fragment(sink_device: str | None, audition: bool) -> str:
-    if audition:
+    if audition and (not sink_device or sink_device == "default"):
         return "autoaudiosink"
     if GST_AVAILABLE:
         # Prefer pulsesink (PipeWire-Pulse) to avoid gstpipewirepool buffer-pool segfaults
@@ -380,7 +380,8 @@ class AudioEngine:
             return False
 
         bus_map = self._show.settings.audio_buses if self._show is not None else {}
-        sink_dev = bus_map.get(cue.output_bus)
+        aud_dev = self._show.settings.audition_audio_device if self._show is not None else "default"
+        sink_dev = aud_dev if audition else bus_map.get(cue.output_bus)
 
         p_str = build_gst_pipeline_string(
             cue, resolved, sink_device=sink_dev, audition=audition, bus_devices=bus_map

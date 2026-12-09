@@ -74,7 +74,7 @@ from core.show_model import (
     resolve_media_path,
     save_show,
 )
-from media.audio_engine import AudioEngine
+from media.audio_engine import AudioEngine, discover_audio_output_devices
 from media.transcoder import (
     RESOLUTION_PRESETS,
     classify_media_extension,
@@ -504,6 +504,28 @@ class ShowSettingsDialog(QDialog):
         self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "2.255.255.255"))
         self.bus_main_edit = QLineEdit(show.settings.audio_buses.get("Main L/R", "default"))
         self.bus_mon_edit = QLineEdit(show.settings.audio_buses.get("Stage Monitor", "default"))
+
+        self.audition_audio_combo = QComboBox()
+        self.audition_audio_combo.setEditable(True)
+        for dev_id, dev_label in discover_audio_output_devices():
+            self.audition_audio_combo.addItem(dev_label, dev_id)
+        cur_aud_dev = show.settings.audition_audio_device or "default"
+        idx_aud = self.audition_audio_combo.findData(cur_aud_dev)
+        if idx_aud >= 0:
+            self.audition_audio_combo.setCurrentIndex(idx_aud)
+        else:
+            self.audition_audio_combo.addItem(cur_aud_dev, cur_aud_dev)
+            self.audition_audio_combo.setCurrentIndex(self.audition_audio_combo.count() - 1)
+
+        self.audition_video_combo = QComboBox()
+        self.audition_video_combo.addItem("Operator Preview Only", -1)
+        for d_idx, scr in enumerate(QGuiApplication.screens()):
+            g = scr.geometry()
+            self.audition_video_combo.addItem(f"Display {d_idx}: {scr.name()} ({g.width()}x{g.height()})", d_idx)
+        cur_vid_disp = int(getattr(show.settings, "audition_video_display", -1))
+        idx_vid = self.audition_video_combo.findData(cur_vid_disp)
+        self.audition_video_combo.setCurrentIndex(max(0, idx_vid))
+
         self.panic_spin = QSpinBox()
         self.panic_spin.setRange(0, 15000)
         self.panic_spin.setSuffix(" ms")
@@ -517,6 +539,8 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Universe 0 Target IP:", self.target_edit)
         layout.addRow("Bus 'Main L/R' Sink:", self.bus_main_edit)
         layout.addRow("Bus 'Stage Monitor' Sink:", self.bus_mon_edit)
+        layout.addRow("Audition Audio Out:", self.audition_audio_combo)
+        layout.addRow("Audition Video Out:", self.audition_video_combo)
         layout.addRow("Panic Fade Duration:", self.panic_spin)
         layout.addRow("GO Double-Tap Guard:", self.debounce_spin)
         tabs.addTab(gen_w, "General & Buses")
@@ -646,6 +670,15 @@ class ShowSettingsDialog(QDialog):
         self._show.settings.artnet_targets["0"] = self.target_edit.text().strip() or "2.255.255.255"
         self._show.settings.audio_buses["Main L/R"] = self.bus_main_edit.text().strip() or "default"
         self._show.settings.audio_buses["Stage Monitor"] = self.bus_mon_edit.text().strip() or "default"
+        aud_idx = self.audition_audio_combo.currentIndex()
+        aud_txt = self.audition_audio_combo.currentText().strip()
+        if aud_idx >= 0 and aud_txt == self.audition_audio_combo.itemText(aud_idx):
+            aud_data = self.audition_audio_combo.itemData(aud_idx)
+            self._show.settings.audition_audio_device = str(aud_data or "default")
+        else:
+            self._show.settings.audition_audio_device = aud_txt or "default"
+        vid_data = self.audition_video_combo.currentData()
+        self._show.settings.audition_video_display = int(vid_data) if vid_data is not None else -1
         self._show.settings.panic_fade_ms = self.panic_spin.value()
         self._show.settings.go_debounce_ms = self.debounce_spin.value()
         self._show.settings.default_fade_ms = self.def_fade_ms.value()
@@ -703,6 +736,7 @@ class ShowCueMainWindow(QMainWindow):
         self.AUTOSAVE_ACTION_INTERVAL = 20
         self.undo_stack.indexChanged.connect(self._on_undo_index_changed)
         self.stage_window: StageOutputWindow | None = None
+        self.audition_stage_window: StageOutputWindow | None = None
         self._prev_play_state: tuple[str, CueState] | None = None
 
         self._build_ui()
@@ -1207,6 +1241,8 @@ class ShowCueMainWindow(QMainWindow):
         self._set_show_locked(self.engine.show.settings.show_locked)
         if self.stage_window is not None:
             self.stage_window.set_show(self.engine.show)
+        if self.audition_stage_window is not None:
+            self.audition_stage_window.set_show(self.engine.show)
         if self.engine.show.cues:
             self.cue_table.selectRow(0)
             self._sync_inspector_to_cue(self.engine.show.cues[0])
@@ -1599,8 +1635,26 @@ class ShowCueMainWindow(QMainWindow):
         cue = self.engine.show.get_cue(cue_id)
         if isinstance(cue, (VideoCue, ImageCue, TextCue)):
             st = self.engine.get_state(cue_id)
-            if st in (CueState.COMPLETED, CueState.LOADED, CueState.STOPPED):
+            if st == CueState.RUNNING:
+                self._sync_audition_stage_window()
+            elif st in (CueState.COMPLETED, CueState.LOADED, CueState.STOPPED):
                 self._on_visual_layers_idle()
+                self._sync_audition_stage_window()
+
+    def _sync_audition_stage_window(self) -> None:
+        disp = int(getattr(self.engine.show.settings, "audition_video_display", -1))
+        has_aud = any(l.audition for l in self.video.snapshot_layers(include_audition=True))
+        if disp >= 0 and has_aud:
+            if self.audition_stage_window is None:
+                self.audition_stage_window = StageOutputWindow(
+                    self.engine.show, self.video, display_index=disp, fullscreen=False, include_audition=True
+                )
+            else:
+                self.audition_stage_window.position_on_display(disp, fullscreen=False)
+            self.audition_stage_window.show()
+            self.audition_stage_window.raise_()
+        elif self.audition_stage_window is not None:
+            self.audition_stage_window.hide()
 
     def _on_visual_layers_idle(self) -> None:
         if self._display_blackout_active or self.video.test_pattern:
@@ -2373,6 +2427,8 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.preview_widget.update()
         if self.stage_window is not None and self.stage_window.isVisible():
             self.stage_window.update()
+        if self.audition_stage_window is not None and self.audition_stage_window.isVisible():
+            self.audition_stage_window.update()
 
         if self.artnet.last_error:
             self.artnet_led.setText("● Art-Net ERR")
@@ -2451,6 +2507,8 @@ class ShowCueMainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.stage_window is not None:
             self.stage_window.close()
+        if self.audition_stage_window is not None:
+            self.audition_stage_window.close()
         self.osc_midi.stop()
         self.audio.hard_stop_all()
         self.video.hard_blackout()

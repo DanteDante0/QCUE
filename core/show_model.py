@@ -505,6 +505,8 @@ class ShowSettings:
     )
     default_light_fade_ms: int = 1000
     artnet_targets: dict[str, str] = field(default_factory=lambda: {"0": "2.255.255.255"})
+    audition_audio_device: str = "default"
+    audition_video_display: int = -1
     audio_buses: dict[str, str] = field(
         default_factory=lambda: {
             "Main L/R": "default",

@@ -980,8 +980,17 @@ class AudioAndWaveformTests(unittest.TestCase):
         win._settings_dlg.osc_p_host.setText("127.0.0.1")
         win._settings_dlg.osc_p_port.setValue(osc_port)
         win._settings_dlg._add_osc_patch()
+        win._settings_dlg.audition_audio_combo.setCurrentText("alsa_output.usb_headphones")
+        win._settings_dlg.audition_video_combo.setCurrentIndex(1 if win._settings_dlg.audition_video_combo.count() > 1 else 0)
         win._settings_dlg.apply()
         win._settings_dlg.close()
+        self.assertEqual(win.engine.show.settings.audition_audio_device, "alsa_output.usb_headphones")
+        from media.audio_engine import GST_AVAILABLE, _sink_fragment
+        frag = _sink_fragment(win.engine.show.settings.audition_audio_device, audition=True)
+        if GST_AVAILABLE:
+            self.assertIn("alsa_output.usb_headphones", frag)
+        else:
+            self.assertEqual(frag, "autoaudiosink")
 
         win._add_cue("osc")
         oc = win.engine.show.cues[-1]

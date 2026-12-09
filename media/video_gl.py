@@ -1438,6 +1438,7 @@ class StageOutputWindow(QOpenGLWidget):
         manager: VideoStageManager,
         display_index: int = 0,
         fullscreen: bool = True,
+        include_audition: bool = False,
     ) -> None:
         flags = (
             (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -1449,8 +1450,13 @@ class StageOutputWindow(QOpenGLWidget):
         self._manager = manager
         self._display_index = display_index
         self._fullscreen = fullscreen
+        self._include_audition = bool(include_audition)
         self.setCursor(Qt.BlankCursor)
-        self.setWindowTitle("ShowCue Stage Output (Press Ctrl+O or F11 to hide)")
+        self.setWindowTitle(
+            "QCue Audition Video Output"
+            if self._include_audition
+            else "QCue Stage Output (Press Ctrl+O or F11 to hide)"
+        )
         self.position_on_display(display_index, fullscreen=fullscreen)
 
     @property
@@ -1501,7 +1507,7 @@ class StageOutputWindow(QOpenGLWidget):
             QRectF(self.rect()),
             self._show,
             self._manager,
-            include_audition=False,
+            include_audition=self._include_audition,
             target_display_index=None,
         )
         painter.end()
