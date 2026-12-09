@@ -367,12 +367,14 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         self.assertEqual(win.engine.panic(), "fade_out")
         self.assertTrue(win.artnet._panic_active)
         self.assertEqual(len(win.audio._panic_tails), 1)
+        win.audio._panic_tails[0].fade_env = 0.15  # simulate mid-panic fade-out
         self.assertTrue(win.engine.cancel_panic())
         self.assertFalse(win.artnet._panic_active)
         self.assertEqual(win.artnet._panic_dimmer_scale, 1.0)
         self.assertEqual(win.engine.get_state(lc.id), CueState.RUNNING)
         self.assertIn(ac.id, win.audio._handles)
         self.assertAlmostEqual(win.audio._handles[ac.id].current_db, -3.0, delta=0.1)
+        self.assertEqual(win.audio._handles[ac.id].fade_env, 1.0)
         win.engine.stop_cue(lc.id)
         win.close()
 

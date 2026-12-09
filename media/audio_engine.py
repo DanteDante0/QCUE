@@ -663,9 +663,11 @@ class AudioEngine:
                     if h.active_fade is not None:
                         h.current_db = h.active_fade.start_db
                         h.active_fade = None
+                    h.fade_env = 1.0
                     h.xfade_out_end_ms = 0.0
                     h.xfade_out_ms = 0.0
                     self._handles[h.cue.id] = h
+                    self._apply_handle_gain(h)
                     restored += 1
                 else:
                     remaining.append(h)

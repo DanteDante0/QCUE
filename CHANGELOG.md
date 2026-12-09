@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.11] - 2026-12-09
+### Fixed
+- **Audio Unpanic Level Restoration (`media/audio_engine.py`):** Reset `h.fade_env = 1.0` and called `self._apply_handle_gain(h)` inside `AudioEngine.cancel_panic()` so unpanicked audio cues immediately return to their pre-panic volume instead of staying attenuated.
+
 ## [1.14.10] - 2026-12-09
 ### Fixed
 - **Audio Unpanic `AttributeError` (`media/audio_engine.py`):** Fixed `h.cue_id` -> `h.cue.id` in `AudioEngine.cancel_panic()` so pressing `` ` `` to cancel Panic restores audio handles without raising `AttributeError`.
