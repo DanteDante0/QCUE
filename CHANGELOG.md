@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.9] - 2026-12-09
+### Fixed
+- **Waveform `NameError: name 'np' is not defined` (`ui/waveform_widget.py`):** Added the missing `import numpy as np` in `ui/waveform_widget.py` so `WaveformWidget.paintEvent()` renders audio and video waveforms without crashing.
+
 ## [1.14.8] - 2026-12-09
 ### Fixed & Added
 - **Cancel Panic with `` ` `` (`core/engine.py`, `core/artnet.py`, `media/audio_engine.py`, `media/video_gl.py`, `ui/main_window.py`):** Pressing `` ` `` (the key below `Esc`) cancels an active Panic fade-out and restores previously playing audio, video, and lighting cues to their pre-panic levels and intensity.
