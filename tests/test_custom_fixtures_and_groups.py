@@ -252,6 +252,92 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
             self.assertEqual(win._actions_since_autosave, 0)
             win.close()
 
+    def test_color_wheel_sync_group_select_dimmer_hide_and_role_reorder(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from core.show_model import FixtureGroup, LightCue, PatchedFixture
+        from ui.light_inspector import FixtureProfileEditorDialog
+        from ui.main_window import ShowCueMainWindow
+
+        _app = QApplication.instance() or QApplication([])
+        win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        li = win.light_inspector
+
+        # Set up 2 RGB fixtures + 1 single-channel dimmer + 1 group containing both RGBs
+        win.engine.show.patch = [
+            PatchedFixture(channel_num=1, label="RGB 1", profile_id="rgb_par_3ch", universe=1, dmx_address=1),
+            PatchedFixture(channel_num=2, label="RGB 2", profile_id="rgb_par_3ch", universe=1, dmx_address=10),
+            PatchedFixture(channel_num=3, label="Dim 1", profile_id="generic_dimmer_1ch", universe=1, dmx_address=20),
+        ]
+        win.engine.show.fixture_groups = [
+            FixtureGroup(id="g1", name="Front RGBs", channel_nums=[1, 2]),
+        ]
+        lc = LightCue(
+            number="70",
+            name="ColorTest",
+            fixture_states={
+                "1": {"dimmer": 255, "rgbwauv": [0, 0, 255, 0, 0, 0]},  # pure blue (hue 240)
+                "2": {"dimmer": 255, "rgbwauv": [0, 255, 0, 0, 0, 0]},  # pure green (hue 120)
+            },
+        )
+        win.engine.show.cues.insert(0, lc)
+        win.artnet.configure_from_show(win.engine.show)
+        li.bind_show(win.engine.show)
+        li.bind_cue(lc)
+
+        # 1. Selecting fixture 1 vs fixture 2 updates hsv_wheel hue/sat
+        li.patch_table.selectRow(0)
+        self.assertTrue(li.hsv_wheel.isEnabled())
+        self.assertAlmostEqual(li.hsv_wheel._hue, 240.0, delta=2.0)
+        li.patch_table.selectRow(1)
+        self.assertAlmostEqual(li.hsv_wheel._hue, 120.0, delta=2.0)
+
+        # 2. Selecting single-channel dimmer disables/hides hsv_wheel
+        li.patch_table.selectRow(2)
+        self.assertFalse(li.hsv_wheel.isEnabled())
+
+        # 3. Clicking the group in groups_list selects ALL group fixtures and hsv_wheel updates all of them
+        li.groups_list.setCurrentRow(0)
+        li.groups_list.itemClicked.emit(li.groups_list.item(0))
+        self.assertEqual(set(li._selected_channels), {1, 2})
+        li._on_hsv_picked(0.0, 1.0)  # pure red
+        self.assertEqual(lc.fixture_states["1"]["rgbwauv"][:3], [255, 0, 0])
+        self.assertEqual(lc.fixture_states["2"]["rgbwauv"][:3], [255, 0, 0])
+
+        # 4. Moving channel roles in FixtureProfileEditorDialog routes color wheel to new offsets
+        prof = dict(win.artnet.profiles["rgb_par_3ch"])
+        dlg = FixtureProfileEditorDialog(existing_profile=prof, parent=win)
+        dlg.ch_table.selectRow(0)  # red at Ch 1 -> move down to Ch 2
+        dlg._move_selected_channel(1)
+        updated = dlg.build_profile()
+        win.artnet.register_profile(updated, persist=False)
+        win.artnet.configure_from_show(win.engine.show)
+        win.engine.trigger_out_of_band(lc.id)
+        frame = win.artnet.evaluate_frame()
+        # Universe 1 (key 1), Ch 2 (index 1) should now carry red=255, Ch 1 (index 0) carries green=0
+        self.assertEqual(frame[1][1], 255)
+        self.assertEqual(frame[1][0], 0)
+
+        # 5. Export theater plot CSV and JSON backup, then re-import JSON backup
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_p = Path(tmp) / "plot.csv"
+            json_p = Path(tmp) / "backup.json"
+            li.export_patch_plot_csv(csv_p)
+            li.export_patch_and_groups(json_p)
+            csv_text = csv_p.read_text(encoding="utf-8")
+            self.assertIn("DMX Start", csv_text)
+            self.assertIn("RGB 1", csv_text)
+            self.assertIn("Front RGBs", csv_text)
+
+            win.engine.show.patch = []
+            win.engine.show.fixture_groups = []
+            self.assertTrue(li.import_patch_and_groups(json_p))
+            self.assertEqual(len(win.engine.show.patch), 3)
+            self.assertEqual(len(win.engine.show.fixture_groups), 1)
+        win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

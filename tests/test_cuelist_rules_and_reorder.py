@@ -39,6 +39,7 @@ class CueListRulesAndReorderTests(unittest.TestCase):
 
         _app = QApplication.instance() or QApplication([])
         win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        win._add_cue("wait")
 
         # Verify drag & drop flags exist when unlocked
         idx = win.cue_model.index(0, COL_NAME)

@@ -30,6 +30,13 @@ from core.show_model import (
 class ShowModelTests(unittest.TestCase):
     def test_roundtrip_all_cue_types(self) -> None:
         show = create_default_show()
+        self.assertEqual(show.cues, [])
+        show.cues.extend(
+            [
+                LightCue(number="1", name="Warm Preset", duration_ms=2000),
+                LightCue(number="2", name="Blue Wash", duration_ms=1500),
+            ]
+        )
         show.cues.extend(
             [
                 AudioCue(number="3", name="Thunder", file_path="audio/thunder.wav"),

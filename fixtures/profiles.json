@@ -6,18 +6,12 @@
       "footprint": 1,
       "virtual_dimmer": false,
       "channels": [
-        {"offset": 0, "role": "dimmer", "label": "Dimmer", "default": 0}
-      ]
-    },
-    {
-      "id": "rgb_par_3ch",
-      "name": "RGB LED Par (3ch)",
-      "footprint": 3,
-      "virtual_dimmer": true,
-      "channels": [
-        {"offset": 0, "role": "red", "label": "Red", "default": 0},
-        {"offset": 1, "role": "green", "label": "Green", "default": 0},
-        {"offset": 2, "role": "blue", "label": "Blue", "default": 0}
+        {
+          "offset": 0,
+          "role": "dimmer",
+          "label": "Dimmer",
+          "default": 0
+        }
       ]
     },
     {
@@ -26,12 +20,42 @@
       "footprint": 6,
       "virtual_dimmer": true,
       "channels": [
-        {"offset": 0, "role": "red", "label": "Red", "default": 0},
-        {"offset": 1, "role": "green", "label": "Green", "default": 0},
-        {"offset": 2, "role": "blue", "label": "Blue", "default": 0},
-        {"offset": 3, "role": "white", "label": "White", "default": 0},
-        {"offset": 4, "role": "amber", "label": "Amber", "default": 0},
-        {"offset": 5, "role": "uv", "label": "UV", "default": 0}
+        {
+          "offset": 0,
+          "role": "red",
+          "label": "Red",
+          "default": 0
+        },
+        {
+          "offset": 1,
+          "role": "green",
+          "label": "Green",
+          "default": 0
+        },
+        {
+          "offset": 2,
+          "role": "blue",
+          "label": "Blue",
+          "default": 0
+        },
+        {
+          "offset": 3,
+          "role": "white",
+          "label": "White",
+          "default": 0
+        },
+        {
+          "offset": 4,
+          "role": "amber",
+          "label": "Amber",
+          "default": 0
+        },
+        {
+          "offset": 5,
+          "role": "uv",
+          "label": "UV",
+          "default": 0
+        }
       ]
     },
     {
@@ -40,13 +64,48 @@
       "footprint": 7,
       "virtual_dimmer": false,
       "channels": [
-        {"offset": 0, "role": "dimmer", "label": "Dimmer", "default": 0},
-        {"offset": 1, "role": "red", "label": "Red", "default": 0},
-        {"offset": 2, "role": "green", "label": "Green", "default": 0},
-        {"offset": 3, "role": "blue", "label": "Blue", "default": 0},
-        {"offset": 4, "role": "white", "label": "White", "default": 0},
-        {"offset": 5, "role": "amber", "label": "Amber", "default": 0},
-        {"offset": 6, "role": "uv", "label": "UV", "default": 0}
+        {
+          "offset": 0,
+          "role": "dimmer",
+          "label": "Dimmer",
+          "default": 0
+        },
+        {
+          "offset": 1,
+          "role": "red",
+          "label": "Red",
+          "default": 0
+        },
+        {
+          "offset": 2,
+          "role": "green",
+          "label": "Green",
+          "default": 0
+        },
+        {
+          "offset": 3,
+          "role": "blue",
+          "label": "Blue",
+          "default": 0
+        },
+        {
+          "offset": 4,
+          "role": "white",
+          "label": "White",
+          "default": 0
+        },
+        {
+          "offset": 5,
+          "role": "amber",
+          "label": "Amber",
+          "default": 0
+        },
+        {
+          "offset": 6,
+          "role": "uv",
+          "label": "UV",
+          "default": 0
+        }
       ]
     },
     {
@@ -55,14 +114,80 @@
       "footprint": 8,
       "virtual_dimmer": false,
       "channels": [
-        {"offset": 0, "role": "pan_coarse", "label": "Pan Coarse", "default": 128},
-        {"offset": 1, "role": "pan_fine", "label": "Pan Fine", "default": 0},
-        {"offset": 2, "role": "tilt_coarse", "label": "Tilt Coarse", "default": 128},
-        {"offset": 3, "role": "tilt_fine", "label": "Tilt Fine", "default": 0},
-        {"offset": 4, "role": "dimmer", "label": "Dimmer", "default": 0},
-        {"offset": 5, "role": "red", "label": "Red", "default": 255},
-        {"offset": 6, "role": "green", "label": "Green", "default": 255},
-        {"offset": 7, "role": "blue", "label": "Blue", "default": 255}
+        {
+          "offset": 0,
+          "role": "pan_coarse",
+          "label": "Pan Coarse",
+          "default": 128
+        },
+        {
+          "offset": 1,
+          "role": "pan_fine",
+          "label": "Pan Fine",
+          "default": 0
+        },
+        {
+          "offset": 2,
+          "role": "tilt_coarse",
+          "label": "Tilt Coarse",
+          "default": 128
+        },
+        {
+          "offset": 3,
+          "role": "tilt_fine",
+          "label": "Tilt Fine",
+          "default": 0
+        },
+        {
+          "offset": 4,
+          "role": "dimmer",
+          "label": "Dimmer",
+          "default": 0
+        },
+        {
+          "offset": 5,
+          "role": "red",
+          "label": "Red",
+          "default": 255
+        },
+        {
+          "offset": 6,
+          "role": "green",
+          "label": "Green",
+          "default": 255
+        },
+        {
+          "offset": 7,
+          "role": "blue",
+          "label": "Blue",
+          "default": 255
+        }
+      ]
+    },
+    {
+      "id": "rgb_par_3ch",
+      "name": "RGB LED Par (3ch)",
+      "footprint": 3,
+      "virtual_dimmer": true,
+      "channels": [
+        {
+          "offset": 0,
+          "role": "green",
+          "label": "Green",
+          "default": 0
+        },
+        {
+          "offset": 1,
+          "role": "red",
+          "label": "Red",
+          "default": 0
+        },
+        {
+          "offset": 2,
+          "role": "blue",
+          "label": "Blue",
+          "default": 0
+        }
       ]
     }
   ]

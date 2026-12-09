@@ -743,30 +743,5 @@ def create_default_show() -> Show:
     show.fixture_groups = [
         FixtureGroup(id="grp-stage", name="Stage Wash", channel_nums=[2, 3]),
     ]
-    show.cues = [
-        LightCue(
-            number="1",
-            name="House Half & Warm Preset",
-            notes="Pre-show check",
-            fade_time_ms=2000,
-            duration_ms=2000,
-            fixture_states={
-                "1": {"dimmer": 128, "rgbwauv": [], "pan_16bit": None, "tilt_16bit": None, "zone_id": None, "raw_channels": {}},
-                "2": {"dimmer": 180, "rgbwauv": [255, 160, 40, 0, 0, 0], "pan_16bit": None, "tilt_16bit": None, "zone_id": None, "raw_channels": {}},
-                "3": {"dimmer": 150, "rgbwauv": [255, 220, 180, 0, 0, 0], "pan_16bit": 32768, "tilt_16bit": 16384, "zone_id": "zone-cs", "raw_channels": {}},
-            },
-        ),
-        LightCue(
-            number="2",
-            name="Blackout to Blue Wash",
-            notes="On SM GO",
-            fade_time_ms=1500,
-            duration_ms=1500,
-            fixture_states={
-                "1": {"dimmer": 0, "rgbwauv": [], "pan_16bit": None, "tilt_16bit": None, "zone_id": None, "raw_channels": {}},
-                "2": {"dimmer": 255, "rgbwauv": [30, 80, 255, 0, 0, 0], "pan_16bit": None, "tilt_16bit": None, "zone_id": None, "raw_channels": {}},
-                "3": {"dimmer": 220, "rgbwauv": [60, 120, 255, 0, 0, 0], "pan_16bit": 45000, "tilt_16bit": 22000, "zone_id": "zone-podium", "raw_channels": {}},
-            },
-        ),
-    ]
+    show.cues = []
     return show

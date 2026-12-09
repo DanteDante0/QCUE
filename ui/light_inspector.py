@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 from pathlib import Path
@@ -9,7 +10,7 @@ import re
 from typing import Any
 import uuid
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QPointF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -489,6 +490,15 @@ class LightInspectorWidget(QWidget):
         quick_grp_row.addWidget(self.quick_rem_grp_btn)
         patch_layout.addLayout(quick_grp_row)
 
+        patch_io_row = QHBoxLayout()
+        self.export_plot_btn = QPushButton("Export Plot (CSV)...")
+        self.export_backup_btn = QPushButton("Backup Patch (JSON)...")
+        self.import_backup_btn = QPushButton("Import Backup...")
+        patch_io_row.addWidget(self.export_plot_btn)
+        patch_io_row.addWidget(self.export_backup_btn)
+        patch_io_row.addWidget(self.import_backup_btn)
+        patch_layout.addLayout(patch_io_row)
+
         gm_row = QHBoxLayout()
         self.locate_btn = QPushButton("Locate / Highlight")
         self.locate_btn.setCheckable(True)
@@ -627,6 +637,10 @@ class LightInspectorWidget(QWidget):
         self.patch_table.itemChanged.connect(self._on_patch_item_changed)
 
         self.groups_list.currentRowChanged.connect(lambda _r: self._refresh_group_members())
+        self.groups_list.itemClicked.connect(lambda _it: self._select_group_fixtures())
+        self.export_plot_btn.clicked.connect(self._on_export_plot_csv)
+        self.export_backup_btn.clicked.connect(self._on_export_backup_json)
+        self.import_backup_btn.clicked.connect(self._on_import_backup_json)
         self.new_group_btn.clicked.connect(self._create_group)
         self.rename_group_btn.clicked.connect(self._rename_group)
         self.del_group_btn.clicked.connect(self._delete_group)
@@ -686,6 +700,10 @@ class LightInspectorWidget(QWidget):
 
     def bind_show(self, show: Show) -> None:
         self._show = show
+        self._selected_channels = []
+        self.patch_table.blockSignals(True)
+        self.patch_table.clearSelection()
+        self.patch_table.blockSignals(False)
         self._refresh_profile_combo()
         self._refresh_patch_table()
         self._refresh_groups()
@@ -726,8 +744,10 @@ class LightInspectorWidget(QWidget):
         if dlg.exec() == QDialog.Accepted:
             profile = dlg.build_profile()
             self._artnet.register_profile(profile, persist=True)
+            if self._show is not None:
+                self._artnet.configure_from_show(self._show)
             self._refresh_profile_combo(select_id=profile["id"])
-            self._rebuild_extra_channel_sliders()
+            self._on_patch_selection_changed()
             self.show_modified.emit()
 
     def _fixture_groups_for_channel(self, channel_num: int) -> str:
@@ -759,6 +779,8 @@ class LightInspectorWidget(QWidget):
                 self.patch_table.selectRow(0)
         finally:
             self.patch_table.blockSignals(False)
+        if self._show.patch and not self._selected_channels:
+            self._on_patch_selection_changed()
 
     def _on_patch_item_changed(self, item: QTableWidgetItem) -> None:
         if self._show is None or self._locked:
@@ -957,12 +979,19 @@ class LightInspectorWidget(QWidget):
 
     def _select_group_fixtures(self) -> None:
         grp = self._current_group()
-        if grp is None or self._show is None:
+        if grp is None or self._show is None or not grp.channel_nums:
             return
-        self.patch_table.clearSelection()
-        for r, fx in enumerate(self._show.patch):
-            if fx.channel_num in grp.channel_nums:
-                self.patch_table.selectRow(r)
+        sel = self.patch_table.selectionModel()
+        model = self.patch_table.model()
+        self.patch_table.blockSignals(True)
+        try:
+            self.patch_table.clearSelection()
+            for r, fx in enumerate(self._show.patch):
+                if fx.channel_num in grp.channel_nums:
+                    sel.select(model.index(r, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        finally:
+            self.patch_table.blockSignals(False)
+        self._on_patch_selection_changed()
 
     def _refresh_zones(self) -> None:
         while self.zone_row.count():
@@ -1021,6 +1050,20 @@ class LightInspectorWidget(QWidget):
         self._refresh_groups()
         self.show_modified.emit()
 
+    def _selected_fixtures_have_color(self) -> bool:
+        """Return True if any selected fixture's profile has at least one color channel."""
+        if self._show is None or not self._selected_channels:
+            return False
+        color_roles = {"red", "green", "blue", "white", "amber", "uv"}
+        for ch_num in self._selected_channels:
+            fx = next((f for f in self._show.patch if f.channel_num == ch_num), None)
+            prof = self._artnet.profiles.get(fx.profile_id) if fx else None
+            if prof:
+                for ch in prof.get("channels", []):
+                    if str(ch.get("role", "")).lower() in color_roles:
+                        return True
+        return False
+
     def _on_patch_selection_changed(self) -> None:
         if self._show is None:
             return
@@ -1028,6 +1071,9 @@ class LightInspectorWidget(QWidget):
         self._selected_channels = [
             self._show.patch[r].channel_num for r in rows if 0 <= r < len(self._show.patch)
         ]
+        has_color = self._selected_fixtures_have_color()
+        self.hsv_wheel.setVisible(has_color)
+        self.hsv_wheel.setEnabled(has_color)
         self._rebuild_extra_channel_sliders()
         self._load_selected_fixture_into_controls()
         if self.locate_btn.isChecked():
@@ -1113,6 +1159,7 @@ class LightInspectorWidget(QWidget):
                 rgb.append(0)
             for idx, s in enumerate(self._rgbwauv_sliders):
                 s.setValue(max(0, min(255, int(rgb[idx]))))
+            self._sync_wheel_from_rgb(int(rgb[0]), int(rgb[1]), int(rgb[2]))
 
             raw_ch = st.get("raw_channels") or {}
             for offset, (sl, lbl) in self._extra_sliders.items():
@@ -1139,9 +1186,19 @@ class LightInspectorWidget(QWidget):
             self._updating_ui = False
         self._commit_controls_to_cue_and_live()
 
+    def _sync_wheel_from_rgb(self, r: int, g: int, b: int) -> None:
+        r_c, g_c, b_c = max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))
+        if r_c == 0 and g_c == 0 and b_c == 0:
+            self.hsv_wheel.set_hs(0.0, 0.0)
+            return
+        h, s, _v, _a = QColor(r_c, g_c, b_c).getHsvF()
+        self.hsv_wheel.set_hs(0.0 if h < 0.0 else h * 360.0, max(0.0, s))
+
     def _on_slider_edited(self) -> None:
         if self._updating_ui:
             return
+        r, g, b = (self._rgbwauv_sliders[i].value() for i in range(3))
+        self._sync_wheel_from_rgb(r, g, b)
         self._commit_controls_to_cue_and_live()
 
     def _on_stage_pad_moved(self, pan: int, tilt: int) -> None:
@@ -1200,7 +1257,7 @@ class LightInspectorWidget(QWidget):
         return True
 
     def export_patch_and_groups(self, dest_path: str | Path) -> None:
-        """Export patched fixtures, custom profiles, and fixture groups as readable JSON."""
+        """Export patched fixtures, custom profiles, and fixture groups as a re-importable JSON backup."""
         if self._show is None:
             return
         payload = {
@@ -1219,8 +1276,110 @@ class LightInspectorWidget(QWidget):
                 {"id": g.id, "name": g.name, "channel_nums": list(g.channel_nums)}
                 for g in self._show.fixture_groups
             ],
+            "custom_profiles": list(self._show.custom_profiles),
         }
         Path(dest_path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def import_patch_and_groups(self, src_path: str | Path) -> bool:
+        """Import a JSON patch backup (fixtures, groups, and custom profiles) into the current show."""
+        if self._show is None or self._locked:
+            return False
+        raw = json.loads(Path(src_path).read_text(encoding="utf-8"))
+        for cp in raw.get("custom_profiles", []) or []:
+            if isinstance(cp, dict) and cp.get("id"):
+                self._artnet.register_profile(cp, persist=True)
+        new_patch: list[PatchedFixture] = []
+        for item in raw.get("patch", []) or []:
+            new_patch.append(
+                PatchedFixture(
+                    channel_num=int(item["channel_num"]),
+                    label=str(item.get("label", f"Fixture {item['channel_num']}")),
+                    profile_id=str(item.get("profile_id", "generic_dimmer_1ch")),
+                    universe=int(item.get("universe", 1)),
+                    dmx_address=int(item.get("dmx_address", 1)),
+                )
+            )
+        new_groups: list[FixtureGroup] = []
+        for grp in raw.get("fixture_groups", []) or []:
+            new_groups.append(
+                FixtureGroup(
+                    id=str(grp.get("id") or uuid.uuid4().hex[:8]),
+                    name=str(grp.get("name", "Group")),
+                    channel_nums=[int(c) for c in grp.get("channel_nums", [])],
+                )
+            )
+        self._show.patch = new_patch
+        self._show.fixture_groups = new_groups
+        self._artnet.configure_from_show(self._show)
+        self._refresh_profile_combo()
+        self._refresh_patch_table()
+        self._refresh_groups()
+        self._compute_next_free_address()
+        self._on_patch_selection_changed()
+        self.show_modified.emit()
+        return True
+
+    def export_patch_plot_csv(self, dest_path: str | Path) -> None:
+        """Export a comprehensive theater lighting plot table (CSV)."""
+        if self._show is None:
+            return
+        with Path(dest_path).open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(
+                [
+                    "Channel",
+                    "Label",
+                    "Fixture Profile",
+                    "Universe",
+                    "DMX Start",
+                    "DMX End",
+                    "Footprint (Ch)",
+                    "Channel Breakdown",
+                    "Groups",
+                ]
+            )
+            for fx in sorted(self._show.patch, key=lambda f: (f.universe, f.dmx_address, f.channel_num)):
+                prof = self._artnet.profiles.get(fx.profile_id, {})
+                chans = sorted(prof.get("channels", []), key=lambda c: int(c.get("offset", 0)))
+                footprint = max(1, int(prof.get("footprint", len(chans) or 1)))
+                dmx_end = min(512, fx.dmx_address + footprint - 1)
+                breakdown = "; ".join(
+                    f"+{int(c.get('offset', 0)) + 1}:{c.get('role', 'raw')}({c.get('label', '')})"
+                    for c in chans
+                )
+                writer.writerow(
+                    [
+                        fx.channel_num,
+                        fx.label,
+                        prof.get("name", fx.profile_id),
+                        fx.universe,
+                        fx.dmx_address,
+                        dmx_end,
+                        footprint,
+                        breakdown,
+                        self._fixture_groups_for_channel(fx.channel_num),
+                    ]
+                )
+
+    def _on_export_plot_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Theater Plot Table", "lighting_plot.csv", "CSV (*.csv)")
+        if path:
+            self.export_patch_plot_csv(path)
+
+    def _on_export_backup_json(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Patch Backup", "lighting_patch_backup.json", "JSON (*.json)")
+        if path:
+            self.export_patch_and_groups(path)
+
+    def _on_import_backup_json(self) -> None:
+        if self._locked:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Import Patch Backup", "", "JSON (*.json)")
+        if path:
+            try:
+                self.import_patch_and_groups(path)
+            except Exception as exc:
+                QMessageBox.warning(self, "Import Patch Failed", str(exc))
 
 
 class FixturesGroupsDialog(QDialog):

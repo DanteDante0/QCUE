@@ -132,6 +132,7 @@ class DragDropAndTranscodeTests(unittest.TestCase):
 
             # Verify reorder command works when unlocked
             win._set_show_locked(False)
+            win._add_cue("wait")
             first_id = win.engine.show.cues[0].id
             win._on_move_cue_requested(0, 2)
             self.assertEqual(win.engine.show.cues[2].id, first_id)

@@ -67,8 +67,13 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
         self.assertGreaterEqual(win.surface_editor.blend_combo.findText("screen"), 0)
 
         # Distinct highlighting: standby vs running vs paused
+        win._add_cue("light")
+        win._add_cue("light")
         c0 = win.engine.show.cues[0]
         c1 = win.engine.show.cues[1]
+        c0.duration_ms = 2000
+        c1.duration_ms = 2000
+        win.engine.set_standby(c0.id)
         bg_standby = win.cue_model.data(win.cue_model.index(0, 1), Qt.BackgroundRole)
         win.engine.go()
         bg_running = win.cue_model.data(win.cue_model.index(0, 1), Qt.BackgroundRole)

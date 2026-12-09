@@ -2,6 +2,14 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.6] - 2026-12-09
+### Fixed & Added
+- **Color Wheel Sync & Dimmer Hiding (`ui/light_inspector.py`):** Synced `hsv_wheel` from the selected fixture's RGB values (and on RGB slider edits), and hid/disabled `hsv_wheel` when only single-channel dimmers or non-color fixtures are selected.
+- **Fixture Group Multi-Select & Color Wheel (`ui/light_inspector.py`):** Fixed `_select_group_fixtures()` to use `QItemSelectionModel.Select | QItemSelectionModel.Rows` (instead of `selectRow()` overwriting previous rows) and wired `groups_list.itemClicked` so selecting a group targets all fixtures in the group.
+- **Reordered Profile Role Routing (`core/artnet.py`, `ui/light_inspector.py`):** Prioritized standard roles (`dimmer`, `color`, `pan`/`tilt`) over stale `raw_channels` offsets in `_extract_target_role_value()` and refreshed Art-Net + inspector controls after editing a fixture profile.
+- **Theater Plot Export (CSV) & Patch Backup Export/Import (`ui/light_inspector.py`):** Added `Export Plot (CSV)...` (`export_patch_plot_csv()`), `Backup Patch (JSON)...` (`export_patch_and_groups()` with `custom_profiles`), and `Import Backup...` (`import_patch_and_groups()`).
+- **Removed Prebuilt Light Cues (`core/show_model.py`):** `create_default_show()` now starts with an empty cue list instead of 2 prebuilt `LightCue`s.
+
 ## [1.14.5] - 2026-12-09
 ### Fixed & Added
 - **Light Patch Label Persistence (`ui/light_inspector.py`):** Connected `patch_table.itemChanged` (with `blockSignals` during table refresh) so inline edits to fixture `Label`, `Univ`, and `DMX` persist in `Show.patch` when other instruments are removed.

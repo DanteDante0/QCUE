@@ -101,6 +101,8 @@ class GroupingTimelinePlaylistTests(unittest.TestCase):
 
         _app = QApplication.instance() or QApplication([])
         win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        win._add_cue("wait")
+        win._add_cue("wait")
 
         orig_rows = win.cue_model.rowCount()
         self.assertGreaterEqual(orig_rows, 2)
@@ -154,6 +156,8 @@ class GroupingTimelinePlaylistTests(unittest.TestCase):
 
         _app = QApplication.instance() or QApplication([])
         win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
+        win._add_cue("wait")
+        win._add_cue("wait")
 
         # Create empty GroupCue and drop cue 0 inside it
         grp = GroupCue(number="90", name="DropTarget")

@@ -445,14 +445,6 @@ class ArtNetEngine:
     def _extract_target_role_value(
         self, state: dict[str, Any], role: str, offset: int
     ) -> int | None:
-        raw_channels = state.get("raw_channels") or {}
-        if str(offset) in raw_channels:
-            return max(0, min(255, int(raw_channels[str(offset)])))
-
-        extra_channels = state.get("extra_channels") or {}
-        if role in extra_channels:
-            return max(0, min(255, int(extra_channels[role])))
-
         if role in DIMMER_ROLES and state.get("dimmer") is not None:
             return max(0, min(255, int(state["dimmer"])))
 
@@ -471,6 +463,14 @@ class ArtNetEngine:
             return split_16bit(state["tilt_16bit"])[0]
         if role == "tilt_fine" and state.get("tilt_16bit") is not None:
             return split_16bit(state["tilt_16bit"])[1]
+
+        raw_channels = state.get("raw_channels") or {}
+        if str(offset) in raw_channels:
+            return max(0, min(255, int(raw_channels[str(offset)])))
+
+        extra_channels = state.get("extra_channels") or {}
+        if role in extra_channels:
+            return max(0, min(255, int(extra_channels[role])))
         return None
 
     def evaluate_frame(self, now_ns: int | None = None) -> dict[int, bytearray]:

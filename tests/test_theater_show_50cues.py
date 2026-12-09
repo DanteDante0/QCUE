@@ -175,7 +175,7 @@ class TheaterShow50CueTests(unittest.TestCase):
 
         for ctype in ("audio", "video", "text", "light", "fade", "devamp", "group"):
             win._add_cue(ctype)
-        self.assertGreaterEqual(len(win.engine.show.cues), 9)
+        self.assertGreaterEqual(len(win.engine.show.cues), 7)
 
         # Switch across all 4 inspector tabs cleanly
         for tab_idx in range(4):
