@@ -357,14 +357,22 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         self.assertEqual(li._dimmer_slider.value(), 0)
         self.assertTrue(hasattr(li, "quick_new_grp_btn"))
 
-        # 7. Esc panic -> ` cancel_panic restores active LightCue & dimmer scale
+        # 7. Esc panic -> ` cancel_panic restores active LightCue, dimmer scale, & AudioEngine panic tails
+        from core.show_model import AudioCue
+        from media.audio_engine import _AudioPipelineHandle
+
+        ac = AudioCue(number="71", name="AudPanic", duration_ms=5000)
+        win.audio._handles[ac.id] = _AudioPipelineHandle(cue=ac, pipeline_str="fakesink", state="PLAYING", current_db=-3.0)
         win.engine.trigger_out_of_band(lc.id)
         self.assertEqual(win.engine.panic(), "fade_out")
         self.assertTrue(win.artnet._panic_active)
+        self.assertEqual(len(win.audio._panic_tails), 1)
         self.assertTrue(win.engine.cancel_panic())
         self.assertFalse(win.artnet._panic_active)
         self.assertEqual(win.artnet._panic_dimmer_scale, 1.0)
         self.assertEqual(win.engine.get_state(lc.id), CueState.RUNNING)
+        self.assertIn(ac.id, win.audio._handles)
+        self.assertAlmostEqual(win.audio._handles[ac.id].current_db, -3.0, delta=0.1)
         win.engine.stop_cue(lc.id)
         win.close()
 

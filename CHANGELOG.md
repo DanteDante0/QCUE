@@ -2,6 +2,10 @@
 
 All notable changes to QCue are documented in this file.
 
+## [1.14.10] - 2026-12-09
+### Fixed
+- **Audio Unpanic `AttributeError` (`media/audio_engine.py`):** Fixed `h.cue_id` -> `h.cue.id` in `AudioEngine.cancel_panic()` so pressing `` ` `` to cancel Panic restores audio handles without raising `AttributeError`.
+
 ## [1.14.9] - 2026-12-09
 ### Fixed
 - **Waveform `NameError: name 'np' is not defined` (`ui/waveform_widget.py`):** Added the missing `import numpy as np` in `ui/waveform_widget.py` so `WaveformWidget.paintEvent()` renders audio and video waveforms without crashing.
