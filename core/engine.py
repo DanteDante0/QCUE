@@ -557,7 +557,7 @@ class CueEngine:
                     rt.phase_start_ns = now_ns - int(((cur_pos - start_ms) / rate) * 1_000_000)
         elif isinstance(cue, VideoCue):
             if self._video is not None:
-                self._video.start_video_cue(cue, audition=rt.audition)
+                self._video.start_video_cue(cue, audition=self._audition_mode)
             if self._audio is not None:
                 self._audio.start_cue(cue, audition=self._audition_mode)
                 cur_pos = self._audio.query_position_ms(cue.id)
@@ -567,10 +567,10 @@ class CueEngine:
                     rt.phase_start_ns = now_ns - int(((cur_pos - start_ms) / rate) * 1_000_000)
         elif isinstance(cue, ImageCue):
             if self._video is not None:
-                self._video.start_image_cue(cue, audition=rt.audition)
+                self._video.start_image_cue(cue, audition=self._audition_mode)
         elif isinstance(cue, TextCue):
             if self._video is not None:
-                self._video.start_text_cue(cue, audition=rt.audition)
+                self._video.start_text_cue(cue, audition=self._audition_mode)
         elif isinstance(cue, FadeCue):
             self._execute_fade_cue(cue)
         elif isinstance(cue, DevampCue):
