@@ -92,24 +92,64 @@ class MeshCanvas(QWidget):
     """Interactive draggable N x M vertex mesh editor."""
 
     mesh_changed = Signal()
+    zoom_changed = Signal(float)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setMinimumSize(200, 120)
         self._surface: ProjectionSurface | None = None
         self._drag_rc: tuple[int, int] | None = None
+        self._zoom: float = 1.0
+        self._pan_x: float = 0.0
+        self._pan_y: float = 0.0
+        self._panning: bool = False
+        self._pan_last_pos: QPointF | None = None
+        self.setToolTip(
+            "Drag vertices (can drag outside the projector frame). "
+            "Scroll/wheel to zoom (0.25x–4.0x); right-drag or middle-drag to pan; double-click to reset view."
+        )
 
     def set_surface(self, surface: ProjectionSurface | None) -> None:
         self._surface = surface
         self.update()
 
+    def set_zoom(self, zoom: float) -> None:
+        self._zoom = max(0.25, min(4.0, float(zoom)))
+        self.zoom_changed.emit(self._zoom)
+        self.update()
+
+    def reset_view(self) -> None:
+        self._zoom = 1.0
+        self._pan_x = 0.0
+        self._pan_y = 0.0
+        self.zoom_changed.emit(self._zoom)
+        self.update()
+
+    def _norm_to_px(self, nx: float, ny: float) -> tuple[float, float]:
+        base = self.rect().adjusted(10, 10, -10, -10)
+        cx, cy = base.center().x(), base.center().y()
+        px = cx + (nx - 0.5 - self._pan_x) * max(1.0, float(base.width())) * self._zoom
+        py = cy + (ny - 0.5 - self._pan_y) * max(1.0, float(base.height())) * self._zoom
+        return px, py
+
+    def _px_to_norm(self, px: float, py: float) -> tuple[float, float]:
+        base = self.rect().adjusted(10, 10, -10, -10)
+        cx, cy = base.center().x(), base.center().y()
+        nx = 0.5 + self._pan_x + (px - cx) / max(1.0, float(base.width()) * self._zoom)
+        ny = 0.5 + self._pan_y + (py - cy) / max(1.0, float(base.height()) * self._zoom)
+        return nx, ny
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = self.rect().adjusted(10, 10, -10, -10)
         painter.fillRect(self.rect(), QColor("#040605"))
-        painter.setPen(QPen(QColor("#1F2A22"), 1))
-        painter.drawRect(rect)
+
+        # Projector output perimeter (0..1 normalized stage bounds)
+        x0, y0 = self._norm_to_px(0.0, 0.0)
+        x1, y1 = self._norm_to_px(1.0, 1.0)
+        stage_pen = QPen(QColor("#2E4435"), 1.5, Qt.DashLine if self._zoom < 0.99 else Qt.SolidLine)
+        painter.setPen(stage_pen)
+        painter.drawRect(int(round(x0)), int(round(y0)), int(round(x1 - x0)), int(round(y1 - y0)))
         if self._surface is None:
             return
 
@@ -118,30 +158,20 @@ class MeshCanvas(QWidget):
         for r in range(len(grid)):
             for c in range(len(grid[r])):
                 p = grid[r][c]
-                px = rect.left() + p["x"] * rect.width()
-                py = rect.top() + p["y"] * rect.height()
+                px, py = self._norm_to_px(p["x"], p["y"])
                 if c + 1 < len(grid[r]):
                     pn = grid[r][c + 1]
-                    painter.drawLine(
-                        int(px),
-                        int(py),
-                        int(rect.left() + pn["x"] * rect.width()),
-                        int(rect.top() + pn["y"] * rect.height()),
-                    )
+                    nx, ny = self._norm_to_px(pn["x"], pn["y"])
+                    painter.drawLine(int(round(px)), int(round(py)), int(round(nx)), int(round(ny)))
                 if r + 1 < len(grid):
                     pb = grid[r + 1][c]
-                    painter.drawLine(
-                        int(px),
-                        int(py),
-                        int(rect.left() + pb["x"] * rect.width()),
-                        int(rect.top() + pb["y"] * rect.height()),
-                    )
+                    bx, by = self._norm_to_px(pb["x"], pb["y"])
+                    painter.drawLine(int(round(px)), int(round(py)), int(round(bx)), int(round(by)))
 
         for r in range(len(grid)):
             for c in range(len(grid[r])):
                 p = grid[r][c]
-                px = rect.left() + p["x"] * rect.width()
-                py = rect.top() + p["y"] * rect.height()
+                px, py = self._norm_to_px(p["x"], p["y"])
                 is_dragged = self._drag_rc == (r, c)
                 painter.setBrush(QBrush(QColor("#FFD166" if is_dragged else "#50C878")))
                 painter.setPen(QPen(QColor("#000000"), 1.5))
@@ -150,14 +180,18 @@ class MeshCanvas(QWidget):
     def mousePressEvent(self, event) -> None:
         if self._surface is None:
             return
-        rect = self.rect().adjusted(10, 10, -10, -10)
         pos = event.position()
+        if event.button() in (Qt.RightButton, Qt.MiddleButton) or (
+            event.button() == Qt.LeftButton and (event.modifiers() & Qt.AltModifier)
+        ):
+            self._panning = True
+            self._pan_last_pos = pos
+            return
         best_rc: tuple[int, int] | None = None
         best_dist = 14.0
         for r, row in enumerate(self._surface.control_points):
             for c, pt in enumerate(row):
-                px = rect.left() + pt["x"] * rect.width()
-                py = rect.top() + pt["y"] * rect.height()
+                px, py = self._norm_to_px(pt["x"], pt["y"])
                 d = math.hypot(pos.x() - px, pos.y() - py)
                 if d <= best_dist:
                     best_dist = d
@@ -167,12 +201,21 @@ class MeshCanvas(QWidget):
             self.update()
 
     def mouseMoveEvent(self, event) -> None:
+        pos = event.position()
+        if self._panning and self._pan_last_pos is not None:
+            base = self.rect().adjusted(10, 10, -10, -10)
+            dx = (pos.x() - self._pan_last_pos.x()) / max(1.0, float(base.width()) * self._zoom)
+            dy = (pos.y() - self._pan_last_pos.y()) / max(1.0, float(base.height()) * self._zoom)
+            self._pan_x = max(-3.0, min(3.0, self._pan_x - dx))
+            self._pan_y = max(-3.0, min(3.0, self._pan_y - dy))
+            self._pan_last_pos = pos
+            self.update()
+            return
         if self._surface is None or self._drag_rc is None:
             return
-        rect = self.rect().adjusted(10, 10, -10, -10)
-        pos = event.position()
-        nx = max(0.0, min(1.0, (pos.x() - rect.left()) / max(1.0, rect.width())))
-        ny = max(0.0, min(1.0, (pos.y() - rect.top()) / max(1.0, rect.height())))
+        nx, ny = self._px_to_norm(pos.x(), pos.y())
+        nx = max(-3.0, min(4.0, nx))
+        ny = max(-3.0, min(4.0, ny))
         r, c = self._drag_rc
         self._surface.control_points[r][c]["x"] = round(nx, 4)
         self._surface.control_points[r][c]["y"] = round(ny, 4)
@@ -181,7 +224,32 @@ class MeshCanvas(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         self._drag_rc = None
+        self._panning = False
+        self._pan_last_pos = None
         self.update()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.reset_view()
+
+    def wheelEvent(self, event) -> None:
+        delta = event.angleDelta().y()
+        if delta == 0:
+            delta = event.pixelDelta().y()
+        if delta == 0:
+            return
+        factor = 1.12 if delta > 0 else (1.0 / 1.12)
+        pos = event.position()
+        nx_before, ny_before = self._px_to_norm(pos.x(), pos.y())
+        new_zoom = max(0.25, min(4.0, self._zoom * factor))
+        if abs(new_zoom - self._zoom) < 1e-6:
+            return
+        self._zoom = new_zoom
+        nx_after, ny_after = self._px_to_norm(pos.x(), pos.y())
+        self._pan_x = max(-3.0, min(3.0, self._pan_x + (nx_before - nx_after)))
+        self._pan_y = max(-3.0, min(3.0, self._pan_y + (ny_before - ny_after)))
+        self.zoom_changed.emit(self._zoom)
+        self.update()
+        event.accept()
 
 
 class SurfaceEditorWidget(QWidget):
@@ -232,17 +300,40 @@ class SurfaceEditorWidget(QWidget):
         self.add_col_btn = QPushButton("+ Col")
         self.reset_mesh_btn = QPushButton("Reset 2x2")
         self.test_grid_chk = QCheckBox("Test Pattern")
+        self.mesh_zoom_out_btn = QPushButton("−")
+        self.mesh_zoom_out_btn.setMaximumWidth(26)
+        self.mesh_zoom_out_btn.setToolTip("Zoom out mesh canvas (drag points outside perimeter)")
+        self.mesh_zoom_reset_btn = QPushButton("100%")
+        self.mesh_zoom_reset_btn.setMaximumWidth(48)
+        self.mesh_zoom_reset_btn.setToolTip("Reset mesh canvas zoom & pan")
+        self.mesh_zoom_in_btn = QPushButton("+")
+        self.mesh_zoom_in_btn.setMaximumWidth(26)
+        self.mesh_zoom_in_btn.setToolTip("Zoom in mesh canvas for fine vertex control")
 
         for w in (self.surface_combo, QLabel("Out:"), self.display_combo, self.refresh_disp_btn, self.blackout_disp_btn):
             surf_top1.addWidget(w)
         surf_top1.addStretch(1)
-        for w in (self.add_row_btn, self.add_col_btn, self.reset_mesh_btn, self.test_grid_chk):
+        for w in (
+            self.add_row_btn,
+            self.add_col_btn,
+            self.reset_mesh_btn,
+            self.test_grid_chk,
+            self.mesh_zoom_out_btn,
+            self.mesh_zoom_reset_btn,
+            self.mesh_zoom_in_btn,
+        ):
             surf_top2.addWidget(w)
         surf_top2.addStretch(1)
         mesh_layout.addLayout(surf_top1)
         mesh_layout.addLayout(surf_top2)
 
         self.mesh_canvas = MeshCanvas()
+        self.mesh_zoom_out_btn.clicked.connect(lambda: self.mesh_canvas.set_zoom(self.mesh_canvas._zoom / 1.25))
+        self.mesh_zoom_in_btn.clicked.connect(lambda: self.mesh_canvas.set_zoom(self.mesh_canvas._zoom * 1.25))
+        self.mesh_zoom_reset_btn.clicked.connect(self.mesh_canvas.reset_view)
+        self.mesh_canvas.zoom_changed.connect(
+            lambda z: self.mesh_zoom_reset_btn.setText(f"{int(round(z * 100))}%")
+        )
         mesh_layout.addWidget(self.mesh_canvas, 1)
 
         blend_row = QHBoxLayout()
