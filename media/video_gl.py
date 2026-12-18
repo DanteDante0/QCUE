@@ -1295,6 +1295,38 @@ def _draw_image_warped_to_surface(
         painter.restore()
         return
 
+    if rows == 2 and cols == 2:
+        p00, p01 = grid[0][0], grid[0][1]
+        p10, p11 = grid[1][0], grid[1][1]
+        iw, ih = float(img.width()), float(img.height())
+        s_poly = QPolygonF([
+            QPointF(p00["u"] * iw, p00["v"] * ih),
+            QPointF(p01["u"] * iw, p01["v"] * ih),
+            QPointF(p11["u"] * iw, p11["v"] * ih),
+            QPointF(p10["u"] * iw, p10["v"] * ih),
+        ])
+        d_pts = [
+            QPointF(rect.left() + p00["x"] * rect.width(), rect.top() + p00["y"] * rect.height()),
+            QPointF(rect.left() + p01["x"] * rect.width(), rect.top() + p01["y"] * rect.height()),
+            QPointF(rect.left() + p11["x"] * rect.width(), rect.top() + p11["y"] * rect.height()),
+            QPointF(rect.left() + p10["x"] * rect.width(), rect.top() + p10["y"] * rect.height()),
+        ]
+        cross_signs = []
+        for i in range(4):
+            a, b, c = d_pts[i], d_pts[(i + 1) % 4], d_pts[(i + 2) % 4]
+            cross = (b.x() - a.x()) * (c.y() - b.y()) - (b.y() - a.y()) * (c.x() - b.x())
+            cross_signs.append(cross)
+        is_convex = all(cr > 1e-3 for cr in cross_signs) or all(cr < -1e-3 for cr in cross_signs)
+        if is_convex:
+            xform = QTransform()
+            if QTransform.quadToQuad(s_poly, QPolygonF(d_pts), xform):
+                painter.save()
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                painter.setTransform(xform, True)
+                painter.drawImage(0, 0, img)
+                painter.restore()
+                return
+
     # Subdivide each mesh cell into 4x4 micro-quads (capped at 17x17) so piecewise-affine
     # triangle warping stays smooth without polygonal kinks or projective 1/q blowup.
     sub_rows = min(17, (rows - 1) * 4 + 1)
