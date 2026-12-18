@@ -66,7 +66,7 @@ except ImportError:
     OPENGL_AVAILABLE = False
 
 
-VIGNETTE_STYLES = ("radial_ellipse", "rounded_rect", "linear_sides", "soft_oval")
+VIGNETTE_STYLES = ("linear_sides", "rounded_rect", "soft_oval")
 BLEND_MODES = ("normal", "screen", "additive", "multiply")
 
 
@@ -375,7 +375,7 @@ def render_vignette_mask(
     if vignette:
         cfg.update(vignette)
 
-    style = str(cfg.get("style", "radial_ellipse"))
+    style = str(cfg.get("style", "linear_sides"))
     size = max(0.05, min(1.0, float(cfg.get("size", 0.82))))
     w_scale = max(0.15, min(1.0, float(cfg.get("width_scale", 1.0))))
     h_scale = max(0.15, min(1.0, float(cfg.get("height_scale", 1.0))))

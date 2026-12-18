@@ -932,7 +932,10 @@ class SurfaceEditorWidget(QWidget):
             v.update(surf.vignette or {})
             sides = v.get("sides") or {}
             self.vig_enable_chk.setChecked(bool(v.get("enabled", False)))
-            self.vig_style_combo.setCurrentText(str(v.get("style", "radial_ellipse")))
+            v_style = str(v.get("style", "linear_sides"))
+            if v_style == "radial_ellipse":
+                v_style = "soft_oval"
+            self.vig_style_combo.setCurrentText(v_style)
             self.vig_size_sl.setValue(int(round(float(v.get("size", 0.82)) * 100)))
             self.vig_width_sl.setValue(int(round(float(v.get("width_scale", 1.0)) * 100)))
             self.vig_height_sl.setValue(int(round(float(v.get("height_scale", 1.0)) * 100)))
