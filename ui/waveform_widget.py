@@ -1240,6 +1240,11 @@ class AudioInspectorWidget(QWidget):
         top_bar2 = QHBoxLayout()
         self.browse_btn = QPushButton("Load Audio...")
         self.bus_combo = QComboBox()
+        self.bus_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.bus_combo.setMinimumWidth(110)
+        self.bus_combo.setToolTip(
+            "Primary output bus for this cue. Map buses to hardware outputs & per-bus send sliders in the 'Sends & Routing' tab."
+        )
         self.rate_spin = QDoubleSpinBox()
         self.rate_spin.setRange(0.25, 4.0)
         self.rate_spin.setSingleStep(0.05)
@@ -1698,7 +1703,9 @@ class AudioInspectorWidget(QWidget):
         primary_bus = self._cue.output_bus if is_audio else "Main L/R"
         send_buses = [b for b in self._show.settings.audio_buses.keys() if b != primary_bus]
         if not send_buses:
-            self.sends_layout.addWidget(QLabel("Add an extra Bus below to enable mix sends."))
+            hint = QLabel("Primary bus is selected in 'Bus:'. Click '+ Bus' below to add extra outputs with per-channel level sliders.")
+            hint.setWordWrap(True)
+            self.sends_layout.addWidget(hint)
         else:
             for bname in send_buses:
                 entry = sends_by_bus.get(bname, {"bus": bname, "enabled": False, "gain_db": -6.0})
@@ -1722,7 +1729,9 @@ class AudioInspectorWidget(QWidget):
         dev_ids = {d[0] for d in self._available_devices}
         for bname, assigned_dev in self._show.settings.audio_buses.items():
             combo = QComboBox()
-            combo.setMinimumWidth(140)
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(22)
+            combo.setMinimumWidth(180)
             for dev_id, label in self._available_devices:
                 combo.addItem(label, dev_id)
             if assigned_dev and assigned_dev not in dev_ids:

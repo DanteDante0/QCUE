@@ -1600,7 +1600,16 @@ class ShowCueMainWindow(QMainWindow):
 
     def _stop_selected(self) -> None:
         cue = self._selected_cue()
-        if cue:
+        active_states = (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT)
+        if cue and self.engine.get_state(cue.id) in active_states:
+            self.engine.stop_cue(cue.id)
+            return
+        stopped_any = False
+        for cid in list(self.engine.active_cue_ids()):
+            if self.engine.get_state(cid) in active_states:
+                self.engine.stop_cue(cid)
+                stopped_any = True
+        if not stopped_any and cue:
             self.engine.stop_cue(cue.id)
 
     def _pause_selected(self) -> None:
