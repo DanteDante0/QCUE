@@ -442,13 +442,13 @@ def default_vignette() -> dict[str, Any]:
     """Default vignette configuration for a ProjectionSurface."""
     return {
         "enabled": False,
-        "style": "radial_ellipse",  # radial_ellipse | rounded_rect | linear_sides | soft_oval
-        "size": 0.82,
+        "style": "linear_sides",  # radial_ellipse | rounded_rect | linear_sides | soft_oval
+        "size": 0.90,
         "width_scale": 1.0,
         "height_scale": 1.0,
         "sides": {"left": 0.15, "right": 0.15, "top": 0.15, "bottom": 0.15},
-        "depth": 0.85,
-        "softness": 0.35,
+        "depth": 1.0,
+        "softness": 0.20,
     }
 
 
