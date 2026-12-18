@@ -45,7 +45,7 @@ from media.video_gl import (
     VideoStageManager,
     subdivide_grid_axis,
 )
-from ui.slider_utils import enable_right_click_reset
+from ui.slider_utils import enable_right_click_reset, make_toggle_button
 
 
 class MediaDropButton(QPushButton):
@@ -300,7 +300,7 @@ class SurfaceEditorWidget(QWidget):
         self.add_row_btn = QPushButton("+ Row")
         self.add_col_btn = QPushButton("+ Col")
         self.reset_mesh_btn = QPushButton("Reset 2x2")
-        self.test_grid_chk = QCheckBox("Test Pattern")
+        self.test_grid_chk = make_toggle_button("Test Pattern")
         self.mesh_zoom_out_btn = QPushButton("−")
         self.mesh_zoom_out_btn.setMaximumWidth(26)
         self.mesh_zoom_out_btn.setToolTip("Zoom out mesh canvas (drag points outside perimeter)")
@@ -356,7 +356,7 @@ class SurfaceEditorWidget(QWidget):
         vig_layout = QFormLayout(vig_tab)
         vig_layout.setContentsMargins(6, 6, 6, 6)
         vig_layout.setSpacing(4)
-        self.vig_enable_chk = QCheckBox("Enable Vignette")
+        self.vig_enable_chk = make_toggle_button("Enable Vignette")
         self.vig_style_combo = QComboBox()
         self.vig_style_combo.addItems(list(VIGNETTE_STYLES))
         self.vig_size_sl = self._make_pct_slider(10, 100, 82)
@@ -407,7 +407,7 @@ class SurfaceEditorWidget(QWidget):
         )
         g_xform_layout.addRow(g_banner)
 
-        self.g_lock_ratio_chk = QCheckBox("Lock Aspect Ratio")
+        self.g_lock_ratio_chk = make_toggle_button("Lock Aspect Ratio")
         self.g_lock_ratio_chk.setChecked(True)
         self.g_reset_xform_btn = QPushButton("Reset Global Transform & Crop")
 
@@ -424,8 +424,8 @@ class SurfaceEditorWidget(QWidget):
         self.g_rotate_sl = self._make_pct_slider(-180, 180, 0)
         g_rot_row, self.g_rotate_lbl = self._slider_with_label(self.g_rotate_sl, "°")
 
-        self.g_flip_h_chk = QCheckBox("Flip H")
-        self.g_flip_v_chk = QCheckBox("Flip V")
+        self.g_flip_h_chk = make_toggle_button("Flip H")
+        self.g_flip_v_chk = make_toggle_button("Flip V")
 
         self.g_crop_top_sl = self._make_pct_slider(0, 48, 0)
         g_ct_row, self.g_crop_top_lbl = self._slider_with_label(self.g_crop_top_sl, "%")
@@ -469,10 +469,10 @@ class SurfaceEditorWidget(QWidget):
         )
         g_fx_layout.addRow(g_fx_banner)
 
-        self.g_fx_bw_chk = QCheckBox("Black & White")
-        self.g_fx_sepia_chk = QCheckBox("Sepia")
-        self.g_fx_invert_chk = QCheckBox("Invert")
-        self.g_fx_colorize_chk = QCheckBox("Colorize")
+        self.g_fx_bw_chk = make_toggle_button("Black & White")
+        self.g_fx_sepia_chk = make_toggle_button("Sepia")
+        self.g_fx_invert_chk = make_toggle_button("Invert")
+        self.g_fx_colorize_chk = make_toggle_button("Colorize")
         self._g_fx_colorize_hex = "#FF9900"
         self.g_fx_colorize_btn = QPushButton("Global Tint")
         self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
@@ -586,10 +586,12 @@ class SurfaceEditorWidget(QWidget):
         xform_layout.setContentsMargins(6, 6, 6, 6)
         xform_layout.setSpacing(4)
 
-        self.lock_ratio_chk = QCheckBox("Lock Aspect Ratio")
+        self.lock_ratio_chk = make_toggle_button("Lock Aspect Ratio")
         self.lock_ratio_chk.setChecked(True)
-        self.bypass_global_chk = QCheckBox("Bypass Global (Transform & Filters)")
-        self.bypass_global_chk.setToolTip("Skip Global Transform & Global Filters for this cue")
+        self.bypass_global_chk = make_toggle_button(
+            "Bypass Global (Transform & Filters)",
+            "Skip Global Transform & Global Filters for this cue",
+        )
         self.reset_xform_btn = QPushButton("Reset Transform & Crop")
 
         self.trans_x_sl = self._make_pct_slider(-100, 100, 0)
@@ -605,8 +607,8 @@ class SurfaceEditorWidget(QWidget):
         self.rotate_sl = self._make_pct_slider(-180, 180, 0)
         rotate_row, self.rotate_lbl = self._slider_with_label(self.rotate_sl, "°")
 
-        self.flip_h_chk = QCheckBox("Flip H")
-        self.flip_v_chk = QCheckBox("Flip V")
+        self.flip_h_chk = make_toggle_button("Flip H")
+        self.flip_v_chk = make_toggle_button("Flip V")
 
         self.crop_top_sl = self._make_pct_slider(0, 48, 0)
         crop_t_row, self.crop_top_lbl = self._slider_with_label(self.crop_top_sl, "%")
@@ -640,10 +642,10 @@ class SurfaceEditorWidget(QWidget):
         fx_layout.setContentsMargins(6, 6, 6, 6)
         fx_layout.setSpacing(4)
 
-        self.fx_bw_chk = QCheckBox("Black & White")
-        self.fx_sepia_chk = QCheckBox("Sepia")
-        self.fx_invert_chk = QCheckBox("Invert")
-        self.fx_colorize_chk = QCheckBox("Colorize")
+        self.fx_bw_chk = make_toggle_button("Black & White")
+        self.fx_sepia_chk = make_toggle_button("Sepia")
+        self.fx_invert_chk = make_toggle_button("Invert")
+        self.fx_colorize_chk = make_toggle_button("Colorize")
         self._fx_colorize_hex = "#FF9900"
         self.fx_colorize_btn = QPushButton("Tint Color")
         self.fx_colorize_btn.setStyleSheet(f"background-color: {self._fx_colorize_hex}; color: #000000;")
@@ -1091,14 +1093,27 @@ class SurfaceEditorWidget(QWidget):
         self.fx_gain_lbl.setText(f"{self.fx_gain_sl.value()}%")
 
     def _pick_colorize_tint(self) -> None:
-        col = QColorDialog.getColor(QColor(self._fx_colorize_hex), self, "Select Colorize Tint")
-        if col.isValid():
+        prev_hex = self._fx_colorize_hex
+        prev_checked = self.fx_colorize_chk.isChecked()
+
+        def _apply(col: QColor) -> None:
+            if not col.isValid():
+                return
             self._fx_colorize_hex = col.name()
             self.fx_colorize_btn.setStyleSheet(f"background-color: {self._fx_colorize_hex}; color: #000000;")
             if not self.fx_colorize_chk.isChecked():
                 self.fx_colorize_chk.setChecked(True)
             else:
                 self._on_cue_props_changed()
+
+        dlg = QColorDialog(QColor(prev_hex), self)
+        dlg.setWindowTitle("Select Colorize Tint")
+        dlg.currentColorChanged.connect(_apply)
+        if dlg.exec() != QColorDialog.Accepted:
+            self._fx_colorize_hex = prev_hex
+            self.fx_colorize_btn.setStyleSheet(f"background-color: {prev_hex}; color: #000000;")
+            self.fx_colorize_chk.setChecked(prev_checked)
+            self._on_cue_props_changed()
 
     def _reset_color_filters(self) -> None:
         self._updating = True
@@ -1270,14 +1285,27 @@ class SurfaceEditorWidget(QWidget):
         self.g_fx_gain_lbl.setText(f"{self.g_fx_gain_sl.value()}%")
 
     def _pick_global_colorize_tint(self) -> None:
-        col = QColorDialog.getColor(QColor(self._g_fx_colorize_hex), self, "Select Global Colorize Tint")
-        if col.isValid():
+        prev_hex = self._g_fx_colorize_hex
+        prev_checked = self.g_fx_colorize_chk.isChecked()
+
+        def _apply(col: QColor) -> None:
+            if not col.isValid():
+                return
             self._g_fx_colorize_hex = col.name()
             self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
             if not self.g_fx_colorize_chk.isChecked():
                 self.g_fx_colorize_chk.setChecked(True)
             else:
                 self._apply_global_filters()
+
+        dlg = QColorDialog(QColor(prev_hex), self)
+        dlg.setWindowTitle("Select Global Colorize Tint")
+        dlg.currentColorChanged.connect(_apply)
+        if dlg.exec() != QColorDialog.Accepted:
+            self._g_fx_colorize_hex = prev_hex
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {prev_hex}; color: #000000;")
+            self.g_fx_colorize_chk.setChecked(prev_checked)
+            self._apply_global_filters()
 
     def _reset_global_filters(self) -> None:
         self._updating = True
@@ -1412,14 +1440,27 @@ class SurfaceEditorWidget(QWidget):
         self.g_fx_gain_lbl.setText(f"{self.g_fx_gain_sl.value()}%")
 
     def _pick_global_colorize_tint(self) -> None:
-        col = QColorDialog.getColor(QColor(self._g_fx_colorize_hex), self, "Select Global Colorize Tint")
-        if col.isValid():
+        prev_hex = self._g_fx_colorize_hex
+        prev_checked = self.g_fx_colorize_chk.isChecked()
+
+        def _apply(col: QColor) -> None:
+            if not col.isValid():
+                return
             self._g_fx_colorize_hex = col.name()
             self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
             if not self.g_fx_colorize_chk.isChecked():
                 self.g_fx_colorize_chk.setChecked(True)
             else:
                 self._apply_global_filters()
+
+        dlg = QColorDialog(QColor(prev_hex), self)
+        dlg.setWindowTitle("Select Global Colorize Tint")
+        dlg.currentColorChanged.connect(_apply)
+        if dlg.exec() != QColorDialog.Accepted:
+            self._g_fx_colorize_hex = prev_hex
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {prev_hex}; color: #000000;")
+            self.g_fx_colorize_chk.setChecked(prev_checked)
+            self._apply_global_filters()
 
     def _reset_global_filters(self) -> None:
         self._updating = True

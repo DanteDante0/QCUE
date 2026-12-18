@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import QSlider
+from PySide6.QtWidgets import QPushButton, QSlider
 
 
 class _RightClickResetFilter(QObject):
@@ -26,3 +26,12 @@ def enable_right_click_reset(slider: QSlider, default_value: int) -> QSlider:
     slider.installEventFilter(flt)
     slider._right_click_reset_filter = flt  # keep reference alive
     return slider
+
+
+def make_toggle_button(text: str, tooltip: str = "") -> QPushButton:
+    """Create a checkable interactive text button (replaces QCheckBox across the booth UI)."""
+    btn = QPushButton(text)
+    btn.setCheckable(True)
+    if tooltip:
+        btn.setToolTip(tooltip)
+    return btn

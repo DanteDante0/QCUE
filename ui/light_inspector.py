@@ -49,7 +49,7 @@ from core.artnet import (
     hsv_to_rgbwauv,
 )
 from core.show_model import FixtureGroup, LightCue, PatchedFixture, Show
-from ui.slider_utils import enable_right_click_reset
+from ui.slider_utils import enable_right_click_reset, make_toggle_button
 
 
 FIXTURE_TEMPLATES: dict[str, tuple[bool, list[tuple[str, str, int]]]] = {
@@ -109,8 +109,8 @@ class FixtureProfileEditorDialog(QDialog):
         if self._editing_existing:
             self.id_edit.setReadOnly(True)
 
-        self.virtual_dim_chk = QCheckBox(
-            "No dedicated hardware dimmer (use software Virtual Dimmer on RGB/color channels)"
+        self.virtual_dim_chk = make_toggle_button(
+            "Virtual Dimmer (No hardware dimmer; scale RGB/color channels)"
         )
         self.virtual_dim_chk.setChecked(
             bool(existing_profile.get("virtual_dimmer", False)) if existing_profile else True

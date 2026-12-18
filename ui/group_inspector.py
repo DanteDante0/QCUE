@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.show_model import GroupCue, GroupMode, Show, normalize_group_mode
+from ui.slider_utils import make_toggle_button
 
 
 class GroupInspectorWidget(QWidget):
@@ -44,9 +45,11 @@ class GroupInspectorWidget(QWidget):
         self.mode_combo.addItem("Playlist (Play Sequentially)", GroupMode.PLAYLIST.value)
         self.mode_combo.addItem("Start First & Enter Group", GroupMode.FIRE_FIRST_AND_ENTER.value)
 
-        self.playlist_loop_chk = QCheckBox("Loop Playlist")
-        self.playlist_loop_chk.setToolTip("Wrap back to the first armed child after the last child completes.")
-        self.expanded_chk = QCheckBox("Expanded")
+        self.playlist_loop_chk = make_toggle_button(
+            "Loop Playlist",
+            "Wrap back to the first armed child after the last child completes.",
+        )
+        self.expanded_chk = make_toggle_button("Expanded")
         self.ungroup_btn = QPushButton("Ungroup")
         self.summary_lbl = QLabel("Select a Group Cue")
         self.summary_lbl.setStyleSheet("color: #9EB3A6;")

@@ -90,6 +90,7 @@ from ui.cue_table import CueTableModel, CueTableView
 from ui.group_inspector import GroupInspectorWidget
 from ui.light_inspector import LightInspectorWidget
 from ui.surface_editor import SurfaceEditorWidget
+from ui.slider_utils import make_toggle_button
 from ui.waveform_widget import AudioInspectorWidget, format_mm_ss_ms
 
 
@@ -419,7 +420,7 @@ class ReencodeOptionsDialog(QDialog):
         self.crf_combo.addItem("Balanced (CRF 20)", 20)
         self.crf_combo.addItem("Compact / Fast (CRF 23)", 23)
 
-        self.deint_chk = QCheckBox("Deinterlace (yadif)")
+        self.deint_chk = make_toggle_button("Deinterlace (yadif)")
         layout.addRow("Output Resolution:", self.res_combo)
         layout.addRow("Encoding Quality:", self.crf_combo)
         layout.addRow("", self.deint_chk)
@@ -565,7 +566,7 @@ class ShowSettingsDialog(QDialog):
         self.def_fade_op.setRange(0, 100)
         self.def_fade_op.setSuffix("%")
         self.def_fade_op.setValue(int(round(show.settings.default_fade_video_opacity * 100)))
-        self.def_fade_stop = QCheckBox("Stop target after fade")
+        self.def_fade_stop = make_toggle_button("Stop target after fade")
         self.def_fade_stop.setChecked(show.settings.default_fade_stop)
         self.def_aud_gain = QSpinBox()
         self.def_aud_gain.setRange(-55, 24)
@@ -833,7 +834,7 @@ class ShowCueMainWindow(QMainWindow):
         act_grp_pl.triggered.connect(lambda: self._group_selected_cues(GroupMode.PLAYLIST.value))
         act_grp_ug.triggered.connect(self._ungroup_selected)
         self.group_sel_btn.setMenu(grp_menu)
-        self.auto_num_chk = QCheckBox("Auto-#")
+        self.auto_num_chk = make_toggle_button("Auto-#")
         self.auto_num_chk.setToolTip("Automatically assign sequential cue numbers to added/dropped cues")
         add_menu = QMenu(self)
         for label, ctype in (
@@ -1026,13 +1027,13 @@ class ShowCueMainWindow(QMainWindow):
         w = QWidget()
         layout = QFormLayout(w)
         self._syncing_fade = False
-        self.f_audio_chk = QCheckBox("Fade Audio Level (dB)")
+        self.f_audio_chk = make_toggle_button("Fade Audio Level (dB)")
         self.f_audio_db = QDoubleSpinBox()
         self.f_audio_db.setRange(-60.0, 24.0)
         self.f_audio_db.setSingleStep(1.0)
         self.f_audio_db.setValue(-60.0)
         self.f_audio_db.setSuffix(" dB")
-        self.f_video_chk = QCheckBox("Fade Video / Image Opacity (%)")
+        self.f_video_chk = make_toggle_button("Fade Video / Image Opacity (%)")
         self.f_video_op = QSpinBox()
         self.f_video_op.setRange(0, 100)
         self.f_video_op.setValue(0)
@@ -1044,7 +1045,7 @@ class ShowCueMainWindow(QMainWindow):
         self.f_dur_spin.setSuffix(" ms")
         self.f_curve_combo = QComboBox()
         self.f_curve_combo.addItems(["s_curve", "linear"])
-        self.f_stop_chk = QCheckBox("Stop Target Cue When Fade Completes")
+        self.f_stop_chk = make_toggle_button("Stop Target Cue When Fade Completes")
 
         layout.addRow(self.f_audio_chk, self.f_audio_db)
         layout.addRow(self.f_video_chk, self.f_video_op)
@@ -1141,7 +1142,7 @@ class ShowCueMainWindow(QMainWindow):
         w = QWidget()
         layout = QFormLayout(w)
         self._syncing_basics = False
-        self.b_armed = QCheckBox("Armed (Enable cue playback)")
+        self.b_armed = make_toggle_button("Armed (Enable cue playback)")
         self.b_armed.toggled.connect(self._on_basics_armed_toggled)
         self.b_number = QLineEdit()
         self.b_name = QLineEdit()
@@ -1162,7 +1163,7 @@ class ShowCueMainWindow(QMainWindow):
         self.b_osc = QLineEdit()
         self.b_osc.setPlaceholderText("/cue/1/start")
         self.b_target = QComboBox()
-        self.b_skip = QCheckBox("Skip automatically when disarmed")
+        self.b_skip = make_toggle_button("Skip automatically when disarmed")
 
         layout.addRow("Status:", self.b_armed)
         layout.addRow("Cue #:", self.b_number)
