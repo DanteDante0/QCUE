@@ -549,7 +549,7 @@ class CueEngine:
                 )
         elif isinstance(cue, AudioCue):
             if self._audio is not None:
-                self._audio.start_cue(cue, audition=rt.audition)
+                self._audio.start_cue(cue, audition=self._audition_mode)
                 cur_pos = self._audio.query_position_ms(cue.id)
                 start_ms = float(getattr(cue, "start_time_ms", 0) or 0)
                 if cur_pos > start_ms + 1.0:
@@ -559,7 +559,7 @@ class CueEngine:
             if self._video is not None:
                 self._video.start_video_cue(cue, audition=rt.audition)
             if self._audio is not None:
-                self._audio.start_cue(cue, audition=rt.audition)
+                self._audio.start_cue(cue, audition=self._audition_mode)
                 cur_pos = self._audio.query_position_ms(cue.id)
                 start_ms = float(getattr(cue, "start_time_ms", 0) or 0)
                 if cur_pos > start_ms + 1.0:
@@ -584,7 +584,7 @@ class CueEngine:
             offset = int(getattr(cue, "start_offset_ms", 0) or 0)
             target = self._show.get_cue(cue.target_cue_id)
             if isinstance(target, AudioCue) and self._audio is not None and offset > 0 and target.armed:
-                self._audio.start_cue(target, audition=rt.audition, start_offset_ms=offset)
+                self._audio.start_cue(target, audition=self._audition_mode, start_offset_ms=offset)
                 self.get_runtime(target.id).state = CueState.RUNNING
                 self.get_runtime(target.id).phase_start_ns = now_ns
             else:
