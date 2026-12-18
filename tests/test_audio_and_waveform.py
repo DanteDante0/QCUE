@@ -59,7 +59,9 @@ class AudioAndWaveformTests(unittest.TestCase):
         cue = AudioCue(name="Bypass Test", file_path="tone.wav")
         minimal = build_gst_pipeline_string(cue, "/tmp/tone.wav")
         self.assertIn("audio/x-raw,format=F32LE", minimal)
-        self.assertIn("pitch name=cue_pitch", minimal)  # always present for real-time speed changes
+        from media.audio_engine import GST_AVAILABLE, Gst
+        if not GST_AVAILABLE or Gst.ElementFactory.find("pitch"):
+            self.assertIn("pitch name=cue_pitch", minimal)  # always present for real-time speed changes
         self.assertIn("equalizer-nbands num-bands=5 name=cue_eq", minimal)
         self.assertIn("identity name=cue_limiter", minimal)
         self.assertIn("volume name=cue_comp_gain volume=1.0000", minimal)
@@ -116,19 +118,24 @@ class AudioAndWaveformTests(unittest.TestCase):
             self.assertIn(cue.id, exited)
 
     def test_playback_rate_tempo_vs_pitch_and_finite_loops(self) -> None:
+        from media.audio_engine import GST_AVAILABLE, Gst
+        has_pitch = (not GST_AVAILABLE) or bool(Gst.ElementFactory.find("pitch"))
+
         # preserve_pitch=True -> tempo=1.5000, rate=1.0000
         cue_tp = AudioCue(name="Speed Keep Pitch", file_path="tone.wav", playback_rate=1.5, preserve_pitch=True)
         s_tp = build_gst_pipeline_string(cue_tp, "/tmp/tone.wav")
-        self.assertIn("tempo=1.5000", s_tp)
-        self.assertIn("rate=1.0000", s_tp)
-        self.assertIn("pitch=1.0000", s_tp)
+        if has_pitch:
+            self.assertIn("tempo=1.5000", s_tp)
+            self.assertIn("rate=1.0000", s_tp)
+            self.assertIn("pitch=1.0000", s_tp)
 
         # preserve_pitch=False -> rate=1.5000, tempo=1.0000, pitch=1.0000 (varispeed)
         cue_vs = AudioCue(name="Varispeed", file_path="tone.wav", playback_rate=1.5, preserve_pitch=False)
         s_vs = build_gst_pipeline_string(cue_vs, "/tmp/tone.wav")
-        self.assertIn("rate=1.5000", s_vs)
-        self.assertIn("tempo=1.0000", s_vs)
-        self.assertIn("pitch=1.0000", s_vs)
+        if has_pitch:
+            self.assertIn("rate=1.5000", s_vs)
+            self.assertIn("tempo=1.0000", s_vs)
+            self.assertIn("pitch=1.0000", s_vs)
 
         # Finite loop count (loop_count=2) vs infinite (-1)
         with tempfile.TemporaryDirectory() as tmp:

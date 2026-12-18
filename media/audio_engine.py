@@ -225,14 +225,15 @@ def build_gst_pipeline_string(
     ]
     fx = cue.fx or {}
 
-    # Always include cue_pitch so live playback speed/pitch adjustments work in real time
-    pitch_semi = float(fx.get("pitch_semitones", 0.0))
-    rate = max(0.1, float(cue.playback_rate or 1.0))
-    pitch_ratio = math.pow(2.0, pitch_semi / 12.0)
-    if cue.preserve_pitch:
-        parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo={rate:.4f} rate=1.0000")
-    else:
-        parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo=1.0000 rate={rate:.4f}")
+    # Always include cue_pitch when the GStreamer pitch plugin (soundtouch) is available
+    if not GST_AVAILABLE or Gst.ElementFactory.find("pitch"):
+        pitch_semi = float(fx.get("pitch_semitones", 0.0))
+        rate = max(0.1, float(cue.playback_rate or 1.0))
+        pitch_ratio = math.pow(2.0, pitch_semi / 12.0)
+        if cue.preserve_pitch:
+            parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo={rate:.4f} rate=1.0000")
+        else:
+            parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo=1.0000 rate={rate:.4f}")
 
     # Always include HPF, LPF, 5-band Parametric EQ, and Compressor+Makeup so live edits always work
     hpf = fx.get("hpf") or {}
