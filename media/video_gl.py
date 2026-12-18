@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -256,7 +257,8 @@ def rasterize_text_cue(
     painter.setRenderHint(QPainter.Antialiasing)
     painter.setRenderHint(QPainter.TextAntialiasing)
 
-    font = QFont(cue.font_family or "DejaVu Sans", max(8, int(cue.font_size_pt)))
+    default_font = "Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans"
+    font = QFont(cue.font_family or default_font, max(8, int(cue.font_size_pt)))
     font.setBold(bool(cue.font_bold))
     font.setItalic(bool(cue.font_italic))
     painter.setFont(font)
@@ -354,7 +356,7 @@ def generate_test_pattern_image(
     p.fillRect(badge, QColor(0, 0, 0, 200))
     p.setPen(QPen(QColor("#50C878"), 2))
     p.drawRect(badge)
-    p.setFont(QFont("DejaVu Sans", 22, QFont.Bold))
+    p.setFont(QFont("Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans", 22, QFont.Bold))
     p.setPen(QColor("#E6ECE8"))
     p.drawText(badge, Qt.AlignCenter, f"{surface_name}\n{width}x{height}  |  Display {display_index}")
 
@@ -1452,10 +1454,11 @@ class StageOutputWindow(QOpenGLWidget):
         self._fullscreen = fullscreen
         self._include_audition = bool(include_audition)
         self.setCursor(Qt.BlankCursor)
+        mod = "Cmd" if sys.platform == "darwin" else "Ctrl"
         self.setWindowTitle(
             "QCue Audition Video Output"
             if self._include_audition
-            else "QCue Stage Output (Press Ctrl+O or F11 to hide)"
+            else f"QCue Stage Output (Press {mod}+O or F11 to hide)"
         )
         self.position_on_display(display_index, fullscreen=fullscreen)
 

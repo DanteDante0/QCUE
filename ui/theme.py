@@ -1,5 +1,13 @@
 """Zero-glare theatrical booth theme palette and QSS stylesheet."""
 
+import sys
+
+_FONT_STACK = (
+    '".AppleSystemUIFont", "Helvetica Neue", sans-serif'
+    if sys.platform == "darwin"
+    else '"DejaVu Sans", "Liberation Sans", sans-serif'
+)
+
 BOOTH_PALETTE = {
     "bg_base": "#000000",
     "surface": "#0D110E",
@@ -13,11 +21,12 @@ BOOTH_PALETTE = {
     "text_muted": "#7D8C82",
 }
 
-BOOTH_QSS = """
+BOOTH_QSS = (
+    """
 QMainWindow, QDialog, QWidget {
     background-color: #000000;
     color: #E6ECE8;
-    font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
+    font-family: __FONT_STACK__;
     font-size: 12px;
 }
 
@@ -136,4 +145,5 @@ QStatusBar {
     color: #9BB0A2;
     border-top: 1px solid #1F2A22;
 }
-"""
+""".replace("__FONT_STACK__", _FONT_STACK)
+)

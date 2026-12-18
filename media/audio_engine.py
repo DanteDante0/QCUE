@@ -165,6 +165,10 @@ def discover_audio_output_devices() -> list[tuple[str, str]]:
                             or props.get_string("device.id")
                             or props.get_string("object.id")
                         )
+                        if not node_id and props.has_field("device.id"):
+                            val = props.get_value("device.id")
+                            if val is not None:
+                                node_id = str(val)
                     if node_id and node_id not in seen:
                         seen.add(node_id)
                         devices.append((node_id, dname))
@@ -190,6 +194,14 @@ def _sink_fragment(sink_device: str | None, audition: bool) -> str:
                 escaped_dev = str(sink_device).replace('"', '\\"')
                 return f'pipewiresink target-object="{escaped_dev}"'
             return "pipewiresink"
+        if Gst.ElementFactory.find("osxaudiosink"):
+            if sink_device and sink_device != "default":
+                dev_str = str(sink_device).strip()
+                if dev_str.isdigit():
+                    return f"osxaudiosink device={int(dev_str)}"
+                escaped_dev = dev_str.replace('"', '\\"')
+                return f'osxaudiosink device="{escaped_dev}"'
+            return "osxaudiosink"
     return "autoaudiosink"
 
 

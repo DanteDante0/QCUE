@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 import shutil
+import sys
 from typing import Any
 import zipfile
 
@@ -745,7 +746,8 @@ class ShowCueMainWindow(QMainWindow):
         for combo in self.findChildren(QComboBox):
             combo.activated.connect(lambda _i, c=combo: self._on_combo_activated(c))
 
-        self._lock_toast = QLabel("🔒 Show is Locked — Unlock [Ctrl+L] to edit", self)
+        mod = "Cmd" if sys.platform == "darwin" else "Ctrl"
+        self._lock_toast = QLabel(f"🔒 Show is Locked — Unlock [{mod}+L] to edit", self)
         self._lock_toast.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._lock_toast.setStyleSheet(
             "background-color: rgba(45, 32, 8, 235); color: #FFD166; border: 1px solid #E5A00D; "
@@ -805,9 +807,10 @@ class ShowCueMainWindow(QMainWindow):
         self.preview_btn = QPushButton("Preview [V]")
         self.audition_btn = QPushButton("Audition")
         self.audition_btn.setCheckable(True)
-        self.blackout_btn = QPushButton("Blackout [Ctrl+B]")
+        mod = "Cmd" if sys.platform == "darwin" else "Ctrl"
+        self.blackout_btn = QPushButton(f"Blackout [{mod}+B]")
         self.blackout_btn.setCheckable(True)
-        self.stage_btn = QPushButton("Stage Output [Ctrl+O]")
+        self.stage_btn = QPushButton(f"Stage Output [{mod}+O]")
         self.stage_btn.setCheckable(True)
         self.stage_display_combo = QComboBox()
         self.stage_display_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -818,13 +821,13 @@ class ShowCueMainWindow(QMainWindow):
         self.stage_mode_combo.addItems(["Fullscreen", "Windowed"])
         self.stage_mode_combo.setToolTip("Fullscreen for projectors, Windowed for 1-display testing")
         self._populate_toolbar_displays(set_default_mode=True)
-        self.lock_btn = QPushButton("Show Lock [Ctrl+L]")
+        self.lock_btn = QPushButton(f"Show Lock [{mod}+L]")
         self.lock_btn.setCheckable(True)
         self.preflight_btn = QPushButton("Preflight")
 
         self.add_cue_btn = QPushButton("+ Add Cue")
         self.group_sel_btn = QPushButton("Group Sel")
-        self.group_sel_btn.setToolTip("Wrap selected cues into a QLab-style Timeline or Playlist Group (Ctrl+G)")
+        self.group_sel_btn.setToolTip(f"Wrap selected cues into a QLab-style Timeline or Playlist Group ({mod}+G)")
         grp_menu = QMenu(self)
         act_grp_tl = grp_menu.addAction("Group Selected -> Timeline (Start All)")
         act_grp_pl = grp_menu.addAction("Group Selected -> Playlist (Sequential)")
