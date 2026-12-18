@@ -416,6 +416,8 @@ class LightInspectorWidget(QWidget):
     """Tab 4: Instant patcher, Custom Fixture Editor, Groups panel, HSV, Extra DMX channels, Stage Pad."""
 
     show_modified = Signal()
+    record_cue_requested = Signal(dict, int, str)  # fixture_states, fade_time_ms, fade_curve
+    update_cue_requested = Signal(object)  # LightCue
 
     def __init__(self, artnet: ArtNetEngine, parent=None) -> None:
         super().__init__(parent)
@@ -425,6 +427,7 @@ class LightInspectorWidget(QWidget):
         self._selected_channels: list[int] = []
         self._updating_ui = False
         self._locked = False
+        self._cue_dirty = False
         self._extra_sliders: dict[int, tuple[QSlider, QLabel]] = {}  # offset -> (slider, value_label)
 
         root = QHBoxLayout(self)
@@ -589,6 +592,24 @@ class LightInspectorWidget(QWidget):
         fade_form.addRow("Fade:", self.fade_ms_spin)
         fade_form.addRow("Curve:", self.curve_combo)
         wheel_col.addLayout(fade_form)
+
+        self.record_cue_btn = QPushButton("● Record Cue")
+        self.record_cue_btn.setToolTip("Save current active/edited lighting values as a new Light Cue")
+        self.record_cue_btn.setStyleSheet(
+            "QPushButton { background-color: #B91C1C; color: #FFFFFF; border: 1px solid #FF3B30; "
+            "border-radius: 4px; padding: 6px 10px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #DC2626; border-color: #FF6961; }"
+            "QPushButton:pressed { background-color: #991B1B; }"
+        )
+        self.update_cue_btn = QPushButton("Update Cue")
+        self.update_cue_btn.setEnabled(False)
+        self.update_cue_btn.setToolTip("Commit modified parameters to the currently selected Light Cue")
+        self.update_cue_btn.setStyleSheet(
+            "QPushButton:enabled { background-color: #1E5631; color: #E6ECE8; border: 1px solid #50C878; font-weight: 700; }"
+            "QPushButton:disabled { color: #55635A; }"
+        )
+        wheel_col.addWidget(self.record_cue_btn)
+        wheel_col.addWidget(self.update_cue_btn)
         mid_layout.addLayout(wheel_col)
 
         sliders_col = QVBoxLayout()
@@ -686,6 +707,8 @@ class LightInspectorWidget(QWidget):
         for s in self._rgbwauv_sliders:
             s.valueChanged.connect(self._on_slider_edited)
         self.stage_pad.position_changed.connect(self._on_stage_pad_moved)
+        self.record_cue_btn.clicked.connect(self._on_record_cue_clicked)
+        self.update_cue_btn.clicked.connect(self._on_update_cue_clicked)
 
         self._refresh_profile_combo()
 
@@ -736,6 +759,8 @@ class LightInspectorWidget(QWidget):
 
     def bind_cue(self, cue: LightCue | None) -> None:
         self._cue = cue
+        self._cue_dirty = False
+        self.update_cue_btn.setEnabled(False)
         self._updating_ui = True
         try:
             if cue is not None:
@@ -1246,7 +1271,13 @@ class LightInspectorWidget(QWidget):
         self._cue.fade_time_ms = self.fade_ms_spin.value()
         self._cue.duration_ms = self._cue.fade_time_ms
         self._cue.fade_curve = self.curve_combo.currentText()
+        self._mark_cue_dirty()
         self.show_modified.emit()
+
+    def _mark_cue_dirty(self) -> None:
+        if self._cue is not None and not self._locked:
+            self._cue_dirty = True
+            self.update_cue_btn.setEnabled(True)
 
     def _load_selected_fixture_into_controls(self) -> None:
         if not self._selected_channels:
@@ -1349,7 +1380,51 @@ class LightInspectorWidget(QWidget):
                 self._cue.fixture_states[ch_key] = existing
             self._artnet.set_live_override(ch_num, existing)
         if self._cue is not None and not self._locked:
+            self._mark_cue_dirty()
             self.show_modified.emit()
+
+    def _snapshot_active_fixture_states(self) -> dict[str, dict[str, Any]]:
+        states: dict[str, dict[str, Any]] = {}
+        if self._cue is not None:
+            for k, v in self._cue.fixture_states.items():
+                states[str(k)] = dict(v)
+        for k, v in self._artnet._live_overrides.items():
+            states[str(k)] = dict(v)
+        if self._selected_channels:
+            dimmer = self._dimmer_slider.value()
+            rgbwauv = [s.value() for s in self._rgbwauv_sliders]
+            extra_raw = {str(offset): sl.value() for offset, (sl, _lbl) in self._extra_sliders.items()}
+            for ch_num in self._selected_channels:
+                ch_key = str(ch_num)
+                st = dict(states.get(ch_key, {}))
+                st.setdefault("dimmer", dimmer)
+                st.setdefault("rgbwauv", rgbwauv)
+                if "pan_16bit" not in st:
+                    st["pan_16bit"] = int(self.stage_pad.pan_16bit)
+                    st["tilt_16bit"] = int(self.stage_pad.tilt_16bit)
+                merged_raw = dict(st.get("raw_channels") or {})
+                for ok, ov in extra_raw.items():
+                    merged_raw.setdefault(ok, ov)
+                st["raw_channels"] = merged_raw
+                states[ch_key] = st
+        return states
+
+    def _on_record_cue_clicked(self) -> None:
+        if self._locked:
+            return
+        states = self._snapshot_active_fixture_states()
+        self.record_cue_requested.emit(states, self.fade_ms_spin.value(), self.curve_combo.currentText())
+
+    def _on_update_cue_clicked(self) -> None:
+        if self._cue is None or self._locked:
+            return
+        self.update_current_cue_from_controls()
+        self._cue.fade_time_ms = self.fade_ms_spin.value()
+        self._cue.duration_ms = max(self._cue.duration_ms, self._cue.fade_time_ms)
+        self._cue.fade_curve = self.curve_combo.currentText()
+        self._cue_dirty = False
+        self.update_cue_btn.setEnabled(False)
+        self.update_cue_requested.emit(self._cue)
 
     def _open_fixtures_groups_window(self) -> None:
         if self._popout_dlg is None:

@@ -1013,6 +1013,8 @@ class ShowCueMainWindow(QMainWindow):
         self.audio_inspector.cue_modified.connect(self._on_audio_cue_modified)
         self.surface_editor.show_modified.connect(self._on_visual_cue_modified)
         self.light_inspector.show_modified.connect(self._on_light_show_modified)
+        self.light_inspector.record_cue_requested.connect(self._on_record_light_cue)
+        self.light_inspector.update_cue_requested.connect(self._on_update_light_cue)
         self.group_inspector.group_modified.connect(self._on_group_modified)
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
@@ -2370,6 +2372,43 @@ class ShowCueMainWindow(QMainWindow):
         if isinstance(c, LightCue):
             self.cue_model.refresh_cue(c.id)
             self._commit_cue_inspector_undo(c, "Edit Light Cue")
+
+    def _on_record_light_cue(self, fixture_states: dict[str, Any], fade_ms: int, fade_curve: str) -> None:
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        num = self.engine.show.next_cue_number()
+        u = self.engine.show.unique_cue_name
+        cue = LightCue(
+            number=num,
+            name=u(f"Light Cue {num or 'New'}"),
+            fade_time_ms=int(fade_ms),
+            fade_curve=str(fade_curve or "s_curve"),
+            duration_ms=int(fade_ms),
+            fixture_states=copy.deepcopy(fixture_states),
+        )
+        st = self.engine.show.settings
+        cue.follow_mode = st.default_follow_by_type.get("light", st.default_follow_mode)
+        sel = self._selected_cue()
+        insert_pos = len(self.engine.show.cues)
+        if sel is not None:
+            for i, c in enumerate(self.engine.show.cues):
+                if c.id == sel.id:
+                    insert_pos = i + 1
+                    break
+        self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, insert_pos))
+        row = self.cue_model.row_for_cue_id(cue.id)
+        if row >= 0:
+            self.cue_table.selectRow(row)
+            self._sync_inspector_to_cue(cue)
+        self.statusBar().showMessage(f"Recorded Light Cue {cue.number or cue.name}", 2500)
+
+    def _on_update_light_cue(self, cue_obj: object) -> None:
+        if not isinstance(cue_obj, LightCue):
+            return
+        self.cue_model.refresh_cue(cue_obj.id)
+        self._commit_cue_inspector_undo(cue_obj, "Update Light Cue")
+        self.statusBar().showMessage(f"Updated Light Cue {cue_obj.number or cue_obj.name}", 2500)
 
     def _capture_patch_snapshot(self) -> dict[str, Any]:
         s = self.engine.show
