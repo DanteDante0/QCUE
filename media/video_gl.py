@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
@@ -1155,14 +1156,110 @@ def transform_layer_image(
     return out
 
 
+@lru_cache(maxsize=64)
+def _build_color_lut(
+    gain_q: int,
+    bright_q: int,
+    contrast_q: int,
+    gamma_q: int,
+    invert: bool,
+) -> np.ndarray:
+    """Build a 256-entry uint8 LUT combining Gain/Exposure, Brightness, Contrast, Gamma, and Invert."""
+    x = np.arange(256, dtype=np.float32) / 255.0
+    gain = max(0.0, min(5.0, gain_q / 100.0))
+    bright = max(-1.0, min(1.0, bright_q / 100.0))
+    contrast = max(0.0, min(5.0, contrast_q / 100.0))
+    gamma = max(0.1, min(5.0, gamma_q / 100.0))
+
+    x = x * gain + bright
+    x = (x - 0.5) * contrast + 0.5
+    x = np.clip(x, 0.0, 1.0)
+    if abs(gamma - 1.0) > 1e-3:
+        x = np.power(x, 1.0 / gamma)
+    if invert:
+        x = 1.0 - x
+    return np.clip(x * 255.0, 0.0, 255.0).astype(np.uint8)
+
+
+def apply_color_filters(img: QImage, fx: dict[str, Any] | None) -> QImage:
+    """Apply fast LUT + NumPy color filters (B&W, Sepia, Colorize, Invert, Brightness, Contrast, Gamma, Gain)."""
+    if not fx or img.isNull():
+        return img
+    bw = bool(fx.get("bw", False))
+    sepia = bool(fx.get("sepia", False))
+    invert = bool(fx.get("invert", False))
+    colorize = bool(fx.get("colorize", False))
+    brightness = float(fx.get("brightness", 0.0))
+    contrast = float(fx.get("contrast", 1.0))
+    gamma = float(fx.get("gamma", 1.0))
+    gain = float(fx.get("gain", 1.0))
+
+    if (
+        not bw
+        and not sepia
+        and not invert
+        and not colorize
+        and abs(brightness) < 1e-3
+        and abs(contrast - 1.0) < 1e-3
+        and abs(gamma - 1.0) < 1e-3
+        and abs(gain - 1.0) < 1e-3
+    ):
+        return img
+
+    src = img if img.format() == QImage.Format_RGBA8888 else img.convertToFormat(QImage.Format_RGBA8888)
+    w, h = src.width(), src.height()
+    if w <= 0 or h <= 0:
+        return img
+
+    arr = np.frombuffer(src.bits(), dtype=np.uint8).reshape((h, src.bytesPerLine() // 4, 4))[:, :w, :]
+    out = arr.copy()
+    rgb = out[..., :3]
+
+    # 1. Color mode transform (B&W / Sepia / Colorize)
+    if bw or sepia or colorize:
+        r = rgb[..., 0].astype(np.float32)
+        g = rgb[..., 1].astype(np.float32)
+        b = rgb[..., 2].astype(np.float32)
+        if sepia:
+            nr = 0.393 * r + 0.769 * g + 0.189 * b
+            ng = 0.349 * r + 0.686 * g + 0.168 * b
+            nb = 0.272 * r + 0.534 * g + 0.131 * b
+            rgb[..., 0] = np.clip(nr, 0.0, 255.0).astype(np.uint8)
+            rgb[..., 1] = np.clip(ng, 0.0, 255.0).astype(np.uint8)
+            rgb[..., 2] = np.clip(nb, 0.0, 255.0).astype(np.uint8)
+        else:
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            if colorize:
+                qc = QColor(str(fx.get("colorize_color") or "#FF9900"))
+                rgb[..., 0] = np.clip(lum * (qc.red() / 255.0), 0.0, 255.0).astype(np.uint8)
+                rgb[..., 1] = np.clip(lum * (qc.green() / 255.0), 0.0, 255.0).astype(np.uint8)
+                rgb[..., 2] = np.clip(lum * (qc.blue() / 255.0), 0.0, 255.0).astype(np.uint8)
+            else:
+                lum_u8 = np.clip(lum, 0.0, 255.0).astype(np.uint8)
+                rgb[..., 0] = lum_u8
+                rgb[..., 1] = lum_u8
+                rgb[..., 2] = lum_u8
+
+    # 2. Combined 256-entry LUT (Gain/Exposure, Brightness, Contrast, Gamma, Invert)
+    gain_q = int(round(gain * 100.0))
+    bright_q = int(round(brightness * 100.0))
+    contrast_q = int(round(contrast * 100.0))
+    gamma_q = int(round(gamma * 100.0))
+    if invert or gain_q != 100 or bright_q != 0 or contrast_q != 100 or gamma_q != 100:
+        lut = _build_color_lut(gain_q, bright_q, contrast_q, gamma_q, invert)
+        out[..., :3] = lut[rgb]
+
+    return QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
+
+
 def apply_chained_layer_transform(
     img: QImage,
     cue: Any,
     global_xform: dict[str, Any] | None = None,
     target_aspect: float | None = None,
 ) -> QImage:
-    """Apply Global Transform & Crop (first chain step) followed by per-cue Transform & Crop."""
-    cur = img
+    """Apply Color Filters, Global Transform & Crop (first chain step), and per-cue Transform & Crop."""
+    cur = apply_color_filters(img, getattr(cue, "color_fx", None))
     if global_xform:
         cur = transform_layer_image(
             cur,

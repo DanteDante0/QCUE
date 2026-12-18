@@ -188,6 +188,20 @@ class AudioCue(MediaCue):
     color: str = "#1E5631"
 
 
+def default_color_fx() -> dict[str, Any]:
+    return {
+        "bw": False,
+        "sepia": False,
+        "invert": False,
+        "colorize": False,
+        "colorize_color": "#FF9900",
+        "brightness": 0.0,
+        "contrast": 1.0,
+        "gamma": 1.0,
+        "gain": 1.0,
+    }
+
+
 @dataclass
 class VideoCue(MediaCue):
     """Hardware-decoded video cue mapped onto a ProjectionSurface."""
@@ -213,6 +227,7 @@ class VideoCue(MediaCue):
     crop_right: float = 0.0
     envelope_target: str = "audio_and_opacity"
     deinterlace: bool = False
+    color_fx: dict[str, Any] = field(default_factory=default_color_fx)
 
 
 @dataclass
@@ -244,6 +259,7 @@ class ImageCue(BaseCue):
     opacity_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "opacity": 1.0, "curve": "linear"}]
     )
+    color_fx: dict[str, Any] = field(default_factory=default_color_fx)
 
 
 @dataclass

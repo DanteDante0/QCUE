@@ -9,6 +9,7 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QDoubleValidator, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -580,6 +581,43 @@ class SurfaceEditorWidget(QWidget):
         xform_scroll.setWidget(xform_panel)
         cue_tabs.addTab(xform_scroll, "Transform & Crop")
 
+        # Sub-tab C: Color & Tone Filters (B&W, Sepia, Colorize, Invert, Brightness, Contrast, Gamma, Gain)
+        fx_scroll = QScrollArea()
+        fx_scroll.setWidgetResizable(True)
+        fx_panel = QWidget()
+        fx_layout = QFormLayout(fx_panel)
+        fx_layout.setContentsMargins(6, 6, 6, 6)
+        fx_layout.setSpacing(4)
+
+        self.fx_bw_chk = QCheckBox("Black & White")
+        self.fx_sepia_chk = QCheckBox("Sepia")
+        self.fx_invert_chk = QCheckBox("Invert")
+        self.fx_colorize_chk = QCheckBox("Colorize")
+        self._fx_colorize_hex = "#FF9900"
+        self.fx_colorize_btn = QPushButton("Tint Color")
+        self.fx_colorize_btn.setStyleSheet(f"background-color: {self._fx_colorize_hex}; color: #000000;")
+        self.fx_reset_btn = QPushButton("Reset Filters")
+
+        self.fx_bright_sl = self._make_pct_slider(-100, 100, 0)
+        fx_b_row, self.fx_bright_lbl = self._slider_with_label(self.fx_bright_sl, "%")
+        self.fx_contrast_sl = self._make_pct_slider(0, 300, 100)
+        fx_c_row, self.fx_contrast_lbl = self._slider_with_label(self.fx_contrast_sl, "%")
+        self.fx_gamma_sl = self._make_pct_slider(20, 300, 100)
+        fx_g_row, self.fx_gamma_lbl = self._slider_with_label(self.fx_gamma_sl, "")
+        self.fx_gamma_lbl.setText("1.00")
+        self.fx_gain_sl = self._make_pct_slider(0, 300, 100)
+        fx_gn_row, self.fx_gain_lbl = self._slider_with_label(self.fx_gain_sl, "%")
+
+        fx_layout.addRow(self._hbox(self.fx_bw_chk, self.fx_sepia_chk))
+        fx_layout.addRow(self._hbox(self.fx_invert_chk, self.fx_colorize_chk))
+        fx_layout.addRow("Tint / Reset:", self._hbox(self.fx_colorize_btn, self.fx_reset_btn))
+        fx_layout.addRow("Brightness:", fx_b_row)
+        fx_layout.addRow("Contrast:", fx_c_row)
+        fx_layout.addRow("Gamma:", fx_g_row)
+        fx_layout.addRow("Gain / Exp:", fx_gn_row)
+        fx_scroll.setWidget(fx_panel)
+        cue_tabs.addTab(fx_scroll, "Filters")
+
         root.addWidget(cue_tabs, 3)
 
         # Signals
@@ -647,6 +685,13 @@ class SurfaceEditorWidget(QWidget):
             sl.valueChanged.connect(self._on_cue_props_changed)
         self.flip_h_chk.toggled.connect(self._on_cue_props_changed)
         self.flip_v_chk.toggled.connect(self._on_cue_props_changed)
+
+        for fx_chk in (self.fx_bw_chk, self.fx_sepia_chk, self.fx_invert_chk, self.fx_colorize_chk):
+            fx_chk.toggled.connect(self._on_cue_props_changed)
+        for fx_sl in (self.fx_bright_sl, self.fx_contrast_sl, self.fx_gamma_sl, self.fx_gain_sl):
+            fx_sl.valueChanged.connect(self._on_cue_props_changed)
+        self.fx_colorize_btn.clicked.connect(self._pick_colorize_tint)
+        self.fx_reset_btn.clicked.connect(self._reset_color_filters)
 
         self.refresh_displays()
 
@@ -774,6 +819,19 @@ class SurfaceEditorWidget(QWidget):
             self.crop_left_sl.setValue(int(round(float(getattr(cue, "crop_left", 0.0)) * 100)))
             self.crop_right_sl.setValue(int(round(float(getattr(cue, "crop_right", 0.0)) * 100)))
             self._sync_transform_labels()
+
+            cfx = getattr(cue, "color_fx", None) or {}
+            self.fx_bw_chk.setChecked(bool(cfx.get("bw", False)))
+            self.fx_sepia_chk.setChecked(bool(cfx.get("sepia", False)))
+            self.fx_invert_chk.setChecked(bool(cfx.get("invert", False)))
+            self.fx_colorize_chk.setChecked(bool(cfx.get("colorize", False)))
+            self._fx_colorize_hex = str(cfx.get("colorize_color") or "#FF9900")
+            self.fx_colorize_btn.setStyleSheet(f"background-color: {self._fx_colorize_hex}; color: #000000;")
+            self.fx_bright_sl.setValue(max(-100, min(100, int(round(float(cfx.get("brightness", 0.0)) * 100)))))
+            self.fx_contrast_sl.setValue(max(0, min(300, int(round(float(cfx.get("contrast", 1.0)) * 100)))))
+            self.fx_gamma_sl.setValue(max(20, min(300, int(round(float(cfx.get("gamma", 1.0)) * 100)))))
+            self.fx_gain_sl.setValue(max(0, min(300, int(round(float(cfx.get("gain", 1.0)) * 100)))))
+            self._sync_filter_labels()
 
             if is_text:
                 self.text_edit.setPlainText(cue.text_content)
@@ -965,6 +1023,39 @@ class SurfaceEditorWidget(QWidget):
         self.crop_left_lbl.setText(f"{self.crop_left_sl.value()}%")
         self.crop_right_lbl.setText(f"{self.crop_right_sl.value()}%")
 
+    def _sync_filter_labels(self) -> None:
+        self.fx_bright_lbl.setText(f"{self.fx_bright_sl.value():+d}%")
+        self.fx_contrast_lbl.setText(f"{self.fx_contrast_sl.value()}%")
+        self.fx_gamma_lbl.setText(f"{self.fx_gamma_sl.value() / 100.0:.2f}")
+        self.fx_gain_lbl.setText(f"{self.fx_gain_sl.value()}%")
+
+    def _pick_colorize_tint(self) -> None:
+        col = QColorDialog.getColor(QColor(self._fx_colorize_hex), self, "Select Colorize Tint")
+        if col.isValid():
+            self._fx_colorize_hex = col.name()
+            self.fx_colorize_btn.setStyleSheet(f"background-color: {self._fx_colorize_hex}; color: #000000;")
+            if not self.fx_colorize_chk.isChecked():
+                self.fx_colorize_chk.setChecked(True)
+            else:
+                self._on_cue_props_changed()
+
+    def _reset_color_filters(self) -> None:
+        self._updating = True
+        try:
+            self.fx_bw_chk.setChecked(False)
+            self.fx_sepia_chk.setChecked(False)
+            self.fx_invert_chk.setChecked(False)
+            self.fx_colorize_chk.setChecked(False)
+            self._fx_colorize_hex = "#FF9900"
+            self.fx_colorize_btn.setStyleSheet(f"background-color: {self._fx_colorize_hex}; color: #000000;")
+            self.fx_bright_sl.setValue(0)
+            self.fx_contrast_sl.setValue(100)
+            self.fx_gamma_sl.setValue(100)
+            self.fx_gain_sl.setValue(100)
+        finally:
+            self._updating = False
+        self._on_cue_props_changed()
+
     def _parse_sec_text(self, edit: QLineEdit) -> int:
         try:
             sec = max(0.0, min(60.0, float(edit.text().strip() or "0")))
@@ -1112,9 +1203,10 @@ class SurfaceEditorWidget(QWidget):
         self._on_cue_props_changed()
 
     def _on_cue_props_changed(self) -> None:
+        self._sync_transform_labels()
+        self._sync_filter_labels()
         if self._updating or self._cue is None:
             return
-        self._sync_transform_labels()
         sid = self.surface_combo.currentData()
         if sid:
             self._cue.surface_id = sid
@@ -1136,6 +1228,18 @@ class SurfaceEditorWidget(QWidget):
         self._cue.crop_bottom = self.crop_bot_sl.value() / 100.0
         self._cue.crop_left = self.crop_left_sl.value() / 100.0
         self._cue.crop_right = self.crop_right_sl.value() / 100.0
+        if hasattr(self._cue, "color_fx"):
+            self._cue.color_fx = {
+                "bw": self.fx_bw_chk.isChecked(),
+                "sepia": self.fx_sepia_chk.isChecked(),
+                "invert": self.fx_invert_chk.isChecked(),
+                "colorize": self.fx_colorize_chk.isChecked(),
+                "colorize_color": self._fx_colorize_hex,
+                "brightness": self.fx_bright_sl.value() / 100.0,
+                "contrast": self.fx_contrast_sl.value() / 100.0,
+                "gamma": self.fx_gamma_sl.value() / 100.0,
+                "gain": self.fx_gain_sl.value() / 100.0,
+            }
 
         if isinstance(self._cue, TextCue):
             self._cue.text_content = self.text_edit.toPlainText()
