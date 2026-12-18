@@ -518,7 +518,8 @@ def default_global_transform() -> dict[str, Any]:
 class ShowSettings:
     """Global show appliance settings persisted in .cueshow."""
 
-    artnet_interface_ip: str = "2.0.0.10"
+    artnet_interface_ip: str = "0.0.0.0"
+    artnet_subnet_mask: str = "255.255.255.0"
     panic_fade_ms: int = 1500
     show_locked: bool = False
     auto_number_cues: bool = True
@@ -538,7 +539,7 @@ class ShowSettings:
         default_factory=lambda: {"Main": {"host": "127.0.0.1", "port": 53000}}
     )
     default_light_fade_ms: int = 1000
-    artnet_targets: dict[str, str] = field(default_factory=lambda: {"0": "2.255.255.255"})
+    artnet_targets: dict[str, str] = field(default_factory=lambda: {"0": "192.168.0.111"})
     audition_audio_device: str = "default"
     audition_video_display: int = -1
     audio_buses: dict[str, str] = field(

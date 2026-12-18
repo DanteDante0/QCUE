@@ -503,7 +503,8 @@ class ShowSettingsDialog(QDialog):
         gen_w = QWidget()
         layout = QFormLayout(gen_w)
         self.ip_edit = QLineEdit(show.settings.artnet_interface_ip)
-        self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "2.255.255.255"))
+        self.subnet_edit = QLineEdit(getattr(show.settings, "artnet_subnet_mask", "255.255.255.0"))
+        self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "192.168.0.111"))
         self.bus_main_edit = QLineEdit(show.settings.audio_buses.get("Main L/R", "default"))
 
         self.audition_audio_combo = QComboBox()
@@ -537,6 +538,7 @@ class ShowSettingsDialog(QDialog):
         self.debounce_spin.setValue(show.settings.go_debounce_ms)
 
         layout.addRow("Art-Net Interface IP:", self.ip_edit)
+        layout.addRow("Art-Net Subnet Mask:", self.subnet_edit)
         layout.addRow("Universe 0 Target IP:", self.target_edit)
         layout.addRow("Bus 'Main L/R' Sink:", self.bus_main_edit)
         layout.addRow("Audition Audio Out:", self.audition_audio_combo)
@@ -666,8 +668,9 @@ class ShowSettingsDialog(QDialog):
         self.close()
 
     def apply(self) -> None:
-        self._show.settings.artnet_interface_ip = self.ip_edit.text().strip() or "2.0.0.10"
-        self._show.settings.artnet_targets["0"] = self.target_edit.text().strip() or "2.255.255.255"
+        self._show.settings.artnet_interface_ip = self.ip_edit.text().strip() or "0.0.0.0"
+        self._show.settings.artnet_subnet_mask = self.subnet_edit.text().strip() or "255.255.255.0"
+        self._show.settings.artnet_targets["0"] = self.target_edit.text().strip() or "192.168.0.111"
         self._show.settings.audio_buses["Main L/R"] = self.bus_main_edit.text().strip() or "default"
         aud_idx = self.audition_audio_combo.currentIndex()
         aud_txt = self.audition_audio_combo.currentText().strip()
