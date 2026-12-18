@@ -504,7 +504,6 @@ class ShowSettingsDialog(QDialog):
         self.ip_edit = QLineEdit(show.settings.artnet_interface_ip)
         self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "2.255.255.255"))
         self.bus_main_edit = QLineEdit(show.settings.audio_buses.get("Main L/R", "default"))
-        self.bus_mon_edit = QLineEdit(show.settings.audio_buses.get("Stage Monitor", "default"))
 
         self.audition_audio_combo = QComboBox()
         self.audition_audio_combo.setEditable(True)
@@ -539,7 +538,6 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Art-Net Interface IP:", self.ip_edit)
         layout.addRow("Universe 0 Target IP:", self.target_edit)
         layout.addRow("Bus 'Main L/R' Sink:", self.bus_main_edit)
-        layout.addRow("Bus 'Stage Monitor' Sink:", self.bus_mon_edit)
         layout.addRow("Audition Audio Out:", self.audition_audio_combo)
         layout.addRow("Audition Video Out:", self.audition_video_combo)
         layout.addRow("Panic Fade Duration:", self.panic_spin)
@@ -670,7 +668,6 @@ class ShowSettingsDialog(QDialog):
         self._show.settings.artnet_interface_ip = self.ip_edit.text().strip() or "2.0.0.10"
         self._show.settings.artnet_targets["0"] = self.target_edit.text().strip() or "2.255.255.255"
         self._show.settings.audio_buses["Main L/R"] = self.bus_main_edit.text().strip() or "default"
-        self._show.settings.audio_buses["Stage Monitor"] = self.bus_mon_edit.text().strip() or "default"
         aud_idx = self.audition_audio_combo.currentIndex()
         aud_txt = self.audition_audio_combo.currentText().strip()
         if aud_idx >= 0 and aud_txt == self.audition_audio_combo.itemText(aud_idx):

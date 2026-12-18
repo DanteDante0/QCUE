@@ -288,10 +288,31 @@ def build_gst_pipeline_string(
     parts.append(f"volume name=cue_comp_gain volume={makeup:.4f}")
     parts.append("identity name=cue_limiter")
 
-    enabled_sends = [s for s in (cue.mix_sends or []) if s.get("enabled")]
+    primary_bus = getattr(cue, "output_bus", "Main L/R") or "Main L/R"
+    all_sends = list(cue.mix_sends or [])
+    primary_entry = next((s for s in all_sends if str(s.get("bus", "")) == primary_bus), None)
+    primary_enabled = True if primary_entry is None else bool(primary_entry.get("enabled", True))
+    primary_gain = (
+        db_to_linear(float(primary_entry.get("gain_db", 0.0)))
+        if primary_entry is not None
+        else 1.0
+    )
+    enabled_sends = [
+        s for s in all_sends if s.get("enabled") and str(s.get("bus", "")) != primary_bus
+    ]
     main_sink = _sink_fragment(sink_device, audition)
 
-    if not enabled_sends or audition:
+    if audition:
+        parts.append("audioconvert")
+        parts.append("audioresample")
+        parts.append(main_sink)
+        return " ! ".join(parts)
+
+    if not enabled_sends:
+        if not primary_enabled:
+            parts.append("fakesink")
+            return " ! ".join(parts)
+        parts.append(f"volume name=cue_main_send volume={primary_gain:.4f}")
         parts.append("audioconvert")
         parts.append("audioresample")
         parts.append(main_sink)
@@ -299,10 +320,14 @@ def build_gst_pipeline_string(
 
     # Multi-bus tee routing for active mix sends
     base_chain = " ! ".join(parts) + " ! tee name=cue_tee"
-    branches = [f"cue_tee. ! queue ! audioconvert ! audioresample ! {main_sink}"]
+    branches: list[str] = []
+    if primary_enabled:
+        branches.append(
+            f"cue_tee. ! queue ! volume name=cue_main_send volume={primary_gain:.4f} ! audioconvert ! audioresample ! {main_sink}"
+        )
     bus_map = bus_devices or {}
     for idx, send in enumerate(enabled_sends):
-        bname = str(send.get("bus", "Stage Monitor"))
+        bname = str(send.get("bus", ""))
         gain = db_to_linear(float(send.get("gain_db", 0.0)))
         s_sink = _sink_fragment(bus_map.get(bname), False)
         branches.append(
@@ -748,7 +773,21 @@ class AudioEngine:
             h = self._handles.get(cue_id)
             if not h or h.pipeline is None or not GST_AVAILABLE:
                 return
-            enabled_sends = [s for s in (h.cue.mix_sends or []) if s.get("enabled")]
+            primary_bus = getattr(h.cue, "output_bus", "Main L/R") or "Main L/R"
+            all_sends = list(h.cue.mix_sends or [])
+            primary_entry = next((s for s in all_sends if str(s.get("bus", "")) == primary_bus), None)
+            main_el = h.pipeline.get_by_name("cue_main_send")
+            if main_el is not None and primary_entry is not None:
+                if primary_entry.get("enabled", True):
+                    main_el.set_property(
+                        "volume",
+                        max(0.0, min(4.0, db_to_linear(float(primary_entry.get("gain_db", 0.0))))),
+                    )
+                else:
+                    main_el.set_property("volume", 0.0)
+            enabled_sends = [
+                s for s in all_sends if s.get("enabled") and str(s.get("bus", "")) != primary_bus
+            ]
             for idx, send in enumerate(enabled_sends):
                 el = h.pipeline.get_by_name(f"cue_send_{idx}")
                 if el is not None:

@@ -1674,11 +1674,22 @@ class AudioInspectorWidget(QWidget):
     def _remove_audio_bus(self) -> None:
         if self._show is None or len(self._show.settings.audio_buses) <= 1:
             return
-        removable = [b for b in self._show.settings.audio_buses.keys() if b != "Main L/R"]
-        if not removable:
+        bus_name = self.bus_combo.currentText().strip()
+        if not bus_name or bus_name == "Main L/R" or bus_name not in self._show.settings.audio_buses:
+            QMessageBox.information(
+                self,
+                "Remove Audio Bus",
+                "Select a custom bus in the 'Bus:' dropdown to remove it ('Main L/R' cannot be removed).",
+            )
             return
-        bus_name, ok = QInputDialog.getItem(self, "Remove Audio Bus", "Select bus to remove:", removable, 0, False)
-        if not ok or bus_name not in self._show.settings.audio_buses:
+        ans = QMessageBox.question(
+            self,
+            "Remove Audio Bus",
+            f"Remove audio bus '{bus_name}'?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if ans != QMessageBox.Yes:
             return
         del self._show.settings.audio_buses[bus_name]
         if self._cue:
@@ -1697,33 +1708,33 @@ class AudioInspectorWidget(QWidget):
         if self._show is None:
             return
 
-        # 1. Per-cue Mix Sends sliders (excludes cue's primary output bus)
+        # 1. Per-cue Mix Sends sliders (includes Main L/R + all extra buses so any output can be muted/adjusted)
         is_audio = isinstance(self._cue, MediaCue)
         sends_by_bus = {str(s.get("bus", "")): s for s in (self._cue.mix_sends if is_audio else [])}
         primary_bus = self._cue.output_bus if is_audio else "Main L/R"
-        send_buses = [b for b in self._show.settings.audio_buses.keys() if b != primary_bus]
-        if not send_buses:
-            hint = QLabel("Primary bus is selected in 'Bus:'. Click '+ Bus' below to add extra outputs with per-channel level sliders.")
-            hint.setWordWrap(True)
-            self.sends_layout.addWidget(hint)
-        else:
-            for bname in send_buses:
-                entry = sends_by_bus.get(bname, {"bus": bname, "enabled": False, "gain_db": -6.0})
-                row = QHBoxLayout()
-                chk = self._make_toggle_btn(bname)
-                chk.setChecked(bool(entry.get("enabled", False)))
-                chk.setEnabled(is_audio)
-                slider = self._make_slider(-60, 12, int(round(float(entry.get("gain_db", -6.0)))))
-                slider.setEnabled(is_audio)
-                lbl = QLabel(f"{slider.value():+d} dB")
-                lbl.setMinimumWidth(46)
-                row.addWidget(chk)
-                row.addWidget(slider, 1)
-                row.addWidget(lbl)
-                self.sends_layout.addLayout(row)
-                self._send_rows[bname] = (chk, slider, lbl)
-                chk.toggled.connect(self._on_send_changed)
-                slider.valueChanged.connect(self._on_send_changed)
+        send_buses = list(self._show.settings.audio_buses.keys())
+        for bname in send_buses:
+            default_entry = (
+                {"bus": bname, "enabled": True, "gain_db": 0.0}
+                if bname == primary_bus
+                else {"bus": bname, "enabled": False, "gain_db": -6.0}
+            )
+            entry = sends_by_bus.get(bname, default_entry)
+            row = QHBoxLayout()
+            chk = self._make_toggle_btn(bname)
+            chk.setChecked(bool(entry.get("enabled", bname == primary_bus)))
+            chk.setEnabled(is_audio)
+            slider = self._make_slider(-60, 12, int(round(float(entry.get("gain_db", 0.0 if bname == primary_bus else -6.0)))))
+            slider.setEnabled(is_audio)
+            lbl = QLabel(f"{slider.value():+d} dB")
+            lbl.setMinimumWidth(46)
+            row.addWidget(chk)
+            row.addWidget(slider, 1)
+            row.addWidget(lbl)
+            self.sends_layout.addLayout(row)
+            self._send_rows[bname] = (chk, slider, lbl)
+            chk.toggled.connect(self._on_send_changed)
+            slider.valueChanged.connect(self._on_send_changed)
 
         # 2. Output Device Patching (maps each Bus -> discovered PipeWire/USB/Mixer hardware sink)
         dev_ids = {d[0] for d in self._available_devices}

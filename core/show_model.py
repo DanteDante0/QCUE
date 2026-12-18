@@ -510,9 +510,6 @@ class ShowSettings:
     audio_buses: dict[str, str] = field(
         default_factory=lambda: {
             "Main L/R": "default",
-            "Stage Monitor": "default",
-            "Aux 1 (USB/HP)": "default",
-            "Aux 2 (Mixer)": "default",
         }
     )
 

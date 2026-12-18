@@ -276,6 +276,8 @@ class AudioAndWaveformTests(unittest.TestCase):
         self.assertEqual(devs[0][0], "default")
 
         show = Show()
+        self.assertEqual(list(show.settings.audio_buses.keys()), ["Main L/R"])
+        show.settings.audio_buses["Stage Monitor"] = "default"
         show.settings.audio_buses["Aux 1 (USB/HP)"] = "alsa_output.usb-headset"
         cue = AudioCue(
             name="RoutedCue",
