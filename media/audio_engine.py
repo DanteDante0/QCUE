@@ -467,7 +467,21 @@ class AudioEngine:
             self._master_scale = 1.0
             handle = self._handles.get(cue.id)
             prev_pending = handle.pending_seek_ms if handle else None
-            if handle is None or handle.audition != audition or (GST_AVAILABLE and handle.pipeline is None):
+            resolved = resolve_media_path(cue.file_path, self._project_root)
+            expected_p_str: str | None = None
+            if resolved is not None:
+                bus_map = self._show.settings.audio_buses if self._show is not None else {}
+                aud_dev = self._show.settings.audition_audio_device if self._show is not None else "default"
+                sink_dev = aud_dev if audition else bus_map.get(cue.output_bus)
+                expected_p_str = build_gst_pipeline_string(
+                    cue, resolved, sink_device=sink_dev, audition=audition, bus_devices=bus_map
+                )
+            if (
+                handle is None
+                or handle.audition != audition
+                or (GST_AVAILABLE and handle.pipeline is None)
+                or (expected_p_str is not None and handle.pipeline_str != expected_p_str)
+            ):
                 if not self.load_cue(cue, audition=audition):
                     return False
                 handle = self._handles[cue.id]

@@ -1291,8 +1291,6 @@ class AudioInspectorWidget(QWidget):
 
         for w in (
             self.browse_btn,
-            QLabel("Bus:"),
-            self.bus_combo,
             QLabel("Speed:"),
             self.rate_spin,
             self.preserve_pitch_chk,
@@ -1508,10 +1506,8 @@ class AudioInspectorWidget(QWidget):
         routing_btns = QHBoxLayout()
         self.scan_devices_btn = QPushButton("Scan Devices")
         self.add_bus_btn = QPushButton("+ Bus")
-        self.remove_bus_btn = QPushButton("- Bus")
         routing_btns.addWidget(self.scan_devices_btn)
         routing_btns.addWidget(self.add_bus_btn)
-        routing_btns.addWidget(self.remove_bus_btn)
         routing_btns.addStretch(1)
         routing_box_l.addLayout(routing_btns)
 
@@ -1559,7 +1555,6 @@ class AudioInspectorWidget(QWidget):
 
         self.scan_devices_btn.clicked.connect(self._scan_output_devices)
         self.add_bus_btn.clicked.connect(self._add_audio_bus)
-        self.remove_bus_btn.clicked.connect(self._remove_audio_bus)
 
         self.eq_widget.eq_changed.connect(self._on_eq_changed)
         self.eq_width_slider.valueChanged.connect(self._on_eq_width_slider)
@@ -1671,30 +1666,25 @@ class AudioInspectorWidget(QWidget):
         self._rebuild_sends_and_routing_ui()
         self.cue_modified.emit()
 
-    def _remove_audio_bus(self) -> None:
+    def _remove_audio_bus(self, bus_name: str | None = None) -> None:
         if self._show is None or len(self._show.settings.audio_buses) <= 1:
             return
-        bus_name = self.bus_combo.currentText().strip()
-        if not bus_name or bus_name == "Main L/R" or bus_name not in self._show.settings.audio_buses:
-            QMessageBox.information(
-                self,
-                "Remove Audio Bus",
-                "Select a custom bus in the 'Bus:' dropdown to remove it ('Main L/R' cannot be removed).",
-            )
+        target = (bus_name or "").strip()
+        if not target or target == "Main L/R" or target not in self._show.settings.audio_buses:
             return
         ans = QMessageBox.question(
             self,
             "Remove Audio Bus",
-            f"Remove audio bus '{bus_name}'?",
+            f"Remove audio bus '{target}'?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
         )
         if ans != QMessageBox.Yes:
             return
-        del self._show.settings.audio_buses[bus_name]
+        del self._show.settings.audio_buses[target]
         if self._cue:
-            self._cue.mix_sends = [s for s in self._cue.mix_sends if s.get("bus") != bus_name]
-            if self._cue.output_bus == bus_name:
+            self._cue.mix_sends = [s for s in self._cue.mix_sends if s.get("bus") != target]
+            if self._cue.output_bus == target:
                 self._cue.output_bus = "Main L/R"
         self._refresh_bus_combo()
         self._rebuild_sends_and_routing_ui()
@@ -1754,7 +1744,20 @@ class AudioInspectorWidget(QWidget):
                 lambda _i, bn=bname, cb=combo: self._on_bus_device_changed(bn, str(cb.currentData() or "default"))
             )
             self._bus_device_combos[bname] = combo
-            self.routing_layout.addRow(f"{bname}:", combo)
+            if bname == "Main L/R":
+                self.routing_layout.addRow(f"{bname}:", combo)
+            else:
+                row_w = QWidget()
+                row_l = QHBoxLayout(row_w)
+                row_l.setContentsMargins(0, 0, 0, 0)
+                row_l.setSpacing(4)
+                row_l.addWidget(combo, 1)
+                rm_btn = QPushButton("×")
+                rm_btn.setFixedWidth(24)
+                rm_btn.setToolTip(f"Remove bus '{bname}'")
+                rm_btn.clicked.connect(lambda _chk=False, bn=bname: self._remove_audio_bus(bn))
+                row_l.addWidget(rm_btn)
+                self.routing_layout.addRow(f"{bname}:", row_w)
 
     def _on_send_changed(self) -> None:
         if self._updating or self._cue is None:
