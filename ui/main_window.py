@@ -2337,13 +2337,13 @@ class ShowCueMainWindow(QMainWindow):
         )
 
     def _pause_sidebar_selected(self) -> None:
-        item = self.active_list.currentItem()
-        if item:
+        item = self.active_list.currentItem() or (self.active_list.item(0) if self.active_list.count() > 0 else None)
+        if item is not None:
             self.engine.pause_resume_cue(item.data(Qt.UserRole))
 
     def _stop_sidebar_selected(self) -> None:
-        item = self.active_list.currentItem()
-        if item:
+        item = self.active_list.currentItem() or (self.active_list.item(0) if self.active_list.count() > 0 else None)
+        if item is not None:
             self.engine.stop_cue(item.data(Qt.UserRole))
 
     def _on_audio_cue_modified(self) -> None:
