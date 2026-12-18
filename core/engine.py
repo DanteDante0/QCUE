@@ -348,7 +348,7 @@ class CueEngine:
                 for child_id in cue.children:
                     if self.get_state(child_id) == CueState.RUNNING:
                         self.pause_resume_cue(child_id)
-            if self._artnet is not None and not rt.audition:
+            if self._artnet is not None and not self._audition_mode:
                 self._artnet.pause_cue(cue_id, now)
             if self._audio is not None:
                 self._audio.pause_cue(cue_id)
@@ -362,7 +362,7 @@ class CueEngine:
                 for child_id in cue.children:
                     if self.get_state(child_id) == CueState.PAUSED:
                         self.pause_resume_cue(child_id)
-            if self._artnet is not None and not rt.audition:
+            if self._artnet is not None and not self._audition_mode:
                 self._artnet.resume_cue(cue_id, now)
             if self._audio is not None:
                 self._audio.resume_cue(cue_id)
@@ -539,7 +539,7 @@ class CueEngine:
         rt.phase_start_ns = now_ns
 
         if isinstance(cue, LightCue):
-            if self._artnet is not None and not rt.audition:
+            if self._artnet is not None and not self._audition_mode:
                 self._artnet.trigger_light_cue(
                     cue.id,
                     cue.fixture_states,
@@ -588,7 +588,7 @@ class CueEngine:
                 self.get_runtime(target.id).state = CueState.RUNNING
                 self.get_runtime(target.id).phase_start_ns = now_ns
             else:
-                self.trigger_out_of_band(cue.target_cue_id, source="start_cue", audition=rt.audition)
+                self.trigger_out_of_band(cue.target_cue_id, source="start_cue", audition=self._audition_mode)
             if getattr(cue, "advance_standby", False):
                 nxt = self._find_next_cue(cue.target_cue_id, require_armed=False)
                 if nxt:
@@ -600,7 +600,7 @@ class CueEngine:
         elif cue.type == "goto" and cue.target_cue_id:
             self.set_standby(cue.target_cue_id)
         elif isinstance(cue, GroupCue):
-            self._execute_group(cue, rt.audition, now_ns)
+            self._execute_group(cue, self._audition_mode, now_ns)
 
         self._emit_state(cue.id)
         if cue.duration_ms == 0 and cue.post_wait_ms == 0 and cue.type in (
@@ -731,7 +731,7 @@ class CueEngine:
                     if nxt and nxt.armed:
                         self._playlist_parents[nxt.id] = group.id
                         self.get_runtime(nxt.id).active_group_id = group.id
-                        self._trigger_cue(nxt, source="group", audition=rt.audition, now_ns=now_ns)
+                        self._trigger_cue(nxt, source="group", audition=self._audition_mode, now_ns=now_ns)
                         next_started = True
                         break
                 if not next_started and group.playlist_loop:
@@ -740,7 +740,7 @@ class CueEngine:
                         if nxt and nxt.armed:
                             self._playlist_parents[nxt.id] = group.id
                             self.get_runtime(nxt.id).active_group_id = group.id
-                            self._trigger_cue(nxt, source="group", audition=rt.audition, now_ns=now_ns)
+                            self._trigger_cue(nxt, source="group", audition=self._audition_mode, now_ns=now_ns)
                             next_started = True
                             break
                 if not next_started:
