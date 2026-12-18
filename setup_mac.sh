@@ -22,5 +22,11 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 
+# Ensure PyGObject (gi) is available in this venv's Python version
+if ! python3 -c "import gi; gi.require_version('Gst', '1.0')" 2>/dev/null; then
+    export PKG_CONFIG_PATH="${BREW_PREFIX}/lib/pkgconfig:${BREW_PREFIX}/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    pip install PyGObject
+fi
+
 chmod +x start_mac.sh main.py
 echo "=== macOS Setup Complete. Run ./start_mac.sh to launch QCue ==="

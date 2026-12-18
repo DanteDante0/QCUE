@@ -10,7 +10,10 @@ else
     BREW_PREFIX="/usr/local"
 fi
 
-# Ensure Homebrew GStreamer plugins & GI typelibs are discoverable on Intel & Apple Silicon
+# Ensure Homebrew GStreamer plugins, GI typelibs, and shared dylibs are discoverable
+if [ -d "${BREW_PREFIX}/lib" ]; then
+    export DYLD_FALLBACK_LIBRARY_PATH="${BREW_PREFIX}/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+fi
 if [ -d "${BREW_PREFIX}/lib/girepository-1.0" ]; then
     export GI_TYPELIB_PATH="${BREW_PREFIX}/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
 fi

@@ -162,6 +162,7 @@ def discover_audio_output_devices() -> list[tuple[str, str]]:
                     if props is not None:
                         node_id = (
                             props.get_string("node.name")
+                            or props.get_string("unique-id")
                             or props.get_string("device.id")
                             or props.get_string("object.id")
                         )
@@ -200,7 +201,7 @@ def _sink_fragment(sink_device: str | None, audition: bool) -> str:
                 if dev_str.isdigit():
                     return f"osxaudiosink device={int(dev_str)}"
                 escaped_dev = dev_str.replace('"', '\\"')
-                return f'osxaudiosink device="{escaped_dev}"'
+                return f'osxaudiosink unique-id="{escaped_dev}"'
             return "osxaudiosink"
     return "autoaudiosink"
 
