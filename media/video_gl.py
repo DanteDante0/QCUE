@@ -1295,10 +1295,12 @@ def _draw_image_warped_to_surface(
         painter.restore()
         return
 
-    # Subdivide 2x2 corner-pins into a smooth 5x5 bilinear mesh so moving one corner never
-    # causes projective 1/q blowup or opposite-corner flipping.
-    if rows == 2 and cols == 2:
-        grid = subdivide_grid_axis(grid, 5, 5)
+    # Subdivide each mesh cell into 4x4 micro-quads (capped at 17x17) so piecewise-affine
+    # triangle warping stays smooth without polygonal kinks or projective 1/q blowup.
+    sub_rows = min(17, (rows - 1) * 4 + 1)
+    sub_cols = min(17, (cols - 1) * 4 + 1)
+    if sub_rows > rows or sub_cols > cols:
+        grid = subdivide_grid_axis(grid, sub_rows, sub_cols)
         rows = len(grid)
         cols = len(grid[0])
 
