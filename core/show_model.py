@@ -480,6 +480,22 @@ class FixtureGroup:
     channel_nums: list[int] = field(default_factory=list)
 
 
+def default_global_transform() -> dict[str, Any]:
+    return {
+        "scale_x": 1.0,
+        "scale_y": 1.0,
+        "rotation_deg": 0.0,
+        "flip_h": False,
+        "flip_v": False,
+        "crop_top": 0.0,
+        "crop_bottom": 0.0,
+        "crop_left": 0.0,
+        "crop_right": 0.0,
+        "translate_x": 0.0,
+        "translate_y": 0.0,
+    }
+
+
 @dataclass
 class ShowSettings:
     """Global show appliance settings persisted in .cueshow."""
@@ -513,6 +529,7 @@ class ShowSettings:
         }
     )
     audio_bus_delays: dict[str, dict[str, Any]] = field(default_factory=dict)
+    global_video_transform: dict[str, Any] = field(default_factory=default_global_transform)
 
 
 @dataclass

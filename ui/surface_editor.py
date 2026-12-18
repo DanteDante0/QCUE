@@ -387,6 +387,68 @@ class SurfaceEditorWidget(QWidget):
         vig_scroll.setWidget(vig_tab)
         left_tabs.addTab(vig_scroll, "Vignette")
 
+        # Global Transform & Crop sub-tab (applies to ALL Video & Image cues as first chain step)
+        g_xform_scroll = QScrollArea()
+        g_xform_scroll.setWidgetResizable(True)
+        g_xform_panel = QWidget()
+        g_xform_layout = QFormLayout(g_xform_panel)
+        g_xform_layout.setContentsMargins(6, 6, 6, 6)
+        g_xform_layout.setSpacing(4)
+
+        g_banner = QLabel(
+            "⚠ GLOBAL TRANSFORM & CROP — Applies to ALL Video & Image Cues\n"
+            "(Runs FIRST in chain; each cue's Transform & Crop stacks on top)"
+        )
+        g_banner.setWordWrap(True)
+        g_banner.setStyleSheet(
+            "background-color: #2A1F05; color: #FFD166; border: 1px solid #E5A00D; "
+            "border-radius: 4px; padding: 6px; font-weight: 700;"
+        )
+        g_xform_layout.addRow(g_banner)
+
+        self.g_lock_ratio_chk = QCheckBox("Lock Aspect Ratio")
+        self.g_lock_ratio_chk.setChecked(True)
+        self.g_reset_xform_btn = QPushButton("Reset Global Transform & Crop")
+
+        self.g_trans_x_sl = self._make_pct_slider(-100, 100, 0)
+        g_tx_row, self.g_trans_x_lbl = self._slider_with_label(self.g_trans_x_sl, "%")
+        self.g_trans_y_sl = self._make_pct_slider(-100, 100, 0)
+        g_ty_row, self.g_trans_y_lbl = self._slider_with_label(self.g_trans_y_sl, "%")
+
+        self.g_scale_x_sl = self._make_pct_slider(10, 300, 100)
+        g_sx_row, self.g_scale_x_lbl = self._slider_with_label(self.g_scale_x_sl, "%")
+        self.g_scale_y_sl = self._make_pct_slider(10, 300, 100)
+        g_sy_row, self.g_scale_y_lbl = self._slider_with_label(self.g_scale_y_sl, "%")
+
+        self.g_rotate_sl = self._make_pct_slider(-180, 180, 0)
+        g_rot_row, self.g_rotate_lbl = self._slider_with_label(self.g_rotate_sl, "°")
+
+        self.g_flip_h_chk = QCheckBox("Flip H")
+        self.g_flip_v_chk = QCheckBox("Flip V")
+
+        self.g_crop_top_sl = self._make_pct_slider(0, 48, 0)
+        g_ct_row, self.g_crop_top_lbl = self._slider_with_label(self.g_crop_top_sl, "%")
+        self.g_crop_bot_sl = self._make_pct_slider(0, 48, 0)
+        g_cb_row, self.g_crop_bot_lbl = self._slider_with_label(self.g_crop_bot_sl, "%")
+        self.g_crop_left_sl = self._make_pct_slider(0, 48, 0)
+        g_cl_row, self.g_crop_left_lbl = self._slider_with_label(self.g_crop_left_sl, "%")
+        self.g_crop_right_sl = self._make_pct_slider(0, 48, 0)
+        g_cr_row, self.g_crop_right_lbl = self._slider_with_label(self.g_crop_right_sl, "%")
+
+        g_xform_layout.addRow(self.g_lock_ratio_chk, self.g_reset_xform_btn)
+        g_xform_layout.addRow("Global Move X:", g_tx_row)
+        g_xform_layout.addRow("Global Move Y:", g_ty_row)
+        g_xform_layout.addRow("Global Scale W:", g_sx_row)
+        g_xform_layout.addRow("Global Scale H:", g_sy_row)
+        g_xform_layout.addRow("Global Rotate:", g_rot_row)
+        g_xform_layout.addRow("Global Flip:", self._hbox(self.g_flip_h_chk, self.g_flip_v_chk))
+        g_xform_layout.addRow("Global Crop Top:", g_ct_row)
+        g_xform_layout.addRow("Global Crop Bottom:", g_cb_row)
+        g_xform_layout.addRow("Global Crop Left:", g_cl_row)
+        g_xform_layout.addRow("Global Crop Right:", g_cr_row)
+        g_xform_scroll.setWidget(g_xform_panel)
+        left_tabs.addTab(g_xform_scroll, "🌐 Global Transform")
+
         root.addWidget(left_tabs, 3)
 
         # Middle: Live Stage Preview Thumbnail + Preview Scrub Slider
@@ -555,6 +617,22 @@ class SurfaceEditorWidget(QWidget):
 
         self.lock_ratio_chk.toggled.connect(self._on_lock_ratio_toggled)
         self.reset_xform_btn.clicked.connect(self._reset_transforms)
+        self.g_lock_ratio_chk.toggled.connect(self._on_g_lock_ratio_toggled)
+        self.g_scale_x_sl.valueChanged.connect(self._on_g_scale_x_changed)
+        self.g_scale_y_sl.valueChanged.connect(self._on_g_scale_y_changed)
+        for g_sl in (
+            self.g_trans_x_sl,
+            self.g_trans_y_sl,
+            self.g_rotate_sl,
+            self.g_crop_top_sl,
+            self.g_crop_bot_sl,
+            self.g_crop_left_sl,
+            self.g_crop_right_sl,
+        ):
+            g_sl.valueChanged.connect(self._apply_global_transform)
+        self.g_flip_h_chk.toggled.connect(self._apply_global_transform)
+        self.g_flip_v_chk.toggled.connect(self._apply_global_transform)
+        self.g_reset_xform_btn.clicked.connect(self._reset_global_transform)
         self.scale_x_sl.valueChanged.connect(self._on_scale_x_changed)
         self.scale_y_sl.valueChanged.connect(self._on_scale_y_changed)
         for sl in (
@@ -626,6 +704,7 @@ class SurfaceEditorWidget(QWidget):
         self.surface_combo.clear()
         for s in show.surfaces:
             self.surface_combo.addItem(f"{s.name} ({s.grid_rows}x{s.grid_cols})", s.id)
+        self._sync_global_transform_ui()
         self._on_surface_selected()
 
     def bind_cue(self, cue: VideoCue | ImageCue | TextCue | None) -> None:
@@ -917,6 +996,100 @@ class SurfaceEditorWidget(QWidget):
             self.scale_x_sl.setValue(new_x)
             self.scale_x_sl.blockSignals(False)
         self._on_cue_props_changed()
+
+    def _sync_global_transform_ui(self) -> None:
+        if self._show is None:
+            return
+        gx = getattr(self._show.settings, "global_video_transform", None) or {}
+        self._updating = True
+        try:
+            self.g_trans_x_sl.setValue(max(-100, min(100, int(round(float(gx.get("translate_x", 0.0)) * 100)))))
+            self.g_trans_y_sl.setValue(max(-100, min(100, int(round(float(gx.get("translate_y", 0.0)) * 100)))))
+            gsx = max(10, min(300, int(round(float(gx.get("scale_x", 1.0)) * 100))))
+            gsy = max(10, min(300, int(round(float(gx.get("scale_y", 1.0)) * 100))))
+            self.g_scale_x_sl.setValue(gsx)
+            self.g_scale_y_sl.setValue(gsy)
+            self.g_rotate_sl.setValue(max(-180, min(180, int(round(float(gx.get("rotation_deg", 0.0)))))))
+            self.g_flip_h_chk.setChecked(bool(gx.get("flip_h", False)))
+            self.g_flip_v_chk.setChecked(bool(gx.get("flip_v", False)))
+            self.g_crop_top_sl.setValue(max(0, min(48, int(round(float(gx.get("crop_top", 0.0)) * 100)))))
+            self.g_crop_bot_sl.setValue(max(0, min(48, int(round(float(gx.get("crop_bottom", 0.0)) * 100)))))
+            self.g_crop_left_sl.setValue(max(0, min(48, int(round(float(gx.get("crop_left", 0.0)) * 100)))))
+            self.g_crop_right_sl.setValue(max(0, min(48, int(round(float(gx.get("crop_right", 0.0)) * 100)))))
+            self._g_locked_ratio = max(0.05, gsy / max(10, gsx))
+            self._sync_global_xform_labels()
+        finally:
+            self._updating = False
+
+    def _sync_global_xform_labels(self) -> None:
+        self.g_trans_x_lbl.setText(f"{self.g_trans_x_sl.value()}%")
+        self.g_trans_y_lbl.setText(f"{self.g_trans_y_sl.value()}%")
+        self.g_scale_x_lbl.setText(f"{self.g_scale_x_sl.value()}%")
+        self.g_scale_y_lbl.setText(f"{self.g_scale_y_sl.value()}%")
+        self.g_rotate_lbl.setText(f"{self.g_rotate_sl.value()}°")
+        self.g_crop_top_lbl.setText(f"{self.g_crop_top_sl.value()}%")
+        self.g_crop_bot_lbl.setText(f"{self.g_crop_bot_sl.value()}%")
+        self.g_crop_left_lbl.setText(f"{self.g_crop_left_sl.value()}%")
+        self.g_crop_right_lbl.setText(f"{self.g_crop_right_sl.value()}%")
+
+    def _on_g_lock_ratio_toggled(self, checked: bool) -> None:
+        if checked:
+            self._g_locked_ratio = max(0.05, self.g_scale_y_sl.value() / max(10, self.g_scale_x_sl.value()))
+
+    def _on_g_scale_x_changed(self, val: int) -> None:
+        if not self._updating and self.g_lock_ratio_chk.isChecked():
+            new_y = max(10, min(300, int(round(val * getattr(self, "_g_locked_ratio", 1.0)))))
+            self.g_scale_y_sl.blockSignals(True)
+            self.g_scale_y_sl.setValue(new_y)
+            self.g_scale_y_sl.blockSignals(False)
+        self._apply_global_transform()
+
+    def _on_g_scale_y_changed(self, val: int) -> None:
+        if not self._updating and self.g_lock_ratio_chk.isChecked():
+            new_x = max(10, min(300, int(round(val / max(0.05, getattr(self, "_g_locked_ratio", 1.0))))))
+            self.g_scale_x_sl.blockSignals(True)
+            self.g_scale_x_sl.setValue(new_x)
+            self.g_scale_x_sl.blockSignals(False)
+        self._apply_global_transform()
+
+    def _reset_global_transform(self) -> None:
+        self._updating = True
+        try:
+            self._g_locked_ratio = 1.0
+            self.g_trans_x_sl.setValue(0)
+            self.g_trans_y_sl.setValue(0)
+            self.g_scale_x_sl.setValue(100)
+            self.g_scale_y_sl.setValue(100)
+            self.g_rotate_sl.setValue(0)
+            self.g_flip_h_chk.setChecked(False)
+            self.g_flip_v_chk.setChecked(False)
+            self.g_crop_top_sl.setValue(0)
+            self.g_crop_bot_sl.setValue(0)
+            self.g_crop_left_sl.setValue(0)
+            self.g_crop_right_sl.setValue(0)
+        finally:
+            self._updating = False
+        self._apply_global_transform()
+
+    def _apply_global_transform(self) -> None:
+        self._sync_global_xform_labels()
+        if self._updating or self._show is None:
+            return
+        self._show.settings.global_video_transform = {
+            "scale_x": self.g_scale_x_sl.value() / 100.0,
+            "scale_y": self.g_scale_y_sl.value() / 100.0,
+            "rotation_deg": float(self.g_rotate_sl.value()),
+            "flip_h": self.g_flip_h_chk.isChecked(),
+            "flip_v": self.g_flip_v_chk.isChecked(),
+            "crop_top": self.g_crop_top_sl.value() / 100.0,
+            "crop_bottom": self.g_crop_bot_sl.value() / 100.0,
+            "crop_left": self.g_crop_left_sl.value() / 100.0,
+            "crop_right": self.g_crop_right_sl.value() / 100.0,
+            "translate_x": self.g_trans_x_sl.value() / 100.0,
+            "translate_y": self.g_trans_y_sl.value() / 100.0,
+        }
+        self._refresh_preview_cue()
+        self.show_modified.emit()
 
     def _reset_transforms(self) -> None:
         self._updating = True
