@@ -1256,26 +1256,32 @@ def apply_chained_layer_transform(
     img: QImage,
     cue: Any,
     global_xform: dict[str, Any] | None = None,
+    global_color_fx: dict[str, Any] | None = None,
     target_aspect: float | None = None,
 ) -> QImage:
-    """Apply Color Filters, Global Transform & Crop (first chain step), and per-cue Transform & Crop."""
-    cur = apply_color_filters(img, getattr(cue, "color_fx", None))
-    if global_xform:
-        cur = transform_layer_image(
-            cur,
-            scale_x=float(global_xform.get("scale_x", 1.0)),
-            scale_y=float(global_xform.get("scale_y", 1.0)),
-            rotation_deg=float(global_xform.get("rotation_deg", 0.0)),
-            flip_h=bool(global_xform.get("flip_h", False)),
-            flip_v=bool(global_xform.get("flip_v", False)),
-            crop_top=float(global_xform.get("crop_top", 0.0)),
-            crop_bottom=float(global_xform.get("crop_bottom", 0.0)),
-            crop_left=float(global_xform.get("crop_left", 0.0)),
-            crop_right=float(global_xform.get("crop_right", 0.0)),
-            translate_x=float(global_xform.get("translate_x", 0.0)),
-            translate_y=float(global_xform.get("translate_y", 0.0)),
-            target_aspect=None,
-        )
+    """Apply Global Filters + Transform (unless bypassed) followed by per-cue Filters + Transform."""
+    cur = img
+    bypass = bool(getattr(cue, "bypass_global", False))
+    if not bypass:
+        if global_color_fx:
+            cur = apply_color_filters(cur, global_color_fx)
+        if global_xform:
+            cur = transform_layer_image(
+                cur,
+                scale_x=float(global_xform.get("scale_x", 1.0)),
+                scale_y=float(global_xform.get("scale_y", 1.0)),
+                rotation_deg=float(global_xform.get("rotation_deg", 0.0)),
+                flip_h=bool(global_xform.get("flip_h", False)),
+                flip_v=bool(global_xform.get("flip_v", False)),
+                crop_top=float(global_xform.get("crop_top", 0.0)),
+                crop_bottom=float(global_xform.get("crop_bottom", 0.0)),
+                crop_left=float(global_xform.get("crop_left", 0.0)),
+                crop_right=float(global_xform.get("crop_right", 0.0)),
+                translate_x=float(global_xform.get("translate_x", 0.0)),
+                translate_y=float(global_xform.get("translate_y", 0.0)),
+                target_aspect=None,
+            )
+    cur = apply_color_filters(cur, getattr(cue, "color_fx", None))
     return transform_layer_image(
         cur,
         scale_x=float(getattr(cue, "scale_x", 1.0)),
@@ -1552,11 +1558,14 @@ def paint_surfaces_onto_qpainter(
 
         if layer.image is not None:
             cue = layer.cue_ref
-            gx = getattr(show.settings, "global_video_transform", None) if isinstance(cue, (VideoCue, ImageCue)) else None
+            is_media_vis = isinstance(cue, (VideoCue, ImageCue))
+            gx = getattr(show.settings, "global_video_transform", None) if is_media_vis else None
+            gfx = getattr(show.settings, "global_color_fx", None) if is_media_vis else None
             img_to_draw = apply_chained_layer_transform(
                 layer.image,
                 cue,
                 global_xform=gx,
+                global_color_fx=gfx,
                 target_aspect=rect.width() / max(1.0, rect.height()),
             )
             # When drawing a warped mesh at <100% opacity, render the mesh opaque into an offscreen
@@ -1823,15 +1832,14 @@ class StagePreviewWidget(QWidget):
                 if op > 0.001:
                     painter.save()
                     painter.setOpacity(op)
-                    gx = (
-                        getattr(self._show.settings, "global_video_transform", None)
-                        if (self._show is not None and isinstance(cue, (VideoCue, ImageCue)))
-                        else None
-                    )
+                    is_media_vis = self._show is not None and isinstance(cue, (VideoCue, ImageCue))
+                    gx = getattr(self._show.settings, "global_video_transform", None) if is_media_vis else None
+                    gfx = getattr(self._show.settings, "global_color_fx", None) if is_media_vis else None
                     img_to_draw = apply_chained_layer_transform(
                         self._preview_image,
                         cue,
                         global_xform=gx,
+                        global_color_fx=gfx,
                         target_aspect=ar,
                     )
                     _draw_image_warped_to_surface(painter, stage_rect, surf, img_to_draw)

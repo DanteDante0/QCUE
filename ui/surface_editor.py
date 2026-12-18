@@ -450,6 +450,54 @@ class SurfaceEditorWidget(QWidget):
         g_xform_scroll.setWidget(g_xform_panel)
         left_tabs.addTab(g_xform_scroll, "🌐 Global Transform")
 
+        # Global Color Filters sub-tab (applies to ALL Video & Image cues unless bypassed)
+        g_fx_scroll = QScrollArea()
+        g_fx_scroll.setWidgetResizable(True)
+        g_fx_panel = QWidget()
+        g_fx_layout = QFormLayout(g_fx_panel)
+        g_fx_layout.setContentsMargins(6, 6, 6, 6)
+        g_fx_layout.setSpacing(4)
+
+        g_fx_banner = QLabel(
+            "⚠ GLOBAL COLOR FILTERS — Applies to ALL Video & Image Cues\n"
+            "(Runs FIRST in chain; check 'Bypass Global' on a cue to skip)"
+        )
+        g_fx_banner.setWordWrap(True)
+        g_fx_banner.setStyleSheet(
+            "background-color: #2A1F05; color: #FFD166; border: 1px solid #E5A00D; "
+            "border-radius: 4px; padding: 6px; font-weight: 700;"
+        )
+        g_fx_layout.addRow(g_fx_banner)
+
+        self.g_fx_bw_chk = QCheckBox("Black & White")
+        self.g_fx_sepia_chk = QCheckBox("Sepia")
+        self.g_fx_invert_chk = QCheckBox("Invert")
+        self.g_fx_colorize_chk = QCheckBox("Colorize")
+        self._g_fx_colorize_hex = "#FF9900"
+        self.g_fx_colorize_btn = QPushButton("Global Tint")
+        self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
+        self.g_fx_reset_btn = QPushButton("Reset Global Filters")
+
+        self.g_fx_bright_sl = self._make_pct_slider(-100, 100, 0)
+        g_fx_b_row, self.g_fx_bright_lbl = self._slider_with_label(self.g_fx_bright_sl, "%")
+        self.g_fx_contrast_sl = self._make_pct_slider(0, 300, 100)
+        g_fx_c_row, self.g_fx_contrast_lbl = self._slider_with_label(self.g_fx_contrast_sl, "%")
+        self.g_fx_gamma_sl = self._make_pct_slider(20, 300, 100)
+        g_fx_g_row, self.g_fx_gamma_lbl = self._slider_with_label(self.g_fx_gamma_sl, "")
+        self.g_fx_gamma_lbl.setText("1.00")
+        self.g_fx_gain_sl = self._make_pct_slider(0, 300, 100)
+        g_fx_gn_row, self.g_fx_gain_lbl = self._slider_with_label(self.g_fx_gain_sl, "%")
+
+        g_fx_layout.addRow(self._hbox(self.g_fx_bw_chk, self.g_fx_sepia_chk))
+        g_fx_layout.addRow(self._hbox(self.g_fx_invert_chk, self.g_fx_colorize_chk))
+        g_fx_layout.addRow("Tint / Reset:", self._hbox(self.g_fx_colorize_btn, self.g_fx_reset_btn))
+        g_fx_layout.addRow("Global Brightness:", g_fx_b_row)
+        g_fx_layout.addRow("Global Contrast:", g_fx_c_row)
+        g_fx_layout.addRow("Global Gamma:", g_fx_g_row)
+        g_fx_layout.addRow("Global Gain / Exp:", g_fx_gn_row)
+        g_fx_scroll.setWidget(g_fx_panel)
+        left_tabs.addTab(g_fx_scroll, "🌐 Global Filters")
+
         root.addWidget(left_tabs, 3)
 
         # Middle: Live Stage Preview Thumbnail + Preview Scrub Slider
@@ -540,6 +588,8 @@ class SurfaceEditorWidget(QWidget):
 
         self.lock_ratio_chk = QCheckBox("Lock Aspect Ratio")
         self.lock_ratio_chk.setChecked(True)
+        self.bypass_global_chk = QCheckBox("Bypass Global (Transform & Filters)")
+        self.bypass_global_chk.setToolTip("Skip Global Transform & Global Filters for this cue")
         self.reset_xform_btn = QPushButton("Reset Transform & Crop")
 
         self.trans_x_sl = self._make_pct_slider(-100, 100, 0)
@@ -567,6 +617,7 @@ class SurfaceEditorWidget(QWidget):
         self.crop_right_sl = self._make_pct_slider(0, 48, 0)
         crop_r_row, self.crop_right_lbl = self._slider_with_label(self.crop_right_sl, "%")
 
+        xform_layout.addRow(self.bypass_global_chk)
         xform_layout.addRow(self.lock_ratio_chk, self.reset_xform_btn)
         xform_layout.addRow("Move X:", trans_x_row)
         xform_layout.addRow("Move Y:", trans_y_row)
@@ -671,6 +722,13 @@ class SurfaceEditorWidget(QWidget):
         self.g_flip_h_chk.toggled.connect(self._apply_global_transform)
         self.g_flip_v_chk.toggled.connect(self._apply_global_transform)
         self.g_reset_xform_btn.clicked.connect(self._reset_global_transform)
+        for gfx_chk in (self.g_fx_bw_chk, self.g_fx_sepia_chk, self.g_fx_invert_chk, self.g_fx_colorize_chk):
+            gfx_chk.toggled.connect(self._apply_global_filters)
+        for gfx_sl in (self.g_fx_bright_sl, self.g_fx_contrast_sl, self.g_fx_gamma_sl, self.g_fx_gain_sl):
+            gfx_sl.valueChanged.connect(self._apply_global_filters)
+        self.g_fx_colorize_btn.clicked.connect(self._pick_global_colorize_tint)
+        self.g_fx_reset_btn.clicked.connect(self._reset_global_filters)
+        self.bypass_global_chk.toggled.connect(self._on_cue_props_changed)
         self.scale_x_sl.valueChanged.connect(self._on_scale_x_changed)
         self.scale_y_sl.valueChanged.connect(self._on_scale_y_changed)
         for sl in (
@@ -750,6 +808,7 @@ class SurfaceEditorWidget(QWidget):
         for s in show.surfaces:
             self.surface_combo.addItem(f"{s.name} ({s.grid_rows}x{s.grid_cols})", s.id)
         self._sync_global_transform_ui()
+        self._sync_global_filters_ui()
         self._on_surface_selected()
 
     def bind_cue(self, cue: VideoCue | ImageCue | TextCue | None) -> None:
@@ -796,6 +855,8 @@ class SurfaceEditorWidget(QWidget):
             sy = int(round(float(getattr(cue, "scale_y", 1.0)) * 100))
             self._locked_ratio = sy / max(10, sx)
             self.lock_ratio_chk.setChecked(bool(getattr(cue, "lock_aspect_ratio", True)))
+            self.bypass_global_chk.setChecked(bool(getattr(cue, "bypass_global", False)))
+            self.bypass_global_chk.setEnabled(isinstance(cue, (VideoCue, ImageCue)))
             self.scale_x_sl.setValue(max(10, min(300, sx)))
             self.scale_y_sl.setValue(max(10, min(300, sy)))
             self.scale_x_lbl.setText(f"{self.scale_x_sl.value()}%")
@@ -1182,6 +1243,77 @@ class SurfaceEditorWidget(QWidget):
         self._refresh_preview_cue()
         self.show_modified.emit()
 
+    def _sync_global_filters_ui(self) -> None:
+        if self._show is None:
+            return
+        gfx = getattr(self._show.settings, "global_color_fx", None) or {}
+        self._updating = True
+        try:
+            self.g_fx_bw_chk.setChecked(bool(gfx.get("bw", False)))
+            self.g_fx_sepia_chk.setChecked(bool(gfx.get("sepia", False)))
+            self.g_fx_invert_chk.setChecked(bool(gfx.get("invert", False)))
+            self.g_fx_colorize_chk.setChecked(bool(gfx.get("colorize", False)))
+            self._g_fx_colorize_hex = str(gfx.get("colorize_color") or "#FF9900")
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
+            self.g_fx_bright_sl.setValue(max(-100, min(100, int(round(float(gfx.get("brightness", 0.0)) * 100)))))
+            self.g_fx_contrast_sl.setValue(max(0, min(300, int(round(float(gfx.get("contrast", 1.0)) * 100)))))
+            self.g_fx_gamma_sl.setValue(max(20, min(300, int(round(float(gfx.get("gamma", 1.0)) * 100)))))
+            self.g_fx_gain_sl.setValue(max(0, min(300, int(round(float(gfx.get("gain", 1.0)) * 100)))))
+            self._sync_global_filter_labels()
+        finally:
+            self._updating = False
+
+    def _sync_global_filter_labels(self) -> None:
+        self.g_fx_bright_lbl.setText(f"{self.g_fx_bright_sl.value():+d}%")
+        self.g_fx_contrast_lbl.setText(f"{self.g_fx_contrast_sl.value()}%")
+        self.g_fx_gamma_lbl.setText(f"{self.g_fx_gamma_sl.value() / 100.0:.2f}")
+        self.g_fx_gain_lbl.setText(f"{self.g_fx_gain_sl.value()}%")
+
+    def _pick_global_colorize_tint(self) -> None:
+        col = QColorDialog.getColor(QColor(self._g_fx_colorize_hex), self, "Select Global Colorize Tint")
+        if col.isValid():
+            self._g_fx_colorize_hex = col.name()
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
+            if not self.g_fx_colorize_chk.isChecked():
+                self.g_fx_colorize_chk.setChecked(True)
+            else:
+                self._apply_global_filters()
+
+    def _reset_global_filters(self) -> None:
+        self._updating = True
+        try:
+            self.g_fx_bw_chk.setChecked(False)
+            self.g_fx_sepia_chk.setChecked(False)
+            self.g_fx_invert_chk.setChecked(False)
+            self.g_fx_colorize_chk.setChecked(False)
+            self._g_fx_colorize_hex = "#FF9900"
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
+            self.g_fx_bright_sl.setValue(0)
+            self.g_fx_contrast_sl.setValue(100)
+            self.g_fx_gamma_sl.setValue(100)
+            self.g_fx_gain_sl.setValue(100)
+        finally:
+            self._updating = False
+        self._apply_global_filters()
+
+    def _apply_global_filters(self) -> None:
+        self._sync_global_filter_labels()
+        if self._updating or self._show is None:
+            return
+        self._show.settings.global_color_fx = {
+            "bw": self.g_fx_bw_chk.isChecked(),
+            "sepia": self.g_fx_sepia_chk.isChecked(),
+            "invert": self.g_fx_invert_chk.isChecked(),
+            "colorize": self.g_fx_colorize_chk.isChecked(),
+            "colorize_color": self._g_fx_colorize_hex,
+            "brightness": self.g_fx_bright_sl.value() / 100.0,
+            "contrast": self.g_fx_contrast_sl.value() / 100.0,
+            "gamma": self.g_fx_gamma_sl.value() / 100.0,
+            "gain": self.g_fx_gain_sl.value() / 100.0,
+        }
+        self._refresh_preview_cue()
+        self.show_modified.emit()
+
     def _reset_transforms(self) -> None:
         self._updating = True
         try:
@@ -1217,6 +1349,8 @@ class SurfaceEditorWidget(QWidget):
         self._cue.z_order = self.z_order_spin.value()
         self._cue.display_mode = str(self.display_mode_combo.currentData() or "auto")
         self._cue.lock_aspect_ratio = self.lock_ratio_chk.isChecked()
+        if hasattr(self._cue, "bypass_global"):
+            self._cue.bypass_global = self.bypass_global_chk.isChecked()
         self._cue.translate_x = self.trans_x_sl.value() / 100.0
         self._cue.translate_y = self.trans_y_sl.value() / 100.0
         self._cue.scale_x = self.scale_x_sl.value() / 100.0
@@ -1248,5 +1382,76 @@ class SurfaceEditorWidget(QWidget):
             self._cue.alignment = self.align_combo.currentText()
 
         self._manager.update_live_cue(self._cue)
+        self._refresh_preview_cue()
+        self.show_modified.emit()
+
+    def _sync_global_filters_ui(self) -> None:
+        if self._show is None:
+            return
+        gfx = getattr(self._show.settings, "global_color_fx", None) or {}
+        self._updating = True
+        try:
+            self.g_fx_bw_chk.setChecked(bool(gfx.get("bw", False)))
+            self.g_fx_sepia_chk.setChecked(bool(gfx.get("sepia", False)))
+            self.g_fx_invert_chk.setChecked(bool(gfx.get("invert", False)))
+            self.g_fx_colorize_chk.setChecked(bool(gfx.get("colorize", False)))
+            self._g_fx_colorize_hex = str(gfx.get("colorize_color") or "#FF9900")
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
+            self.g_fx_bright_sl.setValue(max(-100, min(100, int(round(float(gfx.get("brightness", 0.0)) * 100)))))
+            self.g_fx_contrast_sl.setValue(max(0, min(300, int(round(float(gfx.get("contrast", 1.0)) * 100)))))
+            self.g_fx_gamma_sl.setValue(max(20, min(300, int(round(float(gfx.get("gamma", 1.0)) * 100)))))
+            self.g_fx_gain_sl.setValue(max(0, min(300, int(round(float(gfx.get("gain", 1.0)) * 100)))))
+            self._sync_global_filter_labels()
+        finally:
+            self._updating = False
+
+    def _sync_global_filter_labels(self) -> None:
+        self.g_fx_bright_lbl.setText(f"{self.g_fx_bright_sl.value():+d}%")
+        self.g_fx_contrast_lbl.setText(f"{self.g_fx_contrast_sl.value()}%")
+        self.g_fx_gamma_lbl.setText(f"{self.g_fx_gamma_sl.value() / 100.0:.2f}")
+        self.g_fx_gain_lbl.setText(f"{self.g_fx_gain_sl.value()}%")
+
+    def _pick_global_colorize_tint(self) -> None:
+        col = QColorDialog.getColor(QColor(self._g_fx_colorize_hex), self, "Select Global Colorize Tint")
+        if col.isValid():
+            self._g_fx_colorize_hex = col.name()
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
+            if not self.g_fx_colorize_chk.isChecked():
+                self.g_fx_colorize_chk.setChecked(True)
+            else:
+                self._apply_global_filters()
+
+    def _reset_global_filters(self) -> None:
+        self._updating = True
+        try:
+            self.g_fx_bw_chk.setChecked(False)
+            self.g_fx_sepia_chk.setChecked(False)
+            self.g_fx_invert_chk.setChecked(False)
+            self.g_fx_colorize_chk.setChecked(False)
+            self._g_fx_colorize_hex = "#FF9900"
+            self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
+            self.g_fx_bright_sl.setValue(0)
+            self.g_fx_contrast_sl.setValue(100)
+            self.g_fx_gamma_sl.setValue(100)
+            self.g_fx_gain_sl.setValue(100)
+        finally:
+            self._updating = False
+        self._apply_global_filters()
+
+    def _apply_global_filters(self) -> None:
+        self._sync_global_filter_labels()
+        if self._updating or self._show is None:
+            return
+        self._show.settings.global_color_fx = {
+            "bw": self.g_fx_bw_chk.isChecked(),
+            "sepia": self.g_fx_sepia_chk.isChecked(),
+            "invert": self.g_fx_invert_chk.isChecked(),
+            "colorize": self.g_fx_colorize_chk.isChecked(),
+            "colorize_color": self._g_fx_colorize_hex,
+            "brightness": self.g_fx_bright_sl.value() / 100.0,
+            "contrast": self.g_fx_contrast_sl.value() / 100.0,
+            "gamma": self.g_fx_gamma_sl.value() / 100.0,
+            "gain": self.g_fx_gain_sl.value() / 100.0,
+        }
         self._refresh_preview_cue()
         self.show_modified.emit()

@@ -227,6 +227,7 @@ class VideoCue(MediaCue):
     crop_right: float = 0.0
     envelope_target: str = "audio_and_opacity"
     deinterlace: bool = False
+    bypass_global: bool = False
     color_fx: dict[str, Any] = field(default_factory=default_color_fx)
 
 
@@ -259,6 +260,7 @@ class ImageCue(BaseCue):
     opacity_points: list[dict[str, Any]] = field(
         default_factory=lambda: [{"time_ms": 0, "opacity": 1.0, "curve": "linear"}]
     )
+    bypass_global: bool = False
     color_fx: dict[str, Any] = field(default_factory=default_color_fx)
 
 
@@ -546,6 +548,7 @@ class ShowSettings:
     )
     audio_bus_delays: dict[str, dict[str, Any]] = field(default_factory=dict)
     global_video_transform: dict[str, Any] = field(default_factory=default_global_transform)
+    global_color_fx: dict[str, Any] = field(default_factory=default_color_fx)
 
 
 @dataclass
