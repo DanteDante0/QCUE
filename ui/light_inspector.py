@@ -48,7 +48,7 @@ from core.artnet import (
     ArtNetEngine,
     hsv_to_rgbwauv,
 )
-from core.show_model import FixtureGroup, LightCue, PatchedFixture, Show
+from core.show_model import FixtureGroup, LightCue, PatchedFixture, Show, StageZone
 from ui.slider_utils import enable_right_click_reset, make_toggle_button
 
 
@@ -518,9 +518,7 @@ class LightInspectorWidget(QWidget):
         gm_row.addWidget(self.gm_slider, 1)
         gm_row.addWidget(self.popout_btn)
         patch_layout.addLayout(gm_row)
-        left_tabs.addTab(patch_tab, "Patch Fixtures")
-
-        # Tab B: Fixture Groups (Groups list + Assigned Members + 1-click Checkable Membership)
+        # Tab A (Left, Default): Fixture Groups (Groups list + Assigned Members + 1-click Checkable Membership)
         grp_tab = QWidget()
         grp_main = QHBoxLayout(grp_tab)
         grp_main.setContentsMargins(6, 6, 6, 6)
@@ -528,13 +526,14 @@ class LightInspectorWidget(QWidget):
         grp_left = QVBoxLayout()
         self.groups_list = QListWidget()
         self.groups_list.setMinimumWidth(110)
+        self.groups_list.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         grp_btns = QHBoxLayout()
         self.new_group_btn = QPushButton("+ New")
         self.rename_group_btn = QPushButton("Rename")
         self.del_group_btn = QPushButton("Delete")
         for b in (self.new_group_btn, self.rename_group_btn, self.del_group_btn):
             grp_btns.addWidget(b)
-        grp_left.addWidget(QLabel("Groups:"))
+        grp_left.addWidget(QLabel("Groups (double-click to rename):"))
         grp_left.addWidget(self.groups_list, 1)
         grp_left.addLayout(grp_btns)
 
@@ -565,6 +564,8 @@ class LightInspectorWidget(QWidget):
         grp_main.addLayout(grp_right, 1)
         grp_main.addLayout(grp_check_col, 1)
         left_tabs.addTab(grp_tab, "Fixture Groups")
+        left_tabs.addTab(patch_tab, "Patch Fixtures")
+        left_tabs.setCurrentIndex(0)
 
         root.addWidget(left_tabs, 4)
 
@@ -629,6 +630,19 @@ class LightInspectorWidget(QWidget):
         right_layout.addWidget(self.pan_tilt_label)
         self.zone_row = QHBoxLayout()
         right_layout.addLayout(self.zone_row)
+        zone_crud_row = QHBoxLayout()
+        self.add_zone_btn = QPushButton("+ Preset")
+        self.add_zone_btn.setToolTip("Save current Pan/Tilt as a new moving head preset")
+        self.update_zone_btn = QPushButton("Update")
+        self.update_zone_btn.setToolTip("Update selected preset with current Pan/Tilt")
+        self.rename_zone_btn = QPushButton("Rename")
+        self.rename_zone_btn.setToolTip("Rename selected moving head preset")
+        self.remove_zone_btn = QPushButton("Remove")
+        self.remove_zone_btn.setToolTip("Remove selected moving head preset")
+        for zb in (self.add_zone_btn, self.update_zone_btn, self.rename_zone_btn, self.remove_zone_btn):
+            zone_crud_row.addWidget(zb)
+        right_layout.addLayout(zone_crud_row)
+        self._active_zone_id: str | None = None
         root.addWidget(right_box, 2)
 
         # Wire signals
@@ -642,6 +656,11 @@ class LightInspectorWidget(QWidget):
 
         self.groups_list.currentRowChanged.connect(lambda _r: self._refresh_group_members())
         self.groups_list.itemClicked.connect(lambda _it: self._select_group_fixtures())
+        self.groups_list.itemChanged.connect(self._on_group_item_changed)
+        self.add_zone_btn.clicked.connect(self._add_zone_preset)
+        self.update_zone_btn.clicked.connect(self._update_zone_preset)
+        self.rename_zone_btn.clicked.connect(self._rename_zone_preset)
+        self.remove_zone_btn.clicked.connect(self._remove_zone_preset)
         self.export_plot_btn.clicked.connect(self._on_export_plot_csv)
         self.export_backup_btn.clicked.connect(self._on_export_backup_json)
         self.import_backup_btn.clicked.connect(self._on_import_backup_json)
@@ -834,20 +853,25 @@ class LightInspectorWidget(QWidget):
         if prev_id is None and self.groups_list.currentItem():
             prev_id = self.groups_list.currentItem().data(Qt.UserRole)
 
+        self.groups_list.blockSignals(True)
         self.groups_list.clear()
         self.quick_group_combo.clear()
         if self._show is None:
+            self.groups_list.blockSignals(False)
             return
         target_row = 0
         for idx, grp in enumerate(self._show.fixture_groups):
-            item = QListWidgetItem(f"{grp.name} ({len(grp.channel_nums)} fixtures)")
+            item = QListWidgetItem(grp.name)
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
             item.setData(Qt.UserRole, grp.id)
+            item.setToolTip(f"{grp.name} ({len(grp.channel_nums)} fixtures) — double-click to rename")
             self.groups_list.addItem(item)
             self.quick_group_combo.addItem(grp.name, grp.id)
             if grp.id == prev_id:
                 target_row = idx
         if self._show.fixture_groups:
             self.groups_list.setCurrentRow(target_row)
+        self.groups_list.blockSignals(False)
         self._refresh_group_members()
 
     def _current_group(self) -> FixtureGroup | None:
@@ -868,7 +892,7 @@ class LightInspectorWidget(QWidget):
             self.group_members_label.setText("Assigned Fixtures: (select a group)")
             self.group_checklist.blockSignals(False)
             return
-        self.group_members_label.setText(f"Assigned to '{grp.name}':")
+        self.group_members_label.setText(f"Assigned to '{grp.name}' ({len(grp.channel_nums)}):")
         patch_map = {fx.channel_num: fx for fx in self._show.patch}
         for ch_num in grp.channel_nums:
             fx = patch_map.get(ch_num)
@@ -940,16 +964,27 @@ class LightInspectorWidget(QWidget):
         self._refresh_patch_table()
         self.show_modified.emit()
 
-    def _rename_group(self) -> None:
-        grp = self._current_group()
-        if grp is None or self._locked:
+    def _on_group_item_changed(self, item: QListWidgetItem) -> None:
+        if self._show is None or self._locked:
             return
-        name, ok = QInputDialog.getText(self, "Rename Group", "Group Name:", text=grp.name)
-        if ok and name.strip():
-            grp.name = name.strip()
+        gid = item.data(Qt.UserRole)
+        grp = next((g for g in self._show.fixture_groups if g.id == gid), None)
+        if grp is None:
+            return
+        new_name = item.text().strip()
+        if not new_name:
+            self._refresh_groups(select_group_id=grp.id)
+            return
+        if new_name != grp.name:
+            grp.name = new_name
             self._refresh_groups(select_group_id=grp.id)
             self._refresh_patch_table()
             self.show_modified.emit()
+
+    def _rename_group(self) -> None:
+        item = self.groups_list.currentItem()
+        if item is not None and not self._locked:
+            self.groups_list.editItem(item)
 
     def _delete_group(self) -> None:
         grp = self._current_group()
@@ -1007,10 +1042,72 @@ class LightInspectorWidget(QWidget):
             return
         for zone in self._show.zones:
             btn = QPushButton(zone.name)
+            btn.setCheckable(True)
+            btn.setChecked(zone.id == self._active_zone_id)
             btn.clicked.connect(
                 lambda _checked=False, p=zone.pan_16bit, t=zone.tilt_16bit, zid=zone.id: self._apply_zone(p, t, zid)
             )
             self.zone_row.addWidget(btn)
+
+    def _current_zone(self) -> StageZone | None:
+        if self._show is None or not self._show.zones:
+            return None
+        if self._active_zone_id:
+            z = next((zn for zn in self._show.zones if zn.id == self._active_zone_id), None)
+            if z is not None:
+                return z
+        return self._show.zones[0]
+
+    def _add_zone_preset(self) -> None:
+        if self._show is None or self._locked:
+            return
+        name, ok = QInputDialog.getText(
+            self,
+            "Add Moving Head Preset",
+            "Preset Name:",
+            text=f"Preset {len(self._show.zones) + 1}",
+        )
+        if not ok or not name.strip():
+            return
+        z = StageZone(
+            name=name.strip(),
+            pan_16bit=int(self.stage_pad.pan_16bit),
+            tilt_16bit=int(self.stage_pad.tilt_16bit),
+        )
+        self._show.zones.append(z)
+        self._active_zone_id = z.id
+        self._refresh_zones()
+        self.show_modified.emit()
+
+    def _update_zone_preset(self) -> None:
+        z = self._current_zone()
+        if z is None or self._locked:
+            return
+        z.pan_16bit = int(self.stage_pad.pan_16bit)
+        z.tilt_16bit = int(self.stage_pad.tilt_16bit)
+        self._active_zone_id = z.id
+        self._refresh_zones()
+        self.show_modified.emit()
+
+    def _rename_zone_preset(self) -> None:
+        z = self._current_zone()
+        if z is None or self._locked:
+            return
+        name, ok = QInputDialog.getText(self, "Rename Moving Head Preset", "Preset Name:", text=z.name)
+        if ok and name.strip():
+            z.name = name.strip()
+            self._active_zone_id = z.id
+            self._refresh_zones()
+            self.show_modified.emit()
+
+    def _remove_zone_preset(self) -> None:
+        z = self._current_zone()
+        if z is None or self._show is None or self._locked:
+            return
+        self._show.zones = [zn for zn in self._show.zones if zn.id != z.id]
+        self._active_zone_id = self._show.zones[0].id if self._show.zones else None
+        self._refresh_zones()
+        self.show_modified.emit()
 
     def _compute_next_free_address(self) -> None:
         if self._show is None:
@@ -1219,6 +1316,8 @@ class LightInspectorWidget(QWidget):
         self._commit_controls_to_cue_and_live(pan_tilt=(pan, tilt))
 
     def _apply_zone(self, pan: int, tilt: int, zone_id: str) -> None:
+        self._active_zone_id = zone_id
+        self._refresh_zones()
         self.stage_pad.set_pan_tilt(pan, tilt)
         self.pan_tilt_label.setText(f"Pan: {pan} | Tilt: {tilt}")
         self._commit_controls_to_cue_and_live(pan_tilt=(pan, tilt), zone_id=zone_id)
