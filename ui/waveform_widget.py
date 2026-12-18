@@ -1744,43 +1744,90 @@ class AudioInspectorWidget(QWidget):
                 lambda _i, bn=bname, cb=combo: self._on_bus_device_changed(bn, str(cb.currentData() or "default"))
             )
             self._bus_device_combos[bname] = combo
-            if bname == "Main L/R":
-                self.routing_layout.addRow(f"{bname}:", combo)
-            else:
-                row_w = QWidget()
-                row_l = QHBoxLayout(row_w)
-                row_l.setContentsMargins(0, 0, 0, 0)
-                row_l.setSpacing(4)
-                row_l.addWidget(combo, 1)
+            delay_cfg = (self._show.settings.audio_bus_delays or {}).get(bname) or {}
+            delay_chk = self._make_toggle_btn(
+                "Delay", "Enable per-output delay compensation (e.g. to sync wired speakers with Bluetooth latency)"
+            )
+            delay_chk.setChecked(bool(delay_cfg.get("enabled", False)))
+            delay_spin = QSpinBox()
+            delay_spin.setRange(0, 1000)
+            delay_spin.setSingleStep(10)
+            delay_spin.setValue(int(delay_cfg.get("delay_ms", 0) or 0))
+            delay_spin.setSuffix(" ms")
+            delay_spin.setFixedWidth(74)
+            delay_spin.setEnabled(delay_chk.isChecked())
+            delay_chk.toggled.connect(
+                lambda chk, bn=bname, sp=delay_spin: (
+                    sp.setEnabled(chk),
+                    self._on_bus_delay_changed(bn, chk, sp.value()),
+                )
+            )
+            delay_spin.valueChanged.connect(
+                lambda val, bn=bname, ck=delay_chk: self._on_bus_delay_changed(bn, ck.isChecked(), val)
+            )
+
+            row_w = QWidget()
+            row_l = QHBoxLayout(row_w)
+            row_l.setContentsMargins(0, 0, 0, 0)
+            row_l.setSpacing(4)
+            row_l.addWidget(combo, 1)
+            row_l.addWidget(delay_chk)
+            row_l.addWidget(delay_spin)
+            if bname != "Main L/R":
                 rm_btn = QPushButton("×")
                 rm_btn.setFixedWidth(24)
                 rm_btn.setToolTip(f"Remove bus '{bname}'")
                 rm_btn.clicked.connect(lambda _chk=False, bn=bname: self._remove_audio_bus(bn))
                 row_l.addWidget(rm_btn)
-                self.routing_layout.addRow(f"{bname}:", row_w)
+            self.routing_layout.addRow(f"{bname}:", row_w)
 
     def _on_send_changed(self) -> None:
         if self._updating or self._cue is None:
             return
+        prev_enabled = {
+            str(s.get("bus", "")): bool(s.get("enabled", False))
+            for s in (self._cue.mix_sends or [])
+        }
         new_sends: list[dict[str, Any]] = []
+        topology_changed = False
         for bname, (chk, slider, lbl) in self._send_rows.items():
             db_val = slider.value()
             lbl.setText(f"{db_val:+d} dB")
+            is_en = chk.isChecked()
+            if bname not in prev_enabled or prev_enabled[bname] != is_en:
+                topology_changed = True
             new_sends.append(
                 {
                     "bus": bname,
-                    "enabled": chk.isChecked(),
+                    "enabled": is_en,
                     "gain_db": float(db_val),
                 }
             )
         self._cue.mix_sends = new_sends
-        self._audio.update_live_sends(self._cue.id)
+        if topology_changed:
+            if not self._audio.hot_swap_cue(self._cue):
+                self._audio.update_live_sends(self._cue.id)
+        else:
+            self._audio.update_live_sends(self._cue.id)
         self.cue_modified.emit()
 
     def _on_bus_device_changed(self, bus_name: str, device_id: str) -> None:
         if self._updating or self._show is None:
             return
         self._show.settings.audio_buses[bus_name] = device_id or "default"
+        if isinstance(self._cue, AudioCue):
+            self._audio.hot_swap_cue(self._cue)
+        self.cue_modified.emit()
+
+    def _on_bus_delay_changed(self, bus_name: str, enabled: bool, delay_ms: int) -> None:
+        if self._updating or self._show is None:
+            return
+        self._show.settings.audio_bus_delays[bus_name] = {
+            "enabled": bool(enabled),
+            "delay_ms": max(0, int(delay_ms)),
+        }
+        if isinstance(self._cue, AudioCue):
+            self._audio.update_live_bus_delays(self._cue.id)
         self.cue_modified.emit()
 
     def bind_cue(self, cue: AudioCue | VideoCue | None) -> None:

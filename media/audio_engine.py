@@ -180,30 +180,51 @@ def discover_audio_output_devices() -> list[tuple[str, str]]:
     return devices
 
 
-def _sink_fragment(sink_device: str | None, audition: bool) -> str:
+def _sink_fragment(
+    sink_device: str | None,
+    audition: bool,
+    delay_ms: int = 0,
+    sink_name: str | None = None,
+) -> str:
+    extra: list[str] = []
+    if sink_name:
+        extra.append(f"name={sink_name}")
+    if delay_ms > 0:
+        extra.append(f"ts-offset={int(delay_ms) * 1_000_000}")
+    suffix = (" " + " ".join(extra)) if extra else ""
+
     if audition and (not sink_device or sink_device == "default"):
-        return "autoaudiosink"
+        return f"autoaudiosink{suffix}"
     if GST_AVAILABLE:
         # Prefer pulsesink (PipeWire-Pulse) to avoid gstpipewirepool buffer-pool segfaults
         if Gst.ElementFactory.find("pulsesink"):
             if sink_device and sink_device != "default":
                 escaped_dev = str(sink_device).replace('"', '\\"')
-                return f'pulsesink device="{escaped_dev}"'
-            return "pulsesink"
+                return f'pulsesink device="{escaped_dev}"{suffix}'
+            return f"pulsesink{suffix}"
         if Gst.ElementFactory.find("pipewiresink"):
             if sink_device and sink_device != "default":
                 escaped_dev = str(sink_device).replace('"', '\\"')
-                return f'pipewiresink target-object="{escaped_dev}"'
-            return "pipewiresink"
+                return f'pipewiresink target-object="{escaped_dev}"{suffix}'
+            return f"pipewiresink{suffix}"
         if Gst.ElementFactory.find("osxaudiosink"):
             if sink_device and sink_device != "default":
                 dev_str = str(sink_device).strip()
                 if dev_str.isdigit():
-                    return f"osxaudiosink device={int(dev_str)}"
+                    return f"osxaudiosink device={int(dev_str)}{suffix}"
                 escaped_dev = dev_str.replace('"', '\\"')
-                return f'osxaudiosink unique-id="{escaped_dev}"'
-            return "osxaudiosink"
-    return "autoaudiosink"
+                return f'osxaudiosink unique-id="{escaped_dev}"{suffix}'
+            return f"osxaudiosink{suffix}"
+    return f"autoaudiosink{suffix}"
+
+
+def _bus_delay_ms(bus_delays: dict[str, dict[str, Any]] | None, bus_name: str) -> int:
+    if not bus_delays:
+        return 0
+    cfg = bus_delays.get(bus_name) or {}
+    if not cfg.get("enabled"):
+        return 0
+    return max(0, int(cfg.get("delay_ms", 0) or 0))
 
 
 def build_gst_pipeline_string(
@@ -212,6 +233,7 @@ def build_gst_pipeline_string(
     sink_device: str | None = None,
     audition: bool = False,
     bus_devices: dict[str, str] | None = None,
+    bus_delays: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Build a GStreamer launch string with dynamic DSP bypass, audiopanorama, and tee mix sends."""
     escaped = str(media_path).replace('"', '\\"')
@@ -225,7 +247,8 @@ def build_gst_pipeline_string(
     ]
     fx = cue.fx or {}
 
-    # Always include cue_pitch when the GStreamer pitch plugin (soundtouch) is available
+    # Always include cue_pitch when the GStreamer pitch plugin (soundtouch) is available;
+    # otherwise fall back to scaletempo (with Gst.Pipeline.seek rate) when preserve_pitch is enabled.
     if not GST_AVAILABLE or Gst.ElementFactory.find("pitch"):
         pitch_semi = float(fx.get("pitch_semitones", 0.0))
         rate = max(0.1, float(cue.playback_rate or 1.0))
@@ -234,6 +257,8 @@ def build_gst_pipeline_string(
             parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo={rate:.4f} rate=1.0000")
         else:
             parts.append(f"pitch name=cue_pitch pitch={pitch_ratio:.4f} tempo=1.0000 rate={rate:.4f}")
+    elif cue.preserve_pitch and Gst.ElementFactory.find("scaletempo"):
+        parts.append("scaletempo name=cue_scaletempo")
 
     # Always include HPF, LPF, 5-band Parametric EQ, and Compressor+Makeup so live edits always work
     hpf = fx.get("hpf") or {}
@@ -300,7 +325,8 @@ def build_gst_pipeline_string(
     enabled_sends = [
         s for s in all_sends if s.get("enabled") and str(s.get("bus", "")) != primary_bus
     ]
-    main_sink = _sink_fragment(sink_device, audition)
+    primary_delay = 0 if audition else _bus_delay_ms(bus_delays, primary_bus)
+    main_sink = _sink_fragment(sink_device, audition, delay_ms=primary_delay, sink_name="cue_main_sink")
 
     if audition:
         parts.append("audioconvert")
@@ -323,15 +349,16 @@ def build_gst_pipeline_string(
     branches: list[str] = []
     if primary_enabled:
         branches.append(
-            f"cue_tee. ! queue ! volume name=cue_main_send volume={primary_gain:.4f} ! audioconvert ! audioresample ! {main_sink}"
+            f"cue_tee. ! queue max-size-time=3000000000 ! volume name=cue_main_send volume={primary_gain:.4f} ! audioconvert ! audioresample ! {main_sink}"
         )
     bus_map = bus_devices or {}
     for idx, send in enumerate(enabled_sends):
         bname = str(send.get("bus", ""))
         gain = db_to_linear(float(send.get("gain_db", 0.0)))
-        s_sink = _sink_fragment(bus_map.get(bname), False)
+        s_delay = _bus_delay_ms(bus_delays, bname)
+        s_sink = _sink_fragment(bus_map.get(bname), False, delay_ms=s_delay, sink_name=f"cue_send_sink_{idx}")
         branches.append(
-            f"cue_tee. ! queue ! volume name=cue_send_{idx} volume={gain:.4f} ! audioconvert ! audioresample ! {s_sink}"
+            f"cue_tee. ! queue max-size-time=3000000000 ! volume name=cue_send_{idx} volume={gain:.4f} ! audioconvert ! audioresample ! {s_sink}"
         )
     return base_chain + " " + " ".join(branches)
 
@@ -419,11 +446,12 @@ class AudioEngine:
             return False
 
         bus_map = self._show.settings.audio_buses if self._show is not None else {}
+        bus_delays = self._show.settings.audio_bus_delays if self._show is not None else {}
         aud_dev = self._show.settings.audition_audio_device if self._show is not None else "default"
         sink_dev = aud_dev if audition else bus_map.get(cue.output_bus)
 
         p_str = build_gst_pipeline_string(
-            cue, resolved, sink_device=sink_dev, audition=audition, bus_devices=bus_map
+            cue, resolved, sink_device=sink_dev, audition=audition, bus_devices=bus_map, bus_delays=bus_delays
         )
         handle = _AudioPipelineHandle(cue=cue, pipeline_str=p_str, audition=audition)
 
@@ -471,10 +499,11 @@ class AudioEngine:
             expected_p_str: str | None = None
             if resolved is not None:
                 bus_map = self._show.settings.audio_buses if self._show is not None else {}
+                bus_delays = self._show.settings.audio_bus_delays if self._show is not None else {}
                 aud_dev = self._show.settings.audition_audio_device if self._show is not None else "default"
                 sink_dev = aud_dev if audition else bus_map.get(cue.output_bus)
                 expected_p_str = build_gst_pipeline_string(
-                    cue, resolved, sink_device=sink_dev, audition=audition, bus_devices=bus_map
+                    cue, resolved, sink_device=sink_dev, audition=audition, bus_devices=bus_map, bus_delays=bus_delays
                 )
             if (
                 handle is None
@@ -513,18 +542,35 @@ class AudioEngine:
             if handle.pipeline is not None and GST_AVAILABLE:
                 self._apply_handle_gain(handle)
                 self._apply_handle_pan(handle)
-                if start_ms > 0:
+                has_pitch_el = handle.pipeline.get_by_name("cue_pitch") is not None
+                if start_ms > 0 or (not has_pitch_el and abs(handle.last_rate - 1.0) > 1e-4):
                     ret, cur_st, _pend = handle.pipeline.get_state(200 * Gst.MSECOND)
                     if cur_st in (Gst.State.PLAYING, Gst.State.PAUSED) and ret != Gst.StateChangeReturn.FAILURE:
-                        # GstPitch multiplies upstream SEEK positions by tempo/rate, so pre-divide by last_rate
-                        gst_seek_ms = start_ms / max(0.1, handle.last_rate)
-                        handle.pipeline.seek_simple(
-                            Gst.Format.TIME,
-                            Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                            int(gst_seek_ms * Gst.MSECOND),
-                        )
+                        self._seek_pipeline(handle.pipeline, start_ms, handle.last_rate)
                 handle.pipeline.set_state(Gst.State.PLAYING)
         return True
+
+    @staticmethod
+    def _seek_pipeline(pipeline: Any, pos_ms: float, rate: float) -> None:
+        r = max(0.1, float(rate))
+        if pipeline.get_by_name("cue_pitch") is not None:
+            # GstPitch multiplies upstream SEEK positions by tempo/rate, so pre-divide by rate
+            gst_seek_ms = max(0.0, pos_ms) / r
+            pipeline.seek_simple(
+                Gst.Format.TIME,
+                Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                int(gst_seek_ms * Gst.MSECOND),
+            )
+        else:
+            pipeline.seek(
+                r,
+                Gst.Format.TIME,
+                Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                Gst.SeekType.SET,
+                int(max(0.0, pos_ms) * Gst.MSECOND),
+                Gst.SeekType.NONE,
+                0,
+            )
 
     def pause_cue(self, cue_id: str) -> None:
         with self._lock:
@@ -565,12 +611,7 @@ class AudioEngine:
             if h.pipeline is not None and GST_AVAILABLE:
                 ret, cur_st, _pend = h.pipeline.get_state(0)
                 if ret == Gst.StateChangeReturn.SUCCESS and cur_st in (Gst.State.PLAYING, Gst.State.PAUSED):
-                    gst_seek_ms = clamped / rate
-                    h.pipeline.seek_simple(
-                        Gst.Format.TIME,
-                        Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                        int(gst_seek_ms * Gst.MSECOND),
-                    )
+                    self._seek_pipeline(h.pipeline, clamped, rate)
                 else:
                     h.pending_seek_ms = clamped
 
@@ -807,6 +848,42 @@ class AudioEngine:
                 if el is not None:
                     el.set_property("volume", max(0.0, min(4.0, db_to_linear(float(send.get("gain_db", 0.0))))))
 
+    def update_live_bus_delays(self, cue_id: str) -> None:
+        """Update per-output sink ts-offset (delay compensation) in real time."""
+        with self._lock:
+            h = self._handles.get(cue_id)
+            if not h or h.pipeline is None or not GST_AVAILABLE or h.audition:
+                return
+            bus_delays = self._show.settings.audio_bus_delays if self._show is not None else {}
+            primary_bus = getattr(h.cue, "output_bus", "Main L/R") or "Main L/R"
+            main_sink = h.pipeline.get_by_name("cue_main_sink")
+            if main_sink is not None:
+                main_sink.set_property("ts-offset", _bus_delay_ms(bus_delays, primary_bus) * 1_000_000)
+            enabled_sends = [
+                s for s in (h.cue.mix_sends or []) if s.get("enabled") and str(s.get("bus", "")) != primary_bus
+            ]
+            for idx, send in enumerate(enabled_sends):
+                sink_el = h.pipeline.get_by_name(f"cue_send_sink_{idx}")
+                if sink_el is not None:
+                    sink_el.set_property("ts-offset", _bus_delay_ms(bus_delays, str(send.get("bus", ""))) * 1_000_000)
+
+    def hot_swap_cue(self, cue: AudioCue) -> bool:
+        """Rebuild an active cue's pipeline (e.g. after bus/device/send topology change) at its current position."""
+        with self._lock:
+            h = self._handles.get(cue.id)
+            if not h or h.state not in ("PLAYING", "PAUSED"):
+                return False
+            pos_ms = self._handle_pos_ms(h)
+            was_paused = h.state == "PAUSED"
+            audition = h.audition
+        if not self.load_cue(cue, audition=audition):
+            return False
+        if not self.start_cue(cue, audition=audition, start_offset_ms=int(pos_ms)):
+            return False
+        if was_paused:
+            self.pause_cue(cue.id)
+        return True
+
     def update_live_gain(self, cue_id: str) -> None:
         """Immediately apply gain_db + volume_points to a running cue."""
         with self._lock:
@@ -825,10 +902,12 @@ class AudioEngine:
             if not h:
                 return
             cue = h.cue
+            prev_rate = h.last_rate
             new_rate = max(0.1, float(cue.playback_rate or 1.0))
-            if abs(new_rate - h.last_rate) > 1e-4 and h.state == "PLAYING":
+            rate_changed = abs(new_rate - prev_rate) > 1e-4
+            cur_pos_ms = self._handle_pos_ms(h)
+            if rate_changed and h.state == "PLAYING":
                 now = time.monotonic_ns()
-                cur_pos_ms = max(0.0, ((now - h.started_ns) / 1_000_000.0) * h.last_rate)
                 h.last_rate = new_rate
                 h.started_ns = now - int((cur_pos_ms / new_rate) * 1_000_000)
             else:
@@ -850,6 +929,8 @@ class AudioEngine:
                     pitch_el.set_property("pitch", pitch_ratio)
                     pitch_el.set_property("tempo", 1.0)
                     pitch_el.set_property("rate", new_rate)
+            elif rate_changed and h.state in ("PLAYING", "PAUSED"):
+                self._seek_pipeline(h.pipeline, cur_pos_ms, new_rate)
 
             hpf_el = h.pipeline.get_by_name("cue_hpf")
             hpf = fx.get("hpf") or {}

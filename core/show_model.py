@@ -512,6 +512,7 @@ class ShowSettings:
             "Main L/R": "default",
         }
     )
+    audio_bus_delays: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
