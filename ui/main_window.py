@@ -2600,7 +2600,7 @@ class ShowCueMainWindow(QMainWindow):
         cue = ChaseCue(
             number=num,
             name=cue_name,
-            step_duration_ms=max(50, int(step_duration_ms)),
+            step_duration_ms=max(0, int(step_duration_ms)),
             crossfade_ms=max(0, int(crossfade_ms)),
             fade_curve=str(fade_curve or "linear"),
             duration_ms=0,

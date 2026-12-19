@@ -628,7 +628,7 @@ class LightInspectorWidget(QWidget):
 
         chase_form = QFormLayout()
         self.chase_step_dur_spin = QSpinBox()
-        self.chase_step_dur_spin.setRange(20, 60000)
+        self.chase_step_dur_spin.setRange(0, 60000)
         self.chase_step_dur_spin.setSingleStep(100)
         self.chase_step_dur_spin.setValue(1000)
         self.chase_step_dur_spin.setSuffix(" ms")

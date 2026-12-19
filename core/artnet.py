@@ -418,7 +418,7 @@ class ArtNetEngine:
             self._active_chases[cue_id] = _ActiveChaseCue(
                 cue_id=cue_id,
                 started_ns=now,
-                step_duration_ms=max(20, int(step_duration_ms)),
+                step_duration_ms=max(0, int(step_duration_ms)),
                 crossfade_ms=max(0, int(crossfade_ms)),
                 fade_curve=fade_curve,
                 steps=[{str(k): dict(v) for k, v in st.items()} for st in steps],
@@ -719,9 +719,11 @@ class ArtNetEngine:
             return None, None, 0.0, ch.fade_curve
         elapsed_ns = ch.paused_elapsed_ns if ch.paused else max(0, now_ns - ch.started_ns)
         elapsed_ms = elapsed_ns / 1_000_000.0
-        hold = max(1, ch.step_duration_ms)
+        hold = max(0, ch.step_duration_ms)
         xfade = max(0, ch.crossfade_ms)
         cycle = hold + xfade
+        if cycle <= 0:
+            cycle = 25
         step_idx = int(elapsed_ms // cycle) % n
         in_step = elapsed_ms % cycle
         st_a = ch.steps[step_idx].get(ch_key)
