@@ -682,6 +682,7 @@ class ShowSettingsDialog(QDialog):
         self.debounce_spin = QSpinBox()
         self.debounce_spin.setRange(0, 2000)
         self.debounce_spin.setSuffix(" ms")
+        self.debounce_spin.setToolTip("Prevents accidental double-taps of Spacebar/GO (set to 0 ms to disable)")
         self.debounce_spin.setValue(show.settings.go_debounce_ms)
 
         layout.addRow("Art-Net Interface IP:", self.ip_edit)
@@ -691,7 +692,7 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Audition Audio Out:", self.audition_audio_combo)
         layout.addRow("Audition Video Out:", self.audition_video_combo)
         layout.addRow("Panic Fade Duration:", self.panic_spin)
-        layout.addRow("GO Double-Tap Guard:", self.debounce_spin)
+        layout.addRow("Trigger GO Safety (Debounce):", self.debounce_spin)
         layout.addRow("Cue Numbering:", self.auto_number_chk)
         tabs.addTab(gen_w, "General & Buses")
 

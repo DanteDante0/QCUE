@@ -551,7 +551,7 @@ class ShowSettings:
     panic_fade_ms: int = 1500
     show_locked: bool = False
     auto_number_cues: bool = True
-    go_debounce_ms: int = 250
+    go_debounce_ms: int = 500
     autosave_interval_s: int = 60
     default_fade_ms: int = 1500
     default_fade_curve: str = FadeCurve.S_CURVE.value

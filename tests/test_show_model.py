@@ -60,7 +60,7 @@ class ShowModelTests(unittest.TestCase):
             loaded = load_show(path)
 
         self.assertEqual(loaded.schema_version, "1.0")
-        self.assertEqual(loaded.settings.go_debounce_ms, 250)
+        self.assertEqual(loaded.settings.go_debounce_ms, 500)
         self.assertEqual(len(loaded.cues), len(show.cues))
         self.assertEqual([c.type for c in loaded.cues], [c.type for c in show.cues])
         self.assertEqual(autosave_path(path).name, "test.cueshow.autosave")
