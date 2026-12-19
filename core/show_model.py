@@ -368,6 +368,8 @@ class FadeCue(BaseCue):
     audio_volume_db: float | None = None
     audio_relative: bool = False
     video_opacity: float | None = None
+    audio_params: dict[str, Any] = field(default_factory=dict)
+    video_params: dict[str, Any] = field(default_factory=dict)
     stop_target_when_done: bool = False
 
 

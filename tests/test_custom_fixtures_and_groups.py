@@ -233,12 +233,13 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
             win.cue_table.selectRow(0)
             _app.processEvents()
 
-            win.f_dur_spin.setValue(4500)
-            win._apply_fade_inspector()
+            self.assertFalse(win.b_stop_target_btn.isHidden())
+            win.b_dur.setText("00:04:500")
+            win._apply_basics_to_selected()
             self.assertEqual(fc.fade_duration_ms, 4500)
             win.undo_stack.undo()
             self.assertEqual(win.engine.show.get_cue(fc.id).fade_duration_ms, 2000)
-            self.assertEqual(win.f_dur_spin.value(), 2000)
+            self.assertEqual(win.b_dur.text(), "00:02:000")
 
             # 4. Autosave triggers every 20 actions (not timer)
             auto_p = autosave_path(win._show_path)

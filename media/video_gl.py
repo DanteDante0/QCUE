@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
 import os
@@ -632,6 +632,27 @@ class _VideoFade:
     start_opacity: float
     target_opacity: float
     stop_when_done: bool = False
+    start_params: dict[str, float] = field(default_factory=dict)
+    target_params: dict[str, Any] = field(default_factory=dict)
+
+
+class _CueOverrideProxy:
+    """Lightweight read-only view over a cue with live FadeCue transform/filter overrides."""
+
+    def __init__(self, cue: Any, overrides: dict[str, Any]) -> None:
+        self._cue = cue
+        self._overrides = overrides
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "color_fx":
+            base_fx = dict(getattr(self._cue, "color_fx", None) or {})
+            for k in ("bw", "sepia", "invert", "colorize", "colorize_color", "brightness", "contrast", "gamma", "gain"):
+                if k in self._overrides:
+                    base_fx[k] = self._overrides[k]
+            return base_fx
+        if name in self._overrides:
+            return self._overrides[name]
+        return getattr(self._cue, name)
 
 
 @dataclass
@@ -652,6 +673,8 @@ class _ActiveVisualLayer:
     pipeline: Any = None
     vsink: Any = None
     active_fade: _VideoFade | None = None
+    live_overrides: dict[str, Any] = field(default_factory=dict)
+    opacity_locked: bool = False
     z_order: int = 0
 
 
@@ -946,22 +969,48 @@ class VideoStageManager:
     def start_fade(
         self,
         cue_id: str,
-        target_opacity: float,
-        duration_ms: int,
+        target_opacity: float | None = None,
+        duration_ms: int = 0,
         curve: str = FadeCurve.S_CURVE.value,
         stop_when_done: bool = False,
+        target_params: dict[str, Any] | None = None,
     ) -> bool:
         with self._lock:
             layer = self._layers.get(cue_id)
             if not layer:
                 return False
+            params = dict(target_params or {})
+            if "opacity" in params:
+                dest_op = float(params["opacity"])
+            elif target_opacity is not None:
+                dest_op = float(target_opacity)
+            else:
+                dest_op = layer.current_opacity
+
+            start_p: dict[str, float] = {}
+            cue = layer.cue_ref
+            base_fx = (getattr(cue, "color_fx", None) or {}) if cue is not None else {}
+            for k, v in params.items():
+                if k == "opacity" or not isinstance(v, (int, float)) or isinstance(v, bool):
+                    continue
+                if k in layer.live_overrides and isinstance(layer.live_overrides[k], (int, float)):
+                    start_p[k] = float(layer.live_overrides[k])
+                elif k in ("brightness", "contrast", "gamma", "gain"):
+                    default_v = 0.0 if k == "brightness" else 1.0
+                    start_p[k] = float(base_fx.get(k, default_v))
+                elif cue is not None:
+                    default_v = 1.0 if k in ("scale_x", "scale_y") else 0.0
+                    start_p[k] = float(getattr(cue, k, default_v))
+
             layer.active_fade = _VideoFade(
                 start_ns=time.monotonic_ns(),
                 duration_ms=max(0, int(duration_ms)),
                 curve=curve,
                 start_opacity=layer.current_opacity,
-                target_opacity=max(0.0, min(1.0, float(target_opacity))),
+                target_opacity=max(0.0, min(1.0, dest_op)),
                 stop_when_done=stop_when_done,
+                start_params=start_p,
+                target_params=params,
             )
             return True
 
@@ -1037,12 +1086,26 @@ class VideoStageManager:
                     p = 1.0 if f.duration_ms <= 0 else min(1.0, ((now - f.start_ns) / 1_000_000.0) / f.duration_ms)
                     eased = smoothstep(p) if f.curve == FadeCurve.S_CURVE.value else p
                     layer.current_opacity = f.start_opacity + (f.target_opacity - f.start_opacity) * eased
+                    for k, tv in f.target_params.items():
+                        if k == "opacity":
+                            continue
+                        if k in f.start_params and isinstance(tv, (int, float)) and not isinstance(tv, bool):
+                            sv = f.start_params[k]
+                            layer.live_overrides[k] = sv + (float(tv) - sv) * eased
+                        elif p >= 1.0:
+                            layer.live_overrides[k] = tv
                     if p >= 1.0:
+                        layer.base_opacity = layer.current_opacity
+                        layer.opacity_locked = True
                         layer.active_fade = None
                         if f.stop_when_done:
                             eos_cues.append(cid)
                             continue
-                elif layer.kind in ("text", "image") and isinstance(layer.cue_ref, (TextCue, ImageCue)):
+                elif (
+                    not layer.opacity_locked
+                    and layer.kind in ("text", "image")
+                    and isinstance(layer.cue_ref, (TextCue, ImageCue))
+                ):
                     layer.current_opacity = interpolate_opacity(
                         layer.cue_ref.opacity_points, pos_ms, layer.base_opacity
                     )
@@ -1557,8 +1620,8 @@ def paint_surfaces_onto_qpainter(
             painter.setCompositionMode(QPainter.CompositionMode_Multiply)
 
         if layer.image is not None:
-            cue = layer.cue_ref
-            is_media_vis = isinstance(cue, (VideoCue, ImageCue))
+            cue = _CueOverrideProxy(layer.cue_ref, layer.live_overrides) if layer.live_overrides else layer.cue_ref
+            is_media_vis = isinstance(layer.cue_ref, (VideoCue, ImageCue))
             gx = getattr(show.settings, "global_video_transform", None) if is_media_vis else None
             gfx = getattr(show.settings, "global_color_fx", None) if is_media_vis else None
             img_to_draw = apply_chained_layer_transform(

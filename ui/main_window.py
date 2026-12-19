@@ -1117,7 +1117,6 @@ class ShowCueMainWindow(QMainWindow):
         self.inspector_tabs.addTab(self.surface_editor, "Video")
         self.inspector_tabs.addTab(self.light_inspector, "Lighting")
         self.inspector_tabs.addTab(self.group_inspector, "Groups")
-        self.inspector_tabs.addTab(self.fade_inspector, "Fade")
         self.inspector_tabs.addTab(self.osc_inspector, "OSC")
 
         insp_layout.addWidget(self.inspector_tabs)
@@ -1325,6 +1324,8 @@ class ShowCueMainWindow(QMainWindow):
         self.b_osc.setPlaceholderText("/cue/1/start")
         self.b_target = QComboBox()
         self.b_skip = make_toggle_button("Skip automatically when disarmed")
+        self.b_stop_target_btn = make_toggle_button("Stop Target When Fade Completes")
+        self.b_stop_target_btn.setVisible(False)
 
         layout.addRow("Status:", self.b_armed)
         layout.addRow("Cue #:", self.b_number)
@@ -1338,6 +1339,7 @@ class ShowCueMainWindow(QMainWindow):
         layout.addRow("OSC Trigger:", self.b_osc)
         layout.addRow("Target Cue:", self.b_target)
         layout.addRow("", self.b_skip)
+        layout.addRow("", self.b_stop_target_btn)
 
         for le in (self.b_number, self.b_name, self.b_notes, self.b_dur, self.b_hotkey, self.b_osc):
             le.editingFinished.connect(lambda: self._apply_basics_to_selected(keep_focus=True))
@@ -1346,6 +1348,7 @@ class ShowCueMainWindow(QMainWindow):
         self.b_follow.currentTextChanged.connect(lambda _t: self._apply_basics_to_selected(keep_focus=True))
         self.b_target.currentIndexChanged.connect(lambda _i: self._apply_basics_to_selected(keep_focus=True))
         self.b_skip.toggled.connect(lambda _c: self._apply_basics_to_selected(keep_focus=True))
+        self.b_stop_target_btn.toggled.connect(lambda _c: self._apply_basics_to_selected(keep_focus=True))
 
         apply_btn = QPushButton("Apply Basics")
         apply_btn.clicked.connect(self._apply_basics_to_selected)
@@ -1461,6 +1464,9 @@ class ShowCueMainWindow(QMainWindow):
                     self.b_target.addItem(f"{c.number}: {c.name}", c.id)
             t_idx = self.b_target.findData(cue.target_cue_id)
             self.b_target.setCurrentIndex(max(0, t_idx))
+            self.b_stop_target_btn.setVisible(isinstance(cue, FadeCue))
+            if isinstance(cue, FadeCue):
+                self.b_stop_target_btn.setChecked(bool(cue.stop_target_when_done))
         finally:
             self._syncing_basics = False
 
@@ -1480,18 +1486,7 @@ class ShowCueMainWindow(QMainWindow):
         elif isinstance(cue, GroupCue):
             self.inspector_tabs.setCurrentWidget(self.group_inspector)
         elif isinstance(cue, FadeCue):
-            self._syncing_fade = True
-            try:
-                self.f_audio_chk.setChecked(cue.audio_volume_db is not None)
-                self.f_audio_db.setValue(float(cue.audio_volume_db) if cue.audio_volume_db is not None else -60.0)
-                self.f_video_chk.setChecked(cue.video_opacity is not None)
-                self.f_video_op.setValue(int(round((cue.video_opacity if cue.video_opacity is not None else 0.0) * 100)))
-                self.f_dur_spin.setValue(int(cue.fade_duration_ms or cue.duration_ms))
-                self.f_curve_combo.setCurrentText(cue.fade_curve)
-                self.f_stop_chk.setChecked(bool(cue.stop_target_when_done))
-            finally:
-                self._syncing_fade = False
-            self.inspector_tabs.setCurrentWidget(self.fade_inspector)
+            self._bind_fade_cue_targets(cue, switch_tab=True)
         elif isinstance(cue, OscCue):
             self._syncing_osc = True
             try:
@@ -1581,8 +1576,14 @@ class ShowCueMainWindow(QMainWindow):
         cue.follow_mode = self.b_follow.currentText()
         cue.hotkey = self.b_hotkey.text().strip() or None
         cue.osc_trigger = self.b_osc.text().strip() or None
+        prev_target = cue.target_cue_id
         cue.target_cue_id = self.b_target.currentData()
         cue.skip_if_disarmed = self.b_skip.isChecked()
+        if isinstance(cue, FadeCue):
+            cue.fade_duration_ms = cue.duration_ms
+            cue.stop_target_when_done = self.b_stop_target_btn.isChecked()
+            if cue.target_cue_id != prev_target:
+                self._bind_fade_cue_targets(cue, switch_tab=True)
         self.cue_model.refresh_cue(cue.id)
         self._commit_cue_inspector_undo(cue, "Edit Basics")
         if not keep_focus:
@@ -2515,8 +2516,79 @@ class ShowCueMainWindow(QMainWindow):
         if item is not None:
             self.engine.stop_cue(item.data(Qt.UserRole))
 
+    def _resolve_fade_preview_target(self, cue: FadeCue) -> BaseCue | None:
+        t = self.engine.show.get_cue(cue.target_cue_id)
+        if isinstance(t, GroupCue):
+            for cid in t.children:
+                child = self.engine.show.get_cue(cid)
+                if isinstance(child, (VideoCue, ImageCue, TextCue, AudioCue)):
+                    return child
+        return t
+
+    def _bind_fade_cue_targets(self, cue: FadeCue, switch_tab: bool = False) -> None:
+        target = self._resolve_fade_preview_target(cue)
+        if isinstance(target, (VideoCue, ImageCue, TextCue)):
+            proxy = copy.deepcopy(target)
+            vp = dict(cue.video_params or {})
+            if "opacity" not in vp and cue.video_opacity is not None:
+                vp["opacity"] = float(cue.video_opacity)
+            for k in (
+                "opacity", "scale_x", "scale_y", "translate_x", "translate_y",
+                "rotation_deg", "flip_h", "flip_v", "crop_top", "crop_bottom",
+                "crop_left", "crop_right",
+            ):
+                if k in vp:
+                    setattr(proxy, k, vp[k])
+            cfx = dict(getattr(proxy, "color_fx", None) or {})
+            for k in ("bw", "sepia", "invert", "colorize", "colorize_color", "brightness", "contrast", "gamma", "gain"):
+                if k in vp:
+                    cfx[k] = vp[k]
+            proxy.color_fx = cfx
+            self.surface_editor.bind_cue(proxy)
+            if isinstance(target, VideoCue):
+                ap = dict(cue.audio_params or {})
+                if "gain_db" in ap:
+                    proxy.gain_db = float(ap["gain_db"])
+                elif cue.audio_volume_db is not None:
+                    proxy.gain_db = float(cue.audio_volume_db)
+                if "mix_sends" in ap:
+                    proxy.mix_sends = copy.deepcopy(ap["mix_sends"])
+                self.audio_inspector.bind_cue(proxy)
+            else:
+                self.audio_inspector.bind_cue(None)
+            if switch_tab:
+                self.inspector_tabs.setCurrentWidget(self.surface_editor)
+        elif isinstance(target, AudioCue):
+            proxy = copy.deepcopy(target)
+            ap = dict(cue.audio_params or {})
+            if "gain_db" in ap:
+                proxy.gain_db = float(ap["gain_db"])
+            elif cue.audio_volume_db is not None:
+                proxy.gain_db = float(cue.audio_volume_db)
+            if "mix_sends" in ap:
+                proxy.mix_sends = copy.deepcopy(ap["mix_sends"])
+            self.audio_inspector.bind_cue(proxy)
+            self.surface_editor.bind_cue(None)
+            if switch_tab:
+                self.inspector_tabs.setCurrentWidget(self.audio_inspector)
+        else:
+            self.audio_inspector.bind_cue(None)
+            self.surface_editor.bind_cue(None)
+            if switch_tab:
+                self.inspector_tabs.setCurrentWidget(self.basics_tab)
+
     def _on_audio_cue_modified(self) -> None:
+        sel = self._selected_cue()
         c = self.audio_inspector.current_cue
+        if isinstance(sel, FadeCue) and c is not None:
+            sel.audio_params = {
+                "gain_db": float(getattr(c, "gain_db", 0.0)),
+                "mix_sends": copy.deepcopy(list(getattr(c, "mix_sends", None) or [])),
+            }
+            sel.audio_volume_db = sel.audio_params["gain_db"]
+            self.cue_model.refresh_cue(sel.id)
+            self._commit_cue_inspector_undo(sel, "Edit Fade Audio")
+            return
         if c is not None:
             self.cue_model.refresh_cue(c.id)
             self._commit_cue_inspector_undo(c, "Edit Audio & DSP")
@@ -2525,6 +2597,24 @@ class ShowCueMainWindow(QMainWindow):
 
     def _on_visual_cue_modified(self) -> None:
         c = self._selected_cue()
+        sc = self.surface_editor._cue
+        if isinstance(c, FadeCue) and sc is not None:
+            vp: dict[str, Any] = {}
+            for k in (
+                "opacity", "scale_x", "scale_y", "translate_x", "translate_y",
+                "rotation_deg", "flip_h", "flip_v", "crop_top", "crop_bottom",
+                "crop_left", "crop_right",
+            ):
+                vp[k] = getattr(sc, k)
+            cfx = dict(getattr(sc, "color_fx", None) or {})
+            for k in ("bw", "sepia", "invert", "colorize", "colorize_color", "brightness", "contrast", "gamma", "gain"):
+                if k in cfx:
+                    vp[k] = cfx[k]
+            c.video_params = vp
+            c.video_opacity = float(vp["opacity"])
+            self.cue_model.refresh_cue(c.id)
+            self._commit_cue_inspector_undo(c, "Edit Fade Visual")
+            return
         if c is not None:
             self.cue_model.refresh_cue(c.id)
             self._commit_cue_inspector_undo(c, "Edit Video / Surface")

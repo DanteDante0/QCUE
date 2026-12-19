@@ -371,6 +371,10 @@ class _AudioFade:
     start_db: float
     target_db: float
     stop_when_done: bool = False
+    start_pan: float | None = None
+    target_pan: float | None = None
+    start_sends: dict[str, float] = field(default_factory=dict)
+    target_sends: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -678,20 +682,44 @@ class AudioEngine:
     def start_fade(
         self,
         cue_id: str,
-        target_db: float,
-        duration_ms: int,
+        target_db: float | None = None,
+        duration_ms: int = 0,
         curve: str = FadeCurve.S_CURVE.value,
         relative: bool = False,
         stop_when_done: bool = False,
+        target_params: dict[str, Any] | None = None,
     ) -> bool:
-        """Apply a FadeCue volume ramp onto a running AudioCue."""
+        """Apply a FadeCue ramp (gain_db, pan, and per-bus mix_sends) onto a running AudioCue."""
         with self._lock:
             h = self._handles.get(cue_id)
             if not h:
                 return False
+            params = dict(target_params or {})
             start_db = h.current_db
-            dest_db = (start_db + target_db) if relative else target_db
+            raw_db = params.get("gain_db", target_db if target_db is not None else start_db)
+            dest_db = (start_db + float(raw_db)) if relative else float(raw_db)
             dest_db = max(-60.0, min(12.0, dest_db))
+
+            s_pan: float | None = None
+            t_pan: float | None = None
+            if "pan" in params and params["pan"] is not None:
+                s_pan = float(h.current_pan)
+                t_pan = max(-1.0, min(1.0, float(params["pan"])))
+
+            s_sends: dict[str, float] = {}
+            t_sends: dict[str, float] = {}
+            if "mix_sends" in params and isinstance(params["mix_sends"], list):
+                cur_map = {
+                    str(s.get("bus", "")): (-60.0 if not s.get("enabled", True) else float(s.get("gain_db", 0.0)))
+                    for s in (getattr(h.cue, "mix_sends", None) or [])
+                }
+                for s in params["mix_sends"]:
+                    bname = str(s.get("bus", ""))
+                    if not bname:
+                        continue
+                    s_sends[bname] = cur_map.get(bname, 0.0)
+                    t_sends[bname] = -60.0 if not s.get("enabled", True) else float(s.get("gain_db", 0.0))
+
             h.active_fade = _AudioFade(
                 start_ns=time.monotonic_ns(),
                 duration_ms=max(0, int(duration_ms)),
@@ -699,6 +727,10 @@ class AudioEngine:
                 start_db=start_db,
                 target_db=dest_db,
                 stop_when_done=stop_when_done,
+                start_pan=s_pan,
+                target_pan=t_pan,
+                start_sends=s_sends,
+                target_sends=t_sends,
             )
             return True
 
@@ -1036,6 +1068,32 @@ class AudioEngine:
                         p = min(1.0, ((now - f.start_ns) / 1_000_000.0) / f.duration_ms)
                     eased = smoothstep(p) if f.curve == FadeCurve.S_CURVE.value else p
                     h.current_db = f.start_db + (f.target_db - f.start_db) * eased
+                    if f.start_pan is not None and f.target_pan is not None:
+                        h.current_pan = f.start_pan + (f.target_pan - f.start_pan) * eased
+                        if GST_AVAILABLE and h.pan_elem is not None:
+                            h.pan_elem.set_property("panorama", max(-1.0, min(1.0, h.current_pan)))
+                    if f.target_sends and GST_AVAILABLE and h.pipeline is not None:
+                        primary_bus = getattr(h.cue, "output_bus", "Main L/R") or "Main L/R"
+                        if primary_bus in f.target_sends:
+                            sb = f.start_sends.get(primary_bus, 0.0)
+                            tb = f.target_sends[primary_bus]
+                            db_val = sb + (tb - sb) * eased
+                            main_el = h.pipeline.get_by_name("cue_main_send")
+                            if main_el is not None:
+                                main_el.set_property("volume", 0.0 if db_val <= -59.5 else max(0.0, min(4.0, db_to_linear(db_val))))
+                        all_sends = list(getattr(h.cue, "mix_sends", None) or [])
+                        enabled_sends = [
+                            s for s in all_sends if s.get("enabled") and str(s.get("bus", "")) != primary_bus
+                        ]
+                        for idx, send in enumerate(enabled_sends):
+                            bname = str(send.get("bus", ""))
+                            if bname in f.target_sends:
+                                sb = f.start_sends.get(bname, 0.0)
+                                tb = f.target_sends[bname]
+                                db_val = sb + (tb - sb) * eased
+                                el = h.pipeline.get_by_name(f"cue_send_{idx}")
+                                if el is not None:
+                                    el.set_property("volume", 0.0 if db_val <= -59.5 else max(0.0, min(4.0, db_to_linear(db_val))))
                     if p >= 1.0:
                         h.active_fade = None
                         if f.stop_when_done:
