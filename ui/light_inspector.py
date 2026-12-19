@@ -650,7 +650,13 @@ class LightInspectorWidget(QWidget):
         fav_col.addStretch(1)
         mid_layout.addLayout(fav_col)
 
-        sliders_col = QVBoxLayout()
+        sliders_scroll = QScrollArea()
+        sliders_scroll.setWidgetResizable(True)
+        sliders_scroll.setFrameShape(QScrollArea.NoFrame)
+        sliders_inner = QWidget()
+        sliders_col = QVBoxLayout(sliders_inner)
+        sliders_col.setContentsMargins(0, 0, 4, 0)
+        sliders_col.setSpacing(4)
         core_form = QFormLayout()
         self._slider_inputs: list[tuple[QLineEdit, QSlider]] = []
         self._dimmer_slider = self._make_dmx_slider()
@@ -664,21 +670,19 @@ class LightInspectorWidget(QWidget):
             core_form.addRow(label, self._make_channel_slider_row(s))
         sliders_col.addLayout(core_form)
 
-        # Dynamic Extra Channels scroll area (Strobe, Sound Mode, Auto Mode, Gobo, Raw, etc.)
+        # Dynamic Extra Channels (Strobe, Sound Mode, Auto Mode, Gobo, Raw, etc.)
         self.extra_header = QLabel("Fixture Effect / Custom Channels:")
         self.extra_header.setStyleSheet("color: #50C878; font-weight: 600;")
         sliders_col.addWidget(self.extra_header)
 
-        extra_scroll = QScrollArea()
-        extra_scroll.setWidgetResizable(True)
-        extra_scroll.setFrameShape(QScrollArea.NoFrame)
         self.extra_container = QWidget()
         self.extra_form = QFormLayout(self.extra_container)
         self.extra_form.setContentsMargins(0, 0, 0, 0)
-        extra_scroll.setWidget(self.extra_container)
-        sliders_col.addWidget(extra_scroll, 1)
+        sliders_col.addWidget(self.extra_container)
+        sliders_col.addStretch(1)
+        sliders_scroll.setWidget(sliders_inner)
 
-        mid_layout.addLayout(sliders_col, 1)
+        mid_layout.addWidget(sliders_scroll, 1)
         root.addWidget(mid_box, 3)
 
         # Right column: 2D Stage Pad Mover & Zone Presets
