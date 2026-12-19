@@ -111,7 +111,9 @@ rm -f "$APP_PATH"/Contents/Frameworks/gst_plugins/libgstgtk*.dylib \
       "$APP_PATH"/Contents/Frameworks/gst_plugins/libgstqt*.dylib \
       "$APP_PATH"/Contents/Frameworks/gst_plugins/libgstvalidate*.dylib \
       "$APP_PATH"/Contents/Frameworks/libgtk-3*.dylib \
-      "$APP_PATH"/Contents/Frameworks/libgtk-4*.dylib
+      "$APP_PATH"/Contents/Frameworks/libgtk-4*.dylib \
+      "$APP_PATH"/Contents/Resources/libgtk-3*.dylib \
+      "$APP_PATH"/Contents/Resources/libgtk-4*.dylib
 find "$APP_PATH" -name '._*' -delete 2>/dev/null || true
 xattr -cr "$APP_PATH" 2>/dev/null || true
 codesign -s - --force --deep "$APP_PATH"
