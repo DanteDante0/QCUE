@@ -591,6 +591,10 @@ class LightInspectorWidget(QWidget):
         grp_check_col.addWidget(QLabel("Membership:"))
         self.group_checklist = QListWidget()
         self.group_checklist.setMinimumWidth(95)
+        self.group_checklist.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.group_checklist.setToolTip(
+            "Check/uncheck to edit group membership; click a row to select & adjust that fixture individually"
+        )
         grp_check_col.addWidget(self.group_checklist, 1)
 
         grp_main.addLayout(grp_left, 0)
@@ -897,6 +901,7 @@ class LightInspectorWidget(QWidget):
         self.quick_rem_grp_btn.clicked.connect(self._quick_remove_selected_from_group)
         self.quick_new_grp_btn.clicked.connect(self._create_group)
         self.group_checklist.itemChanged.connect(self._on_group_checklist_changed)
+        self.group_checklist.itemSelectionChanged.connect(self._on_group_checklist_selection_changed)
         self.popout_btn.clicked.connect(self._open_fixtures_groups_window)
         self._popout_dlg: FixturesGroupsDialog | None = None
 
@@ -1735,8 +1740,17 @@ class LightInspectorWidget(QWidget):
             chk_item.setFlags(chk_item.flags() | Qt.ItemIsUserCheckable)
             chk_item.setCheckState(Qt.Checked if fx.channel_num in grp.channel_nums else Qt.Unchecked)
             chk_item.setData(Qt.UserRole, fx.channel_num)
+            if fx.channel_num in self._selected_channels:
+                chk_item.setSelected(True)
             self.group_checklist.addItem(chk_item)
         self.group_checklist.blockSignals(False)
+
+    def _on_group_checklist_selection_changed(self) -> None:
+        if self._show is None:
+            return
+        ch_nums = [int(it.data(Qt.UserRole)) for it in self.group_checklist.selectedItems()]
+        if ch_nums:
+            self._select_patch_channels(ch_nums)
 
     def _on_group_checklist_changed(self, item: QListWidgetItem) -> None:
         grp = self._current_group()
@@ -2027,6 +2041,11 @@ class LightInspectorWidget(QWidget):
             it = self.group_members_list.item(i)
             it.setSelected(int(it.data(Qt.UserRole)) in sel_set)
         self.group_members_list.blockSignals(False)
+        self.group_checklist.blockSignals(True)
+        for i in range(self.group_checklist.count()):
+            it = self.group_checklist.item(i)
+            it.setSelected(int(it.data(Qt.UserRole)) in sel_set)
+        self.group_checklist.blockSignals(False)
         has_color = self._selected_fixtures_have_color()
         self.hsv_wheel.setVisible(has_color)
         self.hsv_wheel.setEnabled(has_color)
