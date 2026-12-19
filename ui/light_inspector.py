@@ -52,7 +52,7 @@ from core.artnet import (
     ArtNetEngine,
     hsv_to_rgbwauv,
 )
-from core.show_model import ChaseCue, FadeCurve, FixtureGroup, LightCue, PatchedFixture, Show, StageZone
+from core.show_model import ChaseCue, ChasePreset, FadeCurve, FixtureGroup, LightCue, PatchedFixture, Show, StageZone
 from ui.slider_utils import enable_right_click_reset, make_toggle_button
 
 
@@ -439,6 +439,7 @@ class LightInspectorWidget(QWidget):
         self._show: Show | None = None
         self._cue: LightCue | None = None
         self._chase_cue: ChaseCue | None = None
+        self._chase_preset: ChasePreset | None = None
         self._chase_steps: list[dict[str, dict[str, Any]]] = []
         self._chase_dirty = False
         self._default_chase_id: str | None = None
@@ -616,10 +617,13 @@ class LightInspectorWidget(QWidget):
         self.chase_default_btn = make_toggle_button("Default")
         self.chase_default_btn.setToolTip("Pin the selected chase as default target for '+ Chase Step'")
         self.new_chase_btn = QPushButton("+ New")
-        self.new_chase_btn.setToolTip("Start a new draft chase to build and record another chase cue")
+        self.new_chase_btn.setToolTip("Add a new chase to the library without deleting existing chases")
+        self.del_chase_btn = QPushButton("- Del")
+        self.del_chase_btn.setToolTip("Delete the selected library chase preset")
         target_row.addWidget(self.chase_target_combo, 1)
         target_row.addWidget(self.chase_default_btn)
         target_row.addWidget(self.new_chase_btn)
+        target_row.addWidget(self.del_chase_btn)
         chase_right.addLayout(target_row)
 
         chase_form = QFormLayout()
@@ -846,6 +850,8 @@ class LightInspectorWidget(QWidget):
         self.chase_target_combo.currentIndexChanged.connect(self._on_chase_target_changed)
         self.chase_default_btn.toggled.connect(self._on_chase_default_toggled)
         self.new_chase_btn.clicked.connect(self._on_new_chase_clicked)
+        self.del_chase_btn.clicked.connect(self._on_delete_chase_clicked)
+        self.chase_name_edit.editingFinished.connect(self._on_chase_name_edited)
         self.preview_chase_btn.clicked.connect(self._preview_chase_clicked)
         self.stop_chase_btn.clicked.connect(self._stop_chase_clicked)
         self.add_chase_step_btn.clicked.connect(self._on_quick_add_chase_step)
@@ -1051,30 +1057,44 @@ class LightInspectorWidget(QWidget):
         finally:
             self._updating_ui = False
 
-    def _load_chase_into_editor(self, cue: ChaseCue) -> None:
-        self._chase_cue = cue
-        self._chase_steps = [{str(k): dict(v) for k, v in st.items()} for st in cue.steps]
-        self.chase_step_dur_spin.setValue(int(cue.step_duration_ms))
-        self.chase_xfade_spin.setValue(int(cue.crossfade_ms))
+    def _load_chase_into_editor(self, obj: ChaseCue | ChasePreset) -> None:
+        self._chase_cue = obj if isinstance(obj, ChaseCue) else None
+        self._chase_preset = obj if isinstance(obj, ChasePreset) else None
+        self._chase_steps = [copy.deepcopy(st) for st in obj.steps]
+        self.chase_step_dur_spin.setValue(int(obj.step_duration_ms))
+        self.chase_xfade_spin.setValue(int(obj.crossfade_ms))
+        if isinstance(obj, ChasePreset):
+            self.chase_name_edit.setText(obj.name)
         self._refresh_chase_steps_list()
+
+    def _all_chase_targets(self) -> list[ChaseCue | ChasePreset]:
+        if self._show is None:
+            return []
+        cues: list[ChaseCue | ChasePreset] = [c for c in self._show.cues if isinstance(c, ChaseCue)]
+        presets: list[ChaseCue | ChasePreset] = list(self._show.chase_presets)
+        return presets + cues
 
     def refresh_chase_targets(self, select_id: str | None = None) -> None:
         prev_id = select_id if select_id is not None else self.chase_target_combo.currentData()
-        chases = [c for c in self._show.cues if isinstance(c, ChaseCue)] if self._show else []
-        if self._default_chase_id and not any(c.id == self._default_chase_id for c in chases):
+        targets = self._all_chase_targets()
+        if self._default_chase_id and not any(t.id == self._default_chase_id for t in targets):
             self._default_chase_id = None
 
         self.chase_target_combo.blockSignals(True)
         self.chase_target_combo.clear()
-        for c in chases:
-            lbl = f"{c.number}: {c.name}" if c.number else c.name
-            self.chase_target_combo.addItem(lbl, c.id)
-        self.chase_target_combo.addItem("(New Draft Chase)", None)
+        for t in targets:
+            if isinstance(t, ChasePreset):
+                lbl = f"{t.name} ({len(t.steps)} steps)"
+            else:
+                lbl = f"[Cue {t.number}] {t.name}" if t.number else f"[Cue] {t.name}"
+            self.chase_target_combo.addItem(lbl, t.id)
+        if not targets:
+            self.chase_target_combo.addItem("(Empty Library)", None)
 
         target_idx = 0
-        if not chases:
+        if not targets:
             target_idx = 0
-        elif len(chases) == 1 and select_id is None and prev_id is None:
+        elif len(targets) == 1 and select_id is None and prev_id is None:
             target_idx = 0
         elif select_id is not None:
             idx = self.chase_target_combo.findData(select_id)
@@ -1090,12 +1110,13 @@ class LightInspectorWidget(QWidget):
         self.chase_target_combo.blockSignals(False)
         self._sync_chase_default_btn()
         cur_id = self.chase_target_combo.currentData()
-        if cur_id and (self._chase_cue is None or self._chase_cue.id != cur_id):
-            chase = next((c for c in chases if c.id == cur_id), None)
-            if chase is not None:
+        cur_loaded_id = self._chase_cue.id if self._chase_cue else (self._chase_preset.id if self._chase_preset else None)
+        if cur_id and cur_loaded_id != cur_id:
+            obj = next((t for t in targets if t.id == cur_id), None)
+            if obj is not None:
                 self._updating_ui = True
                 try:
-                    self._load_chase_into_editor(chase)
+                    self._load_chase_into_editor(obj)
                 finally:
                     self._updating_ui = False
 
@@ -1105,41 +1126,102 @@ class LightInspectorWidget(QWidget):
         self.chase_default_btn.setEnabled(cur_id is not None)
         self.chase_default_btn.setChecked(cur_id is not None and cur_id == self._default_chase_id)
         self.chase_default_btn.blockSignals(False)
+        is_preset = self._show is not None and any(p.id == cur_id for p in self._show.chase_presets)
+        self.del_chase_btn.setEnabled(is_preset and not self._locked)
 
     def _on_chase_target_changed(self) -> None:
         self._sync_chase_default_btn()
         cur_id = self.chase_target_combo.currentData()
         if cur_id is None:
             self._chase_cue = None
+            self._chase_preset = None
             self._chase_dirty = False
             self.update_chase_btn.setEnabled(False)
             return
         if cur_id and self._show is not None:
-            chase = next((c for c in self._show.cues if isinstance(c, ChaseCue) and c.id == cur_id), None)
-            if chase is not None:
+            obj = next((t for t in self._all_chase_targets() if t.id == cur_id), None)
+            if obj is not None:
                 self._updating_ui = True
                 try:
-                    self._load_chase_into_editor(chase)
+                    self._load_chase_into_editor(obj)
                     self._chase_dirty = False
                     self.update_chase_btn.setEnabled(False)
                 finally:
                     self._updating_ui = False
 
     def _on_new_chase_clicked(self) -> None:
-        if self._locked:
+        if self._locked or self._show is None:
             return
-        self._chase_cue = None
+        self._sync_active_preset_from_editor()
+        idx = len(self._show.chase_presets) + 1
+        preset = ChasePreset(
+            id=uuid.uuid4().hex[:8],
+            name=f"Chase {idx}",
+            step_duration_ms=self.chase_step_dur_spin.value(),
+            crossfade_ms=self.chase_xfade_spin.value(),
+            fade_curve=self.curve_combo.currentText(),
+            steps=[],
+        )
+        self._show.chase_presets.append(preset)
+        self._updating_ui = True
+        try:
+            self._load_chase_into_editor(preset)
+            self._chase_dirty = False
+            self.update_chase_btn.setEnabled(False)
+            self.refresh_chase_targets(select_id=preset.id)
+        finally:
+            self._updating_ui = False
+        self.show_modified.emit()
+
+    def _on_delete_chase_clicked(self) -> None:
+        if self._locked or self._show is None:
+            return
+        cur_id = self.chase_target_combo.currentData()
+        if not cur_id:
+            return
+        before = len(self._show.chase_presets)
+        self._show.chase_presets = [p for p in self._show.chase_presets if p.id != cur_id]
+        if len(self._show.chase_presets) == before:
+            return
+        self._chase_preset = None
         self._chase_steps.clear()
-        self._chase_dirty = False
-        self.chase_name_edit.clear()
-        self.update_chase_btn.setEnabled(False)
-        self._refresh_chase_steps_list()
-        draft_idx = self.chase_target_combo.findData(None)
-        if draft_idx >= 0:
-            self.chase_target_combo.blockSignals(True)
-            self.chase_target_combo.setCurrentIndex(draft_idx)
-            self.chase_target_combo.blockSignals(False)
-            self._sync_chase_default_btn()
+        self.refresh_chase_targets()
+        if not self._all_chase_targets():
+            self._refresh_chase_steps_list()
+        self.show_modified.emit()
+
+    def _on_chase_name_edited(self) -> None:
+        if self._updating_ui or self._chase_preset is None or self._locked:
+            return
+        nm = self.chase_name_edit.text().strip()
+        if nm and nm != self._chase_preset.name:
+            self._chase_preset.name = nm
+            self.refresh_chase_targets(select_id=self._chase_preset.id)
+            self.show_modified.emit()
+
+    def _sync_active_preset_from_editor(self) -> None:
+        if self._show is None or self._chase_cue is not None:
+            return
+        if self._chase_preset is None and self._chase_steps:
+            nm = self.chase_name_edit.text().strip() or f"Chase {len(self._show.chase_presets) + 1}"
+            self._chase_preset = ChasePreset(
+                id=uuid.uuid4().hex[:8],
+                name=nm,
+                step_duration_ms=self.chase_step_dur_spin.value(),
+                crossfade_ms=self.chase_xfade_spin.value(),
+                fade_curve=self.curve_combo.currentText(),
+                steps=[copy.deepcopy(st) for st in self._chase_steps],
+            )
+            self._show.chase_presets.append(self._chase_preset)
+            self.refresh_chase_targets(select_id=self._chase_preset.id)
+            self.show_modified.emit()
+        elif self._chase_preset is not None:
+            self._chase_preset.steps = [copy.deepcopy(st) for st in self._chase_steps]
+            self._chase_preset.step_duration_ms = self.chase_step_dur_spin.value()
+            self._chase_preset.crossfade_ms = self.chase_xfade_spin.value()
+            self._chase_preset.fade_curve = self.curve_combo.currentText()
+            self.refresh_chase_targets(select_id=self._chase_preset.id)
+            self.show_modified.emit()
 
     def _poll_chase_slider_feedback(self) -> None:
         self._sync_preview_chase_visual()
@@ -1204,24 +1286,24 @@ class LightInspectorWidget(QWidget):
         cur_id = self.chase_target_combo.currentData()
         self._default_chase_id = cur_id if (checked and cur_id) else None
 
-    def _resolve_target_chase(self) -> ChaseCue | None:
+    def _resolve_target_chase(self) -> ChaseCue | ChasePreset | None:
         if self._show is None:
             return None
-        chases = [c for c in self._show.cues if isinstance(c, ChaseCue)]
-        if not chases:
+        targets = self._all_chase_targets()
+        if not targets:
             return None
         if self._default_chase_id:
-            pinned = next((c for c in chases if c.id == self._default_chase_id), None)
+            pinned = next((t for t in targets if t.id == self._default_chase_id), None)
             if pinned is not None:
                 return pinned
         if self.chase_target_combo.count() > 0:
             cur_id = self.chase_target_combo.currentData()
             if cur_id is None:
                 return None
-            sel = next((c for c in chases if c.id == cur_id), None)
+            sel = next((t for t in targets if t.id == cur_id), None)
             if sel is not None:
                 return sel
-        return chases[0]
+        return targets[0]
 
     def _flash_chase_step_added(self, count: int) -> None:
         self.add_chase_step_btn.setText(f"✓ Added (#{count})")
@@ -1271,7 +1353,10 @@ class LightInspectorWidget(QWidget):
                 self.chase_steps_list.setCurrentRow(len(self._chase_steps) - 1)
         finally:
             self._updating_ui = False
-        self.update_chase_requested.emit(target)
+        if isinstance(target, ChaseCue):
+            self.update_chase_requested.emit(target)
+        else:
+            self.show_modified.emit()
         self._flash_chase_step_added(len(target.steps))
 
     def _preview_chase_clicked(self) -> None:
@@ -1338,9 +1423,13 @@ class LightInspectorWidget(QWidget):
             self._apply_state_to_controls(st)
 
     def _mark_chase_dirty(self) -> None:
-        if not self._updating_ui and self._chase_cue is not None and not self._locked:
+        if self._updating_ui or self._locked:
+            return
+        if self._chase_cue is not None:
             self._chase_dirty = True
             self.update_chase_btn.setEnabled(True)
+        else:
+            self._sync_active_preset_from_editor()
 
     def _chase_add_step(self) -> None:
         if self._locked or len(self._chase_steps) >= 100:

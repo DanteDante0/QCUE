@@ -512,6 +512,18 @@ class FixtureGroup:
     channel_nums: list[int] = field(default_factory=list)
 
 
+@dataclass
+class ChasePreset:
+    """Reusable library chase preset stored in the show."""
+
+    id: str
+    name: str
+    step_duration_ms: int = 1000
+    crossfade_ms: int = 250
+    fade_curve: str = FadeCurve.LINEAR.value
+    steps: list[dict[str, dict[str, Any]]] = field(default_factory=list)
+
+
 def default_global_transform() -> dict[str, Any]:
     return {
         "scale_x": 1.0,
@@ -584,6 +596,7 @@ class Show:
         ]
     )
     fixture_groups: list[FixtureGroup] = field(default_factory=list)
+    chase_presets: list[ChasePreset] = field(default_factory=list)
     custom_profiles: list[dict[str, Any]] = field(default_factory=list)
     cues: list[BaseCue] = field(default_factory=list)
 
@@ -723,6 +736,11 @@ def show_from_dict(data: dict[str, Any]) -> Show:
         for g in (data.get("fixture_groups") or [])
     ]
 
+    chase_presets = [
+        ChasePreset(**{k: v for k, v in cp.items() if k in ChasePreset.__dataclass_fields__})
+        for cp in (data.get("chase_presets") or [])
+    ]
+
     custom_profiles = list(data.get("custom_profiles") or [])
 
     cues = [cue_from_dict(c) for c in (data.get("cues") or [])]
@@ -735,6 +753,7 @@ def show_from_dict(data: dict[str, Any]) -> Show:
         patch=patch,
         zones=zones,
         fixture_groups=groups,
+        chase_presets=chase_presets,
         custom_profiles=custom_profiles,
         cues=cues,
     )
