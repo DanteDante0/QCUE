@@ -9,7 +9,7 @@ import sys
 from typing import Any
 import zipfile
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
@@ -92,6 +92,113 @@ from ui.light_inspector import LightInspectorWidget
 from ui.surface_editor import SurfaceEditorWidget
 from ui.slider_utils import make_toggle_button
 from ui.waveform_widget import AudioInspectorWidget, format_mm_ss_ms
+
+
+def _load_recent_shows() -> list[str]:
+    settings = QSettings("QCue", "ShowCue")
+    raw = settings.value("recent_shows", []) or []
+    if isinstance(raw, str):
+        raw = [raw]
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in raw:
+        sp = str(p).strip()
+        if sp and sp not in seen and Path(sp).exists():
+            seen.add(sp)
+            out.append(sp)
+    return out
+
+
+def _remember_recent_show(path: Path) -> None:
+    resolved = str(path.resolve())
+    items = [p for p in _load_recent_shows() if p != resolved]
+    items.insert(0, resolved)
+    QSettings("QCue", "ShowCue").setValue("recent_shows", items[:20])
+
+
+def _remove_recent_show(path_str: str) -> None:
+    items = [p for p in _load_recent_shows() if p != path_str]
+    QSettings("QCue", "ShowCue").setValue("recent_shows", items)
+
+
+class SavedShowsDialog(QDialog):
+    """Startup & File-menu Saved Shows Manager to open a saved .cueshow or start a new show."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("QCue — Saved Shows Manager")
+        self.resize(540, 360)
+        self.selected_path: Path | None = None
+        self.create_new: bool = False
+
+        layout = QVBoxLayout(self)
+        hdr = QLabel("Select a saved show to open, or start a new show:")
+        hdr.setStyleSheet("font-weight: 700; color: #50C878;")
+        layout.addWidget(hdr)
+
+        self.shows_list = QListWidget()
+        self.shows_list.itemDoubleClicked.connect(lambda _it: self._open_selected())
+        layout.addWidget(self.shows_list, 1)
+
+        btn_row = QHBoxLayout()
+        self.open_btn = QPushButton("Open Selected")
+        self.open_btn.setDefault(True)
+        self.new_btn = QPushButton("New Show")
+        self.browse_btn = QPushButton("Browse...")
+        self.remove_btn = QPushButton("Remove")
+        for b in (self.open_btn, self.new_btn, self.browse_btn, self.remove_btn):
+            btn_row.addWidget(b)
+        layout.addLayout(btn_row)
+
+        self.open_btn.clicked.connect(self._open_selected)
+        self.new_btn.clicked.connect(self._start_new)
+        self.browse_btn.clicked.connect(self._browse)
+        self.remove_btn.clicked.connect(self._remove_selected)
+
+        self._populate()
+
+    def _populate(self) -> None:
+        self.shows_list.clear()
+        for sp in _load_recent_shows():
+            p = Path(sp)
+            item = QListWidgetItem(f"{p.stem}   —   {p}")
+            item.setData(Qt.UserRole, sp)
+            self.shows_list.addItem(item)
+        if self.shows_list.count() > 0:
+            self.shows_list.setCurrentRow(0)
+        self.open_btn.setEnabled(self.shows_list.count() > 0)
+        self.remove_btn.setEnabled(self.shows_list.count() > 0)
+
+    def _open_selected(self) -> None:
+        item = self.shows_list.currentItem()
+        if item is None:
+            return
+        p = Path(str(item.data(Qt.UserRole)))
+        if p.exists():
+            self.selected_path = p
+            self.create_new = False
+            self.accept()
+
+    def _start_new(self) -> None:
+        self.selected_path = None
+        self.create_new = True
+        self.accept()
+
+    def _browse(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open ShowCue Project", "", "ShowCue (*.cueshow)")
+        if path:
+            p = Path(path)
+            _remember_recent_show(p)
+            self.selected_path = p
+            self.create_new = False
+            self.accept()
+
+    def _remove_selected(self) -> None:
+        item = self.shows_list.currentItem()
+        if item is None:
+            return
+        _remove_recent_show(str(item.data(Qt.UserRole)))
+        self._populate()
 
 
 class EditCueFieldCommand(QUndoCommand):
@@ -987,6 +1094,8 @@ class ShowCueMainWindow(QMainWindow):
 
         # Menu bar
         file_menu = self.menuBar().addMenu("&File")
+        mgr_act = QAction("Saved Shows Manager...", self)
+        mgr_act.triggered.connect(self._open_saved_shows_manager)
         open_act = QAction("Open Show...", self)
         open_act.triggered.connect(self._open_show_dialog)
         save_act = QAction("Save Show", self)
@@ -997,7 +1106,7 @@ class ShowCueMainWindow(QMainWindow):
         bundle_act.triggered.connect(self._export_show_bundle_dialog)
         settings_act = QAction("Show Settings...", self)
         settings_act.triggered.connect(self._open_settings_dialog)
-        file_menu.addActions([open_act, save_act, save_as_act, bundle_act, settings_act])
+        file_menu.addActions([mgr_act, open_act, save_act, save_as_act, bundle_act, settings_act])
 
         # Wire toolbar actions
         self.go_btn.clicked.connect(self._trigger_go)
@@ -1249,6 +1358,7 @@ class ShowCueMainWindow(QMainWindow):
         self.lock_btn.setChecked(self.engine.show.settings.show_locked)
         self.auto_num_chk.setChecked(self.engine.show.settings.auto_number_cues)
         self._set_show_locked(self.engine.show.settings.show_locked)
+        self._update_window_title()
         if self.stage_window is not None:
             self.stage_window.set_show(self.engine.show)
         if self.audition_stage_window is not None:
@@ -2533,11 +2643,34 @@ class ShowCueMainWindow(QMainWindow):
     def _show_notice(self, message: str) -> None:
         self.statusBar().showMessage(message, 4000)
 
+    def _update_window_title(self) -> None:
+        if self._show_path is not None:
+            sname = self.engine.show.show_name
+            label = self._show_path.stem if sname in ("", "Untitled Show") else sname
+            self.setWindowTitle(f"QCue — {label} ({self._show_path.name})")
+        else:
+            self.setWindowTitle("QCue — Live Show Control")
+
+    def _open_saved_shows_manager(self) -> None:
+        dlg = SavedShowsDialog(self)
+        if dlg.exec() == QDialog.Accepted:
+            if dlg.selected_path is not None and dlg.selected_path.exists():
+                self._show_path = dlg.selected_path
+                _remember_recent_show(self._show_path)
+                self.engine.set_show(load_show(self._show_path), project_root=self._show_path.parent)
+                self._bind_show_to_ui()
+            elif dlg.create_new:
+                self._show_path = None
+                self.engine.set_show(create_default_show(), project_root=None)
+                self._bind_show_to_ui()
+
     def save_current_show(self) -> None:
         if self._show_path is None:
             self._save_show_as_dialog()
             return
         save_show(self.engine.show, self._show_path)
+        _remember_recent_show(self._show_path)
+        self._update_window_title()
         self.statusBar().showMessage(f"Saved {self._show_path.name}", 3000)
 
     def _save_show_as_dialog(self) -> None:
@@ -2552,6 +2685,7 @@ class ShowCueMainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open ShowCue Project", "", "ShowCue (*.cueshow)")
         if path:
             self._show_path = Path(path)
+            _remember_recent_show(self._show_path)
             self.engine.set_show(load_show(self._show_path), project_root=self._show_path.parent)
             self._bind_show_to_ui()
 

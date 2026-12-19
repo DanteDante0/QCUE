@@ -14,7 +14,7 @@ os.environ.setdefault("GST_DEBUG", "1")
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from ui.main_window import ShowCueMainWindow
+from ui.main_window import SavedShowsDialog, ShowCueMainWindow, _load_recent_shows
 from ui.theme import BOOTH_QSS
 
 
@@ -59,7 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     app.setStyleSheet(BOOTH_QSS)
     install_excepthook()
 
-    win = ShowCueMainWindow(show_path=args.show, safe_mode=args.safe_mode)
+    show_path = args.show
+    if show_path is None:
+        dlg = SavedShowsDialog()
+        if dlg.exec() == SavedShowsDialog.Accepted and dlg.selected_path is not None:
+            show_path = str(dlg.selected_path)
+
+    win = ShowCueMainWindow(show_path=show_path, safe_mode=args.safe_mode)
     win.show()
     return app.exec()
 

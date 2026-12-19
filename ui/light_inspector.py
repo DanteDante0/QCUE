@@ -628,24 +628,24 @@ class LightInspectorWidget(QWidget):
         wheel_col.addWidget(self.update_cue_btn)
         mid_layout.addLayout(wheel_col)
 
-        # Favorite Colors column (2 columns x 6 rows = 12 slots + Fav button)
+        # Favorite Colors column (3 columns x 8 rows = 24 slots + Fav button)
         fav_col = QVBoxLayout()
         fav_col.setSpacing(4)
         self.add_fav_btn = QPushButton("+ Fav")
         self.add_fav_btn.setToolTip("Save current RGB color into Favorites (right-click a swatch to clear)")
-        self.add_fav_btn.setMaximumWidth(58)
+        self.add_fav_btn.setMaximumWidth(78)
         fav_col.addWidget(self.add_fav_btn, alignment=Qt.AlignHCenter)
         fav_grid = QGridLayout()
         fav_grid.setSpacing(3)
         self._fav_buttons: list[QPushButton] = []
-        for idx in range(12):
+        for idx in range(24):
             fb = QPushButton()
-            fb.setFixedSize(24, 24)
+            fb.setFixedSize(22, 22)
             fb.setContextMenuPolicy(Qt.CustomContextMenu)
             fb.clicked.connect(lambda _c=False, i=idx: self._apply_favorite_color(i))
             fb.customContextMenuRequested.connect(lambda pos, i=idx, b=fb: self._fav_context_menu(i, b.mapToGlobal(pos)))
             self._fav_buttons.append(fb)
-            fav_grid.addWidget(fb, idx // 2, idx % 2)
+            fav_grid.addWidget(fb, idx // 3, idx % 3)
         fav_col.addLayout(fav_grid)
         fav_col.addStretch(1)
         mid_layout.addLayout(fav_col)
@@ -812,7 +812,7 @@ class LightInspectorWidget(QWidget):
         b = self._rgbwauv_sliders[2].value()
         favs = list(getattr(self._show.settings, "favorite_colors", []) or [])
         if [r, g, b] not in favs:
-            if len(favs) >= 12:
+            if len(favs) >= 24:
                 favs.pop(0)
             favs.append([r, g, b])
             self._show.settings.favorite_colors = favs
