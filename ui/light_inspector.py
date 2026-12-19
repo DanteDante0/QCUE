@@ -675,10 +675,6 @@ class LightInspectorWidget(QWidget):
         sliders_col.addLayout(core_form)
 
         # Dynamic Extra Channels (Strobe, Sound Mode, Auto Mode, Gobo, Raw, etc.)
-        self.extra_header = QLabel("Fixture Effect / Custom Channels:")
-        self.extra_header.setStyleSheet("color: #50C878; font-weight: 600;")
-        sliders_col.addWidget(self.extra_header)
-
         self.extra_container = QWidget()
         self.extra_form = QFormLayout(self.extra_container)
         self.extra_form.setContentsMargins(0, 0, 0, 0)
@@ -797,8 +793,8 @@ class LightInspectorWidget(QWidget):
         l = QHBoxLayout(w)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(4)
-        l.addWidget(edit)
         l.addWidget(slider, 1)
+        l.addWidget(edit)
         return w
 
     def _refresh_favorite_colors(self) -> None:
@@ -1374,7 +1370,6 @@ class LightInspectorWidget(QWidget):
         self._extra_sliders.clear()
 
         if self._show is None or not self._selected_channels:
-            self.extra_header.setText("Fixture Effect / Custom Channels: (select fixture)")
             return
 
         fx = next((f for f in self._show.patch if f.channel_num == self._selected_channels[0]), None)
@@ -1388,31 +1383,27 @@ class LightInspectorWidget(QWidget):
             if c.get("role") not in (DIMMER_ROLES | COLOR_ROLES | PAN_TILT_ROLES)
         ]
         if not extra_defs:
-            self.extra_header.setText("Effect / Custom Channels: (none on this profile)")
             return
 
-        self.extra_header.setText(f"Effect / Custom Channels ({profile.get('name', fx.profile_id)}):")
         for ch_def in extra_defs:
             offset = int(ch_def.get("offset", 0))
             label = str(ch_def.get("label", f"Ch {offset + 1}"))
             dval = int(ch_def.get("default", 0))
-            row_w = QWidget()
-            row_l = QHBoxLayout(row_w)
-            row_l.setContentsMargins(0, 0, 0, 0)
             sl = self._make_dmx_slider(dval)
+            sl.setMinimumWidth(40)
             sl.setValue(dval)
-            val_lbl = QLabel(f"{dval:3d}")
-            val_lbl.setMinimumWidth(28)
-            row_l.addWidget(sl, 1)
-            row_l.addWidget(val_lbl)
-            self._extra_sliders[offset] = (sl, val_lbl)
+            row_w = self._make_channel_slider_row(sl)
+            edit = self._slider_inputs[-1][0]
+            self._extra_sliders[offset] = (sl, edit)
             sl.valueChanged.connect(
-                lambda v, lbl=val_lbl: self._on_extra_slider_changed(v, lbl)
+                lambda v, ed=edit: self._on_extra_slider_changed(v, ed)
             )
-            self.extra_form.addRow(f"Ch+{offset + 1} {label}:", row_w)
+            self.extra_form.addRow(f"Ch+{offset + 1} {label}", row_w)
 
-    def _on_extra_slider_changed(self, value: int, val_lbl: QLabel) -> None:
-        val_lbl.setText(f"{value:3d}")
+    def _on_extra_slider_changed(self, value: int, val_lbl: QLineEdit) -> None:
+        val_lbl.blockSignals(True)
+        val_lbl.setText(str(value))
+        val_lbl.blockSignals(False)
         if self._updating_ui:
             return
         self._commit_controls_to_cue_and_live()
