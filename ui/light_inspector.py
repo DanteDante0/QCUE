@@ -547,7 +547,7 @@ class LightInspectorWidget(QWidget):
         self.del_group_btn = QPushButton("Delete")
         for b in (self.new_group_btn, self.rename_group_btn, self.del_group_btn):
             grp_btns.addWidget(b)
-        grp_left.addWidget(QLabel("Groups (double-click to rename):"))
+        grp_left.addWidget(QLabel("Groups:"))
         grp_left.addWidget(self.groups_list, 1)
         grp_left.addLayout(grp_btns)
 
