@@ -826,7 +826,14 @@ class LightInspectorWidget(QWidget):
         if not (0 <= idx < len(favs)) or len(favs[idx]) < 3:
             return
         r, g, b = int(favs[idx][0]), int(favs[idx][1]), int(favs[idx][2])
-        self._on_hsv_picked(r, g, b)
+        self._updating_ui = True
+        try:
+            self._rgbwauv_sliders[0].setValue(max(0, min(255, r)))
+            self._rgbwauv_sliders[1].setValue(max(0, min(255, g)))
+            self._rgbwauv_sliders[2].setValue(max(0, min(255, b)))
+        finally:
+            self._updating_ui = False
+        self._commit_controls_to_cue_and_live()
 
     def _fav_context_menu(self, idx: int, global_pos) -> None:
         if self._show is None or self._locked:
