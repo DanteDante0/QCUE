@@ -1002,12 +1002,24 @@ class VideoStageManager:
                     default_v = 1.0 if k in ("scale_x", "scale_y") else 0.0
                     start_p[k] = float(getattr(cue, k, default_v))
 
+            dur_ms = max(0, int(duration_ms))
+            dest_clamped = max(0.0, min(1.0, dest_op))
+            if dur_ms <= 0 and not stop_when_done:
+                layer.current_opacity = dest_clamped
+                layer.base_opacity = dest_clamped
+                layer.opacity_locked = True
+                for k, tv in params.items():
+                    if k != "opacity":
+                        layer.live_overrides[k] = tv
+                layer.active_fade = None
+                return True
+
             layer.active_fade = _VideoFade(
                 start_ns=time.monotonic_ns(),
-                duration_ms=max(0, int(duration_ms)),
+                duration_ms=dur_ms,
                 curve=curve,
                 start_opacity=layer.current_opacity,
-                target_opacity=max(0.0, min(1.0, dest_op)),
+                target_opacity=dest_clamped,
                 stop_when_done=stop_when_done,
                 start_params=start_p,
                 target_params=params,

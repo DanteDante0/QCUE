@@ -652,7 +652,7 @@ class CueEngine:
         target = self._show.get_cue(cue.target_cue_id)
         if target is None:
             return
-        dur = max(0, int(cue.duration_ms or cue.fade_duration_ms))
+        dur = max(0, int(cue.duration_ms))
         aud_params = dict(getattr(cue, "audio_params", None) or {})
         vid_params = dict(getattr(cue, "video_params", None) or {})
         aud_db = aud_params.get("gain_db", cue.audio_volume_db)

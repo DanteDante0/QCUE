@@ -720,9 +720,38 @@ class AudioEngine:
                     s_sends[bname] = cur_map.get(bname, 0.0)
                     t_sends[bname] = -60.0 if not s.get("enabled", True) else float(s.get("gain_db", 0.0))
 
+            dur_ms = max(0, int(duration_ms))
+            if dur_ms <= 0 and not stop_when_done:
+                h.current_db = dest_db
+                h.fade_hold_db = dest_db
+                if t_pan is not None:
+                    h.current_pan = t_pan
+                    if GST_AVAILABLE and h.pan_elem is not None:
+                        h.pan_elem.set_property("panorama", max(-1.0, min(1.0, t_pan)))
+                if t_sends and GST_AVAILABLE and h.pipeline is not None:
+                    primary_bus = getattr(h.cue, "output_bus", "Main L/R") or "Main L/R"
+                    if primary_bus in t_sends:
+                        tb = t_sends[primary_bus]
+                        main_el = h.pipeline.get_by_name("cue_main_send")
+                        if main_el is not None:
+                            main_el.set_property("volume", 0.0 if tb <= -59.5 else max(0.0, min(4.0, db_to_linear(tb))))
+                    all_sends = list(getattr(h.cue, "mix_sends", None) or [])
+                    enabled_sends = [
+                        s for s in all_sends if s.get("enabled") and str(s.get("bus", "")) != primary_bus
+                    ]
+                    for idx, send in enumerate(enabled_sends):
+                        bname = str(send.get("bus", ""))
+                        if bname in t_sends:
+                            tb = t_sends[bname]
+                            el = h.pipeline.get_by_name(f"cue_send_{idx}")
+                            if el is not None:
+                                el.set_property("volume", 0.0 if tb <= -59.5 else max(0.0, min(4.0, db_to_linear(tb))))
+                h.active_fade = None
+                return True
+
             h.active_fade = _AudioFade(
                 start_ns=time.monotonic_ns(),
-                duration_ms=max(0, int(duration_ms)),
+                duration_ms=dur_ms,
                 curve=curve,
                 start_db=start_db,
                 target_db=dest_db,
