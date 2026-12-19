@@ -13,8 +13,8 @@ else
 fi
 
 if [ ! -d ".venv" ]; then
-    echo "Virtual environment not found. Running setup_mac.sh first..."
-    ./setup_mac.sh
+    echo "Virtual environment not found. Running scripts/setup_mac.sh first..."
+    ./scripts/setup_mac.sh
 fi
 
 source .venv/bin/activate
@@ -61,11 +61,23 @@ ADD_DATA_ARGS=(
 if [ -d "${BREW_PREFIX}/lib/girepository-1.0" ]; then
     ADD_DATA_ARGS+=("--add-data" "${BREW_PREFIX}/lib/girepository-1.0:girepository-1.0")
 fi
+
+# Stage GStreamer plugins WITHOUT GTK3/GTK4/Qt/Validate plugins, which load
+# conflicting Objective-C/GUI frameworks and crash libqcocoa.dylib at startup.
 if [ -d "${BREW_PREFIX}/lib/gstreamer-1.0" ]; then
-    ADD_DATA_ARGS+=("--add-data" "${BREW_PREFIX}/lib/gstreamer-1.0:gstreamer-1.0")
+    GST_STAGE="$HOOK_DIR/gstreamer-1.0"
+    mkdir -p "$GST_STAGE"
+    rsync -a \
+        --exclude='libgstgtk*.dylib' \
+        --exclude='libgstqt*.dylib' \
+        --exclude='libgstvalidate*.dylib' \
+        --exclude='validate' \
+        "${BREW_PREFIX}/lib/gstreamer-1.0/" "$GST_STAGE/"
+    ADD_DATA_ARGS+=("--add-data" "${GST_STAGE}:gstreamer-1.0")
 fi
 
 echo "=== Building standalone QCue.app for $(uname -m) ==="
+rm -rf build dist/QCue dist/QCue.app
 pyinstaller \
     --noconfirm \
     --clean \
@@ -86,6 +98,14 @@ pyinstaller \
     --exclude-module PySide6.QtPdfWidgets \
     "${ADD_DATA_ARGS[@]}" \
     main.py
+
+echo "=== Cleaning AppleDouble metadata & re-signing QCue.app ==="
+rm -f dist/QCue.app/Contents/Frameworks/gst_plugins/libgstgtk*.dylib \
+      dist/QCue.app/Contents/Frameworks/gst_plugins/libgstqt*.dylib \
+      dist/QCue.app/Contents/Frameworks/gst_plugins/libgstvalidate*.dylib
+find dist/QCue.app -name '._*' -delete 2>/dev/null || true
+xattr -cr dist/QCue.app 2>/dev/null || true
+codesign -s - --force --deep dist/QCue.app 2>/dev/null || true
 
 echo "=== Built dist/QCue.app ($(uname -m)) ==="
 echo "If copied to another Mac and blocked by Gatekeeper, run: xattr -cr QCue.app"
