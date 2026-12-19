@@ -213,13 +213,20 @@ class FixtureProfileEditorDialog(QDialog):
         self.ch_table.setCellWidget(row, 3, def_spin)
 
         role_combo.currentTextChanged.connect(
-            lambda new_role, r=row: self._on_role_changed(r, new_role)
+            lambda new_role, cb=role_combo: self._on_role_changed_combo(cb, new_role)
         )
+
+    def _on_role_changed_combo(self, combo: QComboBox, new_role: str) -> None:
+        row = self.ch_table.indexAt(combo.pos()).row()
+        if row >= 0:
+            self._on_role_changed(row, new_role)
 
     def _on_role_changed(self, row: int, new_role: str) -> None:
         item = self.ch_table.item(row, 2)
-        if item and item.text() in ("", "Custom Channel", "Channel"):
-            item.setText(new_role.replace("_", " ").title())
+        if item is None:
+            return
+        display = "UV" if new_role.lower() == "uv" else new_role.replace("_", " ").title()
+        item.setText(display)
 
     def _remove_selected_channel(self) -> None:
         row = self.ch_table.currentRow()
@@ -789,15 +796,22 @@ class LightInspectorWidget(QWidget):
         core_form.setVerticalSpacing(2)
         core_form.setHorizontalSpacing(6)
         self._slider_inputs: list[tuple[QLineEdit, QSlider]] = []
+        self._core_slider_rows: dict[str, tuple[QLabel, QWidget]] = {}
         self._dimmer_slider = self._make_dmx_slider()
         self._dimmer_slider.setMinimumWidth(40)
         self._rgbwauv_sliders: list[QSlider] = []
-        core_form.addRow("Dimmer", self._make_channel_slider_row(self._dimmer_slider))
+        dim_lbl = self._make_ellipsized_slider_label("Dimmer")
+        dim_row = self._make_channel_slider_row(self._dimmer_slider)
+        self._core_slider_rows["dimmer"] = (dim_lbl, dim_row)
+        core_form.addRow(dim_lbl, dim_row)
         for label in ("Red", "Green", "Blue", "White", "Amber", "UV"):
             s = self._make_dmx_slider()
             s.setMinimumWidth(40)
             self._rgbwauv_sliders.append(s)
-            core_form.addRow(label, self._make_channel_slider_row(s))
+            lbl = self._make_ellipsized_slider_label(label)
+            rw = self._make_channel_slider_row(s)
+            self._core_slider_rows[label.lower()] = (lbl, rw)
+            core_form.addRow(lbl, rw)
         sliders_col.addLayout(core_form)
 
         # Dynamic Extra Channels (Strobe, Sound Mode, Auto Mode, Gobo, Raw, etc.)
@@ -2016,10 +2030,52 @@ class LightInspectorWidget(QWidget):
         has_color = self._selected_fixtures_have_color()
         self.hsv_wheel.setVisible(has_color)
         self.hsv_wheel.setEnabled(has_color)
+        self._update_core_slider_visibility()
         self._rebuild_extra_channel_sliders()
         self._load_selected_fixture_into_controls()
         if self.locate_btn.isChecked():
             self._artnet.set_locate_channels(set(self._selected_channels))
+
+    @staticmethod
+    def _make_ellipsized_slider_label(text: str, width: int = 72) -> QLabel:
+        lbl = QLabel()
+        lbl.setFixedWidth(width)
+        lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lbl.setToolTip(text)
+        lbl.setText(lbl.fontMetrics().elidedText(text, Qt.ElideRight, width - 2))
+        return lbl
+
+    def _update_core_slider_visibility(self) -> None:
+        if not self._core_slider_rows:
+            return
+        if self._show is None or not self._selected_channels:
+            for lbl, rw in self._core_slider_rows.values():
+                lbl.setVisible(True)
+                rw.setVisible(True)
+            return
+        has_dimmer = False
+        present_colors: set[str] = set()
+        for ch_num in self._selected_channels:
+            fx = next((f for f in self._show.patch if f.channel_num == ch_num), None)
+            prof = self._artnet.profiles.get(fx.profile_id) if fx else None
+            if not prof:
+                continue
+            if bool(prof.get("virtual_dimmer", False)):
+                has_dimmer = True
+            for ch in prof.get("channels", []):
+                role = str(ch.get("role", "")).lower()
+                if role in DIMMER_ROLES:
+                    has_dimmer = True
+                elif role in COLOR_ROLES:
+                    present_colors.add(role)
+        dim_lbl, dim_rw = self._core_slider_rows["dimmer"]
+        dim_lbl.setVisible(has_dimmer)
+        dim_rw.setVisible(has_dimmer)
+        for color_key in ("red", "green", "blue", "white", "amber", "uv"):
+            lbl, rw = self._core_slider_rows[color_key]
+            show_c = color_key in present_colors
+            lbl.setVisible(show_c)
+            rw.setVisible(show_c)
 
     def _rebuild_extra_channel_sliders(self) -> None:
         while self.extra_form.rowCount():
@@ -2055,7 +2111,7 @@ class LightInspectorWidget(QWidget):
             sl.valueChanged.connect(
                 lambda v, ed=edit: self._on_extra_slider_changed(v, ed)
             )
-            self.extra_form.addRow(f"Ch+{offset + 1} {label}", row_w)
+            self.extra_form.addRow(self._make_ellipsized_slider_label(label), row_w)
 
     def _on_extra_slider_changed(self, value: int, val_lbl: QLineEdit) -> None:
         val_lbl.blockSignals(True)
