@@ -110,6 +110,9 @@ QHeaderView::section {
     font-weight: 600;
 }
 
+QTabWidget::tab-bar {
+    alignment: left;
+}
 QTabWidget::pane {
     border: 1px solid #1F2A22;
     background-color: #0D110E;
