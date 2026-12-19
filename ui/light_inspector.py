@@ -653,19 +653,23 @@ class LightInspectorWidget(QWidget):
         sliders_scroll = QScrollArea()
         sliders_scroll.setWidgetResizable(True)
         sliders_scroll.setFrameShape(QScrollArea.NoFrame)
+        sliders_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sliders_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         sliders_inner = QWidget()
         sliders_col = QVBoxLayout(sliders_inner)
         sliders_col.setContentsMargins(0, 0, 4, 0)
-        sliders_col.setSpacing(4)
+        sliders_col.setSpacing(2)
         core_form = QFormLayout()
+        core_form.setVerticalSpacing(2)
+        core_form.setHorizontalSpacing(6)
         self._slider_inputs: list[tuple[QLineEdit, QSlider]] = []
         self._dimmer_slider = self._make_dmx_slider()
-        self._dimmer_slider.setMinimumWidth(70)
+        self._dimmer_slider.setMinimumWidth(40)
         self._rgbwauv_sliders: list[QSlider] = []
         core_form.addRow("Dimmer", self._make_channel_slider_row(self._dimmer_slider))
         for label in ("Red", "Green", "Blue", "White", "Amber", "UV"):
             s = self._make_dmx_slider()
-            s.setMinimumWidth(70)
+            s.setMinimumWidth(40)
             self._rgbwauv_sliders.append(s)
             core_form.addRow(label, self._make_channel_slider_row(s))
         sliders_col.addLayout(core_form)
@@ -678,6 +682,8 @@ class LightInspectorWidget(QWidget):
         self.extra_container = QWidget()
         self.extra_form = QFormLayout(self.extra_container)
         self.extra_form.setContentsMargins(0, 0, 0, 0)
+        self.extra_form.setVerticalSpacing(2)
+        self.extra_form.setHorizontalSpacing(6)
         sliders_col.addWidget(self.extra_container)
         sliders_col.addStretch(1)
         sliders_scroll.setWidget(sliders_inner)
@@ -759,9 +765,11 @@ class LightInspectorWidget(QWidget):
         self._refresh_profile_combo()
 
     def _make_channel_slider_row(self, slider: QSlider) -> QWidget:
+        slider.setFixedHeight(18)
         edit = QLineEdit(str(slider.value()))
-        edit.setFixedWidth(44)
+        edit.setFixedSize(40, 20)
         edit.setAlignment(Qt.AlignRight)
+        edit.setStyleSheet("padding: 0px 3px; font-size: 11px;")
         edit.setToolTip("Enter 0–255 or 0%–100% (press Enter)")
         slider.valueChanged.connect(
             lambda val, ed=edit: (ed.blockSignals(True), ed.setText(str(val)), ed.blockSignals(False))
