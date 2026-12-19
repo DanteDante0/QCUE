@@ -103,9 +103,30 @@ def _load_recent_shows() -> list[str]:
     seen: set[str] = set()
     for p in raw:
         sp = str(p).strip()
-        if sp and sp not in seen and Path(sp).exists():
-            seen.add(sp)
-            out.append(sp)
+        if sp:
+            pp = Path(sp)
+            if pp.exists() and not pp.name.startswith("._"):
+                rp = str(pp.resolve())
+                if rp not in seen:
+                    seen.add(rp)
+                    out.append(rp)
+
+    # Autoscan app root folder (and current working directory) for existing .cueshow files
+    app_root = Path(__file__).resolve().parent.parent
+    scan_dirs = [app_root]
+    cwd = Path.cwd()
+    if cwd.resolve() != app_root.resolve():
+        scan_dirs.append(cwd)
+    for d in scan_dirs:
+        if not d.exists():
+            continue
+        for f in sorted(d.glob("*.cueshow"), key=lambda x: x.stat().st_mtime, reverse=True):
+            if f.name.startswith("._"):
+                continue
+            rp = str(f.resolve())
+            if rp not in seen:
+                seen.add(rp)
+                out.append(rp)
     return out
 
 
