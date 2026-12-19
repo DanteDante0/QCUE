@@ -520,6 +520,10 @@ class ShowPatchSnapshotCommand(QUndoCommand):
         show.fixture_groups = copy.deepcopy(snap["fixture_groups"])
         show.custom_profiles = copy.deepcopy(snap["custom_profiles"])
         show.surfaces = copy.deepcopy(snap["surfaces"])
+        if "zones" in snap:
+            show.zones = copy.deepcopy(snap["zones"])
+        if "chase_presets" in snap:
+            show.chase_presets = copy.deepcopy(snap["chase_presets"])
         self.win._patch_snapshot = copy.deepcopy(snap)
         self.win._restoring_undo = True
         try:
@@ -2726,6 +2730,8 @@ class ShowCueMainWindow(QMainWindow):
             "fixture_groups": copy.deepcopy(s.fixture_groups),
             "custom_profiles": copy.deepcopy(s.custom_profiles),
             "surfaces": copy.deepcopy(s.surfaces),
+            "zones": copy.deepcopy(s.zones),
+            "chase_presets": copy.deepcopy(s.chase_presets),
         }
 
     def _commit_cue_inspector_undo(self, cue: BaseCue, label: str = "Edit Inspector") -> None:
