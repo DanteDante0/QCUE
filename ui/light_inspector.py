@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import math
@@ -599,6 +600,14 @@ class LightInspectorWidget(QWidget):
         chase_left.addWidget(self.chase_steps_list, 1)
         chase_left.addLayout(chase_step_btns)
 
+        chase_ch_col = QVBoxLayout()
+        chase_ch_col.addWidget(QLabel("Step Channels:"))
+        self.chase_step_channels_list = QListWidget()
+        self.chase_step_channels_list.setMinimumWidth(110)
+        self.chase_step_channels_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.chase_step_channels_list.setToolTip("Select individual channels in this step to inspect or edit")
+        chase_ch_col.addWidget(self.chase_step_channels_list, 1)
+
         chase_right = QVBoxLayout()
         target_row = QHBoxLayout()
         target_row.addWidget(QLabel("Target:"))
@@ -658,6 +667,7 @@ class LightInspectorWidget(QWidget):
         chase_right.addStretch(1)
 
         chase_main.addLayout(chase_left, 3)
+        chase_main.addLayout(chase_ch_col, 2)
         chase_main.addLayout(chase_right, 2)
         left_tabs.addTab(chase_tab, "Chases")
         left_tabs.setCurrentIndex(0)
@@ -827,6 +837,8 @@ class LightInspectorWidget(QWidget):
         self.chase_rem_step_btn.clicked.connect(self._chase_remove_step)
         self.chase_clear_steps_btn.clicked.connect(self._chase_clear_steps)
         self.chase_steps_list.currentRowChanged.connect(self._chase_preview_step)
+        self.chase_steps_list.itemClicked.connect(lambda _it: self._chase_preview_step(self.chase_steps_list.currentRow()))
+        self.chase_step_channels_list.itemSelectionChanged.connect(self._on_chase_step_channel_selected)
         self.chase_step_dur_spin.valueChanged.connect(self._mark_chase_dirty)
         self.chase_xfade_spin.valueChanged.connect(self._mark_chase_dirty)
         self.record_chase_btn.clicked.connect(self._on_record_chase_clicked)
@@ -1257,6 +1269,41 @@ class LightInspectorWidget(QWidget):
         if self._chase_steps:
             self.chase_steps_list.setCurrentRow(max(0, min(cur, len(self._chase_steps) - 1)))
         self.chase_steps_list.blockSignals(False)
+        self._refresh_chase_step_channels(self.chase_steps_list.currentRow())
+
+    def _refresh_chase_step_channels(self, row: int) -> None:
+        self.chase_step_channels_list.blockSignals(True)
+        self.chase_step_channels_list.clear()
+        if not (0 <= row < len(self._chase_steps)):
+            self.chase_step_channels_list.blockSignals(False)
+            return
+        patch_map = {fx.channel_num: fx for fx in self._show.patch} if self._show else {}
+        sel_set = set(self._selected_channels)
+        for ch_key in sorted(self._chase_steps[row].keys(), key=lambda k: int(k) if str(k).isdigit() else 9999):
+            try:
+                ch_num = int(ch_key)
+            except ValueError:
+                continue
+            fx = patch_map.get(ch_num)
+            label = f"Ch {ch_num} — {fx.label}" if fx else f"Ch {ch_num}"
+            it = QListWidgetItem(label)
+            it.setData(Qt.UserRole, ch_num)
+            if ch_num in sel_set:
+                it.setSelected(True)
+            self.chase_step_channels_list.addItem(it)
+        self.chase_step_channels_list.blockSignals(False)
+
+    def _on_chase_step_channel_selected(self) -> None:
+        row = self.chase_steps_list.currentRow()
+        if not (0 <= row < len(self._chase_steps)):
+            return
+        ch_nums = [int(it.data(Qt.UserRole)) for it in self.chase_step_channels_list.selectedItems()]
+        if not ch_nums:
+            return
+        self._select_patch_channels(ch_nums)
+        st = self._chase_steps[row].get(str(ch_nums[0]))
+        if st is not None:
+            self._apply_state_to_controls(st)
 
     def _mark_chase_dirty(self) -> None:
         if not self._updating_ui and self._chase_cue is not None and not self._locked:
@@ -1303,12 +1350,27 @@ class LightInspectorWidget(QWidget):
 
     def _chase_preview_step(self, row: int) -> None:
         if not (0 <= row < len(self._chase_steps)):
+            self._refresh_chase_step_channels(-1)
             return
-        for ch_key, st in self._chase_steps[row].items():
+        self._artnet.clear_live_overrides()
+        step = self._chase_steps[row]
+        for ch_key, st in step.items():
             try:
-                self._artnet.set_live_override(int(ch_key), dict(st))
+                self._artnet.set_live_override(int(ch_key), copy.deepcopy(st))
             except ValueError:
                 continue
+        self._refresh_chase_step_channels(row)
+        target_ch: int | None = None
+        if self._selected_channels and str(self._selected_channels[0]) in step:
+            target_ch = self._selected_channels[0]
+        elif step:
+            first_key = next(iter(sorted(step.keys(), key=lambda k: int(k) if str(k).isdigit() else 9999)))
+            if str(first_key).isdigit():
+                target_ch = int(first_key)
+                self._select_patch_channels([target_ch])
+                self._refresh_chase_step_channels(row)
+        if target_ch is not None and str(target_ch) in step:
+            self._apply_state_to_controls(step[str(target_ch)])
 
     def _on_record_chase_clicked(self) -> None:
         if self._locked or not self._chase_steps:
@@ -1868,15 +1930,7 @@ class LightInspectorWidget(QWidget):
             self._cue_dirty = True
             self.update_cue_btn.setEnabled(True)
 
-    def _load_selected_fixture_into_controls(self) -> None:
-        if not self._selected_channels:
-            return
-        ch_num = self._selected_channels[0]
-        ch_key = str(ch_num)
-        if self._cue is not None:
-            st = self._cue.fixture_states.get(ch_key, {})
-        else:
-            st = self._artnet.get_live_override(ch_num)
+    def _apply_state_to_controls(self, st: dict[str, Any]) -> None:
         self._updating_ui = True
         try:
             self._dimmer_slider.setValue(int(st.get("dimmer", 0) or 0))
@@ -1891,7 +1945,7 @@ class LightInspectorWidget(QWidget):
             for offset, (sl, lbl) in self._extra_sliders.items():
                 v = max(0, min(255, int(raw_ch.get(str(offset), 0))))
                 sl.setValue(v)
-                lbl.setText(f"{v:3d}")
+                lbl.setText(str(v))
 
             pan = st.get("pan_16bit")
             tilt = st.get("tilt_16bit")
@@ -1904,10 +1958,33 @@ class LightInspectorWidget(QWidget):
         finally:
             self._updating_ui = False
 
+    def _load_selected_fixture_into_controls(self) -> None:
+        if not self._selected_channels:
+            return
+        ch_num = self._selected_channels[0]
+        ch_key = str(ch_num)
+        if self._cue is not None:
+            st = self._cue.fixture_states.get(ch_key, {})
+        else:
+            st = self._artnet.get_live_override(ch_num)
+        self._apply_state_to_controls(st)
+
+    def _has_virtual_dimmer_selected(self) -> bool:
+        if self._show is None:
+            return False
+        for ch_num in self._selected_channels:
+            fx = next((f for f in self._show.patch if f.channel_num == ch_num), None)
+            prof = self._artnet.profiles.get(fx.profile_id) if fx else None
+            if prof and bool(prof.get("virtual_dimmer", False)):
+                return True
+        return False
+
     def _on_hsv_picked(self, hue_deg: float, sat: float) -> None:
         rgbwauv = hsv_to_rgbwauv(hue_deg, sat, 1.0)
         self._updating_ui = True
         try:
+            if self._dimmer_slider.value() == 0 and self._has_virtual_dimmer_selected():
+                self._dimmer_slider.setValue(255)
             for idx, val in enumerate(rgbwauv):
                 self._rgbwauv_sliders[idx].setValue(val)
         finally:
@@ -1976,9 +2053,9 @@ class LightInspectorWidget(QWidget):
         states: dict[str, dict[str, Any]] = {}
         if self._cue is not None:
             for k, v in self._cue.fixture_states.items():
-                states[str(k)] = dict(v)
+                states[str(k)] = copy.deepcopy(v)
         for k, v in self._artnet._live_overrides.items():
-            states[str(k)] = dict(v)
+            states[str(k)] = copy.deepcopy(v)
         if self._selected_channels:
             dimmer = self._dimmer_slider.value()
             rgbwauv = [s.value() for s in self._rgbwauv_sliders]
