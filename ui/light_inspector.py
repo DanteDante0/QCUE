@@ -1142,6 +1142,7 @@ class LightInspectorWidget(QWidget):
             self._sync_chase_default_btn()
 
     def _poll_chase_slider_feedback(self) -> None:
+        self._sync_preview_chase_visual()
         if not self.isVisible() or self._show is None or not self._selected_channels:
             return
         if not self._artnet.has_active_chases():
@@ -1222,12 +1223,39 @@ class LightInspectorWidget(QWidget):
                 return sel
         return chases[0]
 
+    def _flash_chase_step_added(self, count: int) -> None:
+        self.add_chase_step_btn.setText(f"✓ Added (#{count})")
+        self.add_chase_step_btn.setStyleSheet(
+            "QPushButton { background-color: #1E5631; color: #E6ECE8; border: 1px solid #50C878; font-weight: 700; }"
+        )
+        QTimer.singleShot(1100, self._reset_chase_step_btn_visual)
+
+    def _reset_chase_step_btn_visual(self) -> None:
+        self.add_chase_step_btn.setText("+ Chase Step")
+        self.add_chase_step_btn.setStyleSheet("")
+
+    def _sync_preview_chase_visual(self) -> None:
+        active = self._artnet.has_active_chases()
+        if active:
+            if self.preview_chase_btn.text() != "● Previewing...":
+                self.preview_chase_btn.setText("● Previewing...")
+                self.preview_chase_btn.setStyleSheet(
+                    "QPushButton { background-color: #1E5631; color: #50C878; border: 1px solid #50C878; font-weight: 700; }"
+                )
+        else:
+            if self.preview_chase_btn.text() != "▶ Preview Chase":
+                self.preview_chase_btn.setText("▶ Preview Chase")
+                self.preview_chase_btn.setStyleSheet("")
+
     def _on_quick_add_chase_step(self) -> None:
         if self._locked:
             return
         target = self._resolve_target_chase()
         if target is None:
+            before = len(self._chase_steps)
             self._chase_add_step()
+            if len(self._chase_steps) > before:
+                self._flash_chase_step_added(len(self._chase_steps))
             return
         if len(target.steps) >= 100:
             return
@@ -1244,6 +1272,7 @@ class LightInspectorWidget(QWidget):
         finally:
             self._updating_ui = False
         self.update_chase_requested.emit(target)
+        self._flash_chase_step_added(len(target.steps))
 
     def _preview_chase_clicked(self) -> None:
         if not self._chase_steps:
@@ -1256,9 +1285,11 @@ class LightInspectorWidget(QWidget):
             crossfade_ms=self.chase_xfade_spin.value(),
             fade_curve=self.curve_combo.currentText(),
         )
+        self._sync_preview_chase_visual()
 
     def _stop_chase_clicked(self) -> None:
         self._artnet.stop_cue("__preview_chase__")
+        self._sync_preview_chase_visual()
 
     def _refresh_chase_steps_list(self) -> None:
         cur = self.chase_steps_list.currentRow()
@@ -1269,6 +1300,7 @@ class LightInspectorWidget(QWidget):
         if self._chase_steps:
             self.chase_steps_list.setCurrentRow(max(0, min(cur, len(self._chase_steps) - 1)))
         self.chase_steps_list.blockSignals(False)
+        self.left_tabs.setTabText(2, f"Chases ({len(self._chase_steps)})" if self._chase_steps else "Chases")
         self._refresh_chase_step_channels(self.chase_steps_list.currentRow())
 
     def _refresh_chase_step_channels(self, row: int) -> None:
