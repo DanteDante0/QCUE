@@ -439,6 +439,7 @@ class LightInspectorWidget(QWidget):
         self._chase_cue: ChaseCue | None = None
         self._chase_steps: list[dict[str, dict[str, Any]]] = []
         self._chase_dirty = False
+        self._default_chase_id: str | None = None
         self._selected_channels: list[int] = []
         self._updating_ui = False
         self._locked = False
@@ -560,6 +561,8 @@ class LightInspectorWidget(QWidget):
         self.group_members_label = QLabel("Assigned Fixtures:")
         self.group_members_list = QListWidget()
         self.group_members_list.setMinimumWidth(120)
+        self.group_members_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.group_members_list.setToolTip("Click or Cmd/Shift-click fixtures to select and adjust them individually")
         grp_right.addWidget(self.group_members_label)
         grp_right.addWidget(self.group_members_list, 1)
 
@@ -596,6 +599,16 @@ class LightInspectorWidget(QWidget):
         chase_left.addLayout(chase_step_btns)
 
         chase_right = QVBoxLayout()
+        target_row = QHBoxLayout()
+        target_row.addWidget(QLabel("Target:"))
+        self.chase_target_combo = QComboBox()
+        self.chase_target_combo.setToolTip("Target chase for '+ Chase Step' (auto-selects single or top chase)")
+        self.chase_default_btn = make_toggle_button("Default")
+        self.chase_default_btn.setToolTip("Pin the selected chase as default target for '+ Chase Step'")
+        target_row.addWidget(self.chase_target_combo, 1)
+        target_row.addWidget(self.chase_default_btn)
+        chase_right.addLayout(target_row)
+
         chase_form = QFormLayout()
         self.chase_step_dur_spin = QSpinBox()
         self.chase_step_dur_spin.setRange(20, 60000)
@@ -630,6 +643,14 @@ class LightInspectorWidget(QWidget):
         )
         chase_right.addWidget(self.record_chase_btn)
         chase_right.addWidget(self.update_chase_btn)
+        chase_preview_row = QHBoxLayout()
+        self.preview_chase_btn = QPushButton("▶ Preview Chase")
+        self.preview_chase_btn.setToolTip("Preview this chase live on Art-Net without recording a cue")
+        self.stop_chase_btn = QPushButton("■ Stop Chase")
+        self.stop_chase_btn.setToolTip("Stop the live chase preview")
+        chase_preview_row.addWidget(self.preview_chase_btn)
+        chase_preview_row.addWidget(self.stop_chase_btn)
+        chase_right.addLayout(chase_preview_row)
         chase_right.addStretch(1)
 
         chase_main.addLayout(chase_left, 3)
@@ -680,7 +701,13 @@ class LightInspectorWidget(QWidget):
             "QPushButton:enabled { background-color: #1E5631; color: #E6ECE8; border: 1px solid #50C878; font-weight: 700; }"
             "QPushButton:disabled { color: #55635A; }"
         )
-        wheel_col.addWidget(self.record_cue_btn)
+        rec_row = QHBoxLayout()
+        rec_row.setSpacing(4)
+        rec_row.addWidget(self.record_cue_btn, 1)
+        self.add_chase_step_btn = QPushButton("+ Chase Step")
+        self.add_chase_step_btn.setToolTip("Add current active look as a step to the targeted Chase")
+        rec_row.addWidget(self.add_chase_step_btn)
+        wheel_col.addLayout(rec_row)
         wheel_col.addWidget(self.update_cue_btn)
         mid_layout.addLayout(wheel_col)
 
@@ -779,6 +806,7 @@ class LightInspectorWidget(QWidget):
         self.groups_list.currentRowChanged.connect(lambda _r: self._refresh_group_members())
         self.groups_list.itemClicked.connect(lambda _it: self._select_group_fixtures())
         self.groups_list.itemChanged.connect(self._on_group_item_changed)
+        self.group_members_list.itemSelectionChanged.connect(self._on_group_member_selection_changed)
         self.add_zone_btn.clicked.connect(self._add_zone_preset)
         self.update_zone_btn.clicked.connect(self._update_zone_preset)
         self.rename_zone_btn.clicked.connect(self._rename_zone_preset)
@@ -799,6 +827,11 @@ class LightInspectorWidget(QWidget):
         self.chase_xfade_spin.valueChanged.connect(self._mark_chase_dirty)
         self.record_chase_btn.clicked.connect(self._on_record_chase_clicked)
         self.update_chase_btn.clicked.connect(self._on_update_chase_clicked)
+        self.chase_target_combo.currentIndexChanged.connect(self._on_chase_target_changed)
+        self.chase_default_btn.toggled.connect(self._on_chase_default_toggled)
+        self.preview_chase_btn.clicked.connect(self._preview_chase_clicked)
+        self.stop_chase_btn.clicked.connect(self._stop_chase_clicked)
+        self.add_chase_step_btn.clicked.connect(self._on_quick_add_chase_step)
         self.quick_rem_grp_btn.clicked.connect(self._quick_remove_selected_from_group)
         self.quick_new_grp_btn.clicked.connect(self._create_group)
         self.group_checklist.itemChanged.connect(self._on_group_checklist_changed)
@@ -953,6 +986,7 @@ class LightInspectorWidget(QWidget):
             self.del_group_btn,
             self.fade_ms_spin,
             self.curve_combo,
+            self.add_chase_step_btn,
         ):
             w.setEnabled(not locked)
 
@@ -968,6 +1002,7 @@ class LightInspectorWidget(QWidget):
         self._refresh_zones()
         self._refresh_favorite_colors()
         self._compute_next_free_address()
+        self.refresh_chase_targets()
 
     def bind_cue(self, cue: LightCue | ChaseCue | None) -> None:
         self._cue = cue if isinstance(cue, LightCue) else None
@@ -984,14 +1019,133 @@ class LightInspectorWidget(QWidget):
                 if idx >= 0:
                     self.curve_combo.setCurrentIndex(idx)
             elif isinstance(cue, ChaseCue):
-                self._chase_steps = [{str(k): dict(v) for k, v in st.items()} for st in cue.steps]
-                self.chase_step_dur_spin.setValue(int(cue.step_duration_ms))
-                self.chase_xfade_spin.setValue(int(cue.crossfade_ms))
-                self._refresh_chase_steps_list()
+                self._load_chase_into_editor(cue)
+                self.refresh_chase_targets(select_id=cue.id)
                 self.left_tabs.setCurrentIndex(2)
             self._load_selected_fixture_into_controls()
         finally:
             self._updating_ui = False
+
+    def _load_chase_into_editor(self, cue: ChaseCue) -> None:
+        self._chase_cue = cue
+        self._chase_steps = [{str(k): dict(v) for k, v in st.items()} for st in cue.steps]
+        self.chase_step_dur_spin.setValue(int(cue.step_duration_ms))
+        self.chase_xfade_spin.setValue(int(cue.crossfade_ms))
+        self._refresh_chase_steps_list()
+
+    def refresh_chase_targets(self, select_id: str | None = None) -> None:
+        prev_id = select_id if select_id is not None else self.chase_target_combo.currentData()
+        chases = [c for c in self._show.cues if isinstance(c, ChaseCue)] if self._show else []
+        if self._default_chase_id and not any(c.id == self._default_chase_id for c in chases):
+            self._default_chase_id = None
+
+        self.chase_target_combo.blockSignals(True)
+        self.chase_target_combo.clear()
+        if not chases:
+            self.chase_target_combo.addItem("(New Draft Chase)", None)
+        else:
+            for c in chases:
+                lbl = f"{c.number}: {c.name}" if c.number else c.name
+                self.chase_target_combo.addItem(lbl, c.id)
+
+        target_idx = 0
+        if len(chases) == 1:
+            target_idx = 0
+        elif select_id is not None:
+            idx = self.chase_target_combo.findData(select_id)
+            target_idx = idx if idx >= 0 else 0
+        elif self._default_chase_id:
+            idx = self.chase_target_combo.findData(self._default_chase_id)
+            target_idx = idx if idx >= 0 else 0
+        elif prev_id:
+            idx = self.chase_target_combo.findData(prev_id)
+            target_idx = idx if idx >= 0 else 0
+
+        self.chase_target_combo.setCurrentIndex(target_idx)
+        self.chase_target_combo.blockSignals(False)
+        self._sync_chase_default_btn()
+
+    def _sync_chase_default_btn(self) -> None:
+        cur_id = self.chase_target_combo.currentData()
+        self.chase_default_btn.blockSignals(True)
+        self.chase_default_btn.setEnabled(cur_id is not None)
+        self.chase_default_btn.setChecked(cur_id is not None and cur_id == self._default_chase_id)
+        self.chase_default_btn.blockSignals(False)
+
+    def _on_chase_target_changed(self) -> None:
+        self._sync_chase_default_btn()
+        cur_id = self.chase_target_combo.currentData()
+        if cur_id and self._show is not None:
+            chase = next((c for c in self._show.cues if isinstance(c, ChaseCue) and c.id == cur_id), None)
+            if chase is not None:
+                self._updating_ui = True
+                try:
+                    self._load_chase_into_editor(chase)
+                    self._chase_dirty = False
+                    self.update_chase_btn.setEnabled(False)
+                finally:
+                    self._updating_ui = False
+
+    def _on_chase_default_toggled(self, checked: bool) -> None:
+        cur_id = self.chase_target_combo.currentData()
+        self._default_chase_id = cur_id if (checked and cur_id) else None
+
+    def _resolve_target_chase(self) -> ChaseCue | None:
+        if self._show is None:
+            return None
+        chases = [c for c in self._show.cues if isinstance(c, ChaseCue)]
+        if not chases:
+            return None
+        if len(chases) == 1:
+            return chases[0]
+        if self._default_chase_id:
+            pinned = next((c for c in chases if c.id == self._default_chase_id), None)
+            if pinned is not None:
+                return pinned
+        cur_id = self.chase_target_combo.currentData()
+        if cur_id:
+            sel = next((c for c in chases if c.id == cur_id), None)
+            if sel is not None:
+                return sel
+        return chases[0]
+
+    def _on_quick_add_chase_step(self) -> None:
+        if self._locked:
+            return
+        target = self._resolve_target_chase()
+        if target is None:
+            self._chase_add_step()
+            return
+        if len(target.steps) >= 100:
+            return
+        states = self._snapshot_active_fixture_states()
+        if not states:
+            return
+        target.steps.append(states)
+        self._updating_ui = True
+        try:
+            self._load_chase_into_editor(target)
+            self.refresh_chase_targets(select_id=target.id)
+            if self._chase_steps:
+                self.chase_steps_list.setCurrentRow(len(self._chase_steps) - 1)
+        finally:
+            self._updating_ui = False
+        self.update_chase_requested.emit(target)
+
+    def _preview_chase_clicked(self) -> None:
+        if not self._chase_steps:
+            return
+        self._artnet.clear_live_overrides()
+        self._artnet.trigger_chase_cue(
+            "__preview_chase__",
+            self._chase_steps,
+            step_duration_ms=self.chase_step_dur_spin.value(),
+            crossfade_ms=self.chase_xfade_spin.value(),
+            fade_curve=self.curve_combo.currentText(),
+        )
+
+    def _stop_chase_clicked(self) -> None:
+        self._artnet.stop_cue("__preview_chase__")
 
     def _refresh_chase_steps_list(self) -> None:
         cur = self.chase_steps_list.currentRow()
@@ -1217,12 +1371,14 @@ class LightInspectorWidget(QWidget):
         return next((g for g in self._show.fixture_groups if g.id == gid), None)
 
     def _refresh_group_members(self) -> None:
+        self.group_members_list.blockSignals(True)
         self.group_members_list.clear()
         self.group_checklist.blockSignals(True)
         self.group_checklist.clear()
         grp = self._current_group()
         if grp is None or self._show is None:
             self.group_members_label.setText("Assigned Fixtures: (select a group)")
+            self.group_members_list.blockSignals(False)
             self.group_checklist.blockSignals(False)
             return
         self.group_members_label.setText(f"Assigned to '{grp.name}' ({len(grp.channel_nums)}):")
@@ -1232,7 +1388,10 @@ class LightInspectorWidget(QWidget):
             text = f"Ch {ch_num} — {fx.label} ({fx.profile_id})" if fx else f"Ch {ch_num} (Unpatched)"
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, ch_num)
+            if ch_num in self._selected_channels:
+                item.setSelected(True)
             self.group_members_list.addItem(item)
+        self.group_members_list.blockSignals(False)
 
         # Populate 1-click checkable membership list for ALL patched fixtures
         for fx in self._show.patch:
@@ -1350,21 +1509,34 @@ class LightInspectorWidget(QWidget):
         self._refresh_patch_table()
         self.show_modified.emit()
 
-    def _select_group_fixtures(self) -> None:
-        grp = self._current_group()
-        if grp is None or self._show is None or not grp.channel_nums:
+    def _select_patch_channels(self, ch_nums: list[int] | set[int]) -> None:
+        if self._show is None or not ch_nums:
             return
+        wanted = set(ch_nums)
         sel = self.patch_table.selectionModel()
         model = self.patch_table.model()
         self.patch_table.blockSignals(True)
         try:
             self.patch_table.clearSelection()
             for r, fx in enumerate(self._show.patch):
-                if fx.channel_num in grp.channel_nums:
+                if fx.channel_num in wanted:
                     sel.select(model.index(r, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
         finally:
             self.patch_table.blockSignals(False)
         self._on_patch_selection_changed()
+
+    def _select_group_fixtures(self) -> None:
+        grp = self._current_group()
+        if grp is None or self._show is None or not grp.channel_nums:
+            return
+        self._select_patch_channels(grp.channel_nums)
+
+    def _on_group_member_selection_changed(self) -> None:
+        if self._show is None:
+            return
+        ch_nums = [int(it.data(Qt.UserRole)) for it in self.group_members_list.selectedItems()]
+        if ch_nums:
+            self._select_patch_channels(ch_nums)
 
     def _refresh_zones(self) -> None:
         while self.zone_row.count():
@@ -1512,6 +1684,12 @@ class LightInspectorWidget(QWidget):
         self._selected_channels = [
             self._show.patch[r].channel_num for r in rows if 0 <= r < len(self._show.patch)
         ]
+        sel_set = set(self._selected_channels)
+        self.group_members_list.blockSignals(True)
+        for i in range(self.group_members_list.count()):
+            it = self.group_members_list.item(i)
+            it.setSelected(int(it.data(Qt.UserRole)) in sel_set)
+        self.group_members_list.blockSignals(False)
         has_color = self._selected_fixtures_have_color()
         self.hsv_wheel.setVisible(has_color)
         self.hsv_wheel.setEnabled(has_color)
