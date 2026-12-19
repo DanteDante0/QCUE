@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -467,18 +469,19 @@ class LightInspectorWidget(QWidget):
         self.next_free_btn = QPushButton("Next Free")
         self.label_edit = QLineEdit()
         self.label_edit.setPlaceholderText("Fixture Label")
-        self.add_patch_btn = QPushButton("+ Add")
+        self.label_edit.setMaximumWidth(140)
+        self.add_patch_btn = QPushButton("+ Add Fixture")
         self.remove_patch_btn = QPushButton("- Remove")
 
         patch_row1.addWidget(self.profile_combo, 1)
         patch_row1.addWidget(self.new_profile_btn)
         patch_row1.addWidget(self.edit_profile_btn)
-        patch_row1.addWidget(self.add_patch_btn)
         patch_row1.addWidget(self.remove_patch_btn)
 
         patch_row2.addWidget(self.uni_spin)
         patch_row2.addWidget(self.addr_spin)
         patch_row2.addWidget(self.next_free_btn)
+        patch_row2.addWidget(self.add_patch_btn)
         patch_row2.addWidget(self.label_edit, 1)
         patch_layout.addLayout(patch_row1)
         patch_layout.addLayout(patch_row2)
@@ -596,7 +599,7 @@ class LightInspectorWidget(QWidget):
         self.fade_ms_spin.setSingleStep(250)
         self.fade_ms_spin.setSuffix(" ms")
         self.curve_combo = QComboBox()
-        self.curve_combo.addItems(["s_curve", "linear"])
+        self.curve_combo.addItems(["linear", "s_curve"])
         fade_form.addRow("Fade:", self.fade_ms_spin)
         fade_form.addRow("Curve:", self.curve_combo)
         wheel_col.addLayout(fade_form)
@@ -625,17 +628,40 @@ class LightInspectorWidget(QWidget):
         wheel_col.addWidget(self.update_cue_btn)
         mid_layout.addLayout(wheel_col)
 
+        # Favorite Colors column (2 columns x 6 rows = 12 slots + Fav button)
+        fav_col = QVBoxLayout()
+        fav_col.setSpacing(4)
+        self.add_fav_btn = QPushButton("+ Fav")
+        self.add_fav_btn.setToolTip("Save current RGB color into Favorites (right-click a swatch to clear)")
+        self.add_fav_btn.setMaximumWidth(58)
+        fav_col.addWidget(self.add_fav_btn, alignment=Qt.AlignHCenter)
+        fav_grid = QGridLayout()
+        fav_grid.setSpacing(3)
+        self._fav_buttons: list[QPushButton] = []
+        for idx in range(12):
+            fb = QPushButton()
+            fb.setFixedSize(24, 24)
+            fb.setContextMenuPolicy(Qt.CustomContextMenu)
+            fb.clicked.connect(lambda _c=False, i=idx: self._apply_favorite_color(i))
+            fb.customContextMenuRequested.connect(lambda pos, i=idx, b=fb: self._fav_context_menu(i, b.mapToGlobal(pos)))
+            self._fav_buttons.append(fb)
+            fav_grid.addWidget(fb, idx // 2, idx % 2)
+        fav_col.addLayout(fav_grid)
+        fav_col.addStretch(1)
+        mid_layout.addLayout(fav_col)
+
         sliders_col = QVBoxLayout()
         core_form = QFormLayout()
+        self._slider_inputs: list[tuple[QLineEdit, QSlider]] = []
         self._dimmer_slider = self._make_dmx_slider()
         self._dimmer_slider.setMinimumWidth(70)
         self._rgbwauv_sliders: list[QSlider] = []
-        core_form.addRow("Dimmer", self._dimmer_slider)
+        core_form.addRow("Dimmer", self._make_channel_slider_row(self._dimmer_slider))
         for label in ("Red", "Green", "Blue", "White", "Amber", "UV"):
             s = self._make_dmx_slider()
             s.setMinimumWidth(70)
             self._rgbwauv_sliders.append(s)
-            core_form.addRow(label, s)
+            core_form.addRow(label, self._make_channel_slider_row(s))
         sliders_col.addLayout(core_form)
 
         # Dynamic Extra Channels scroll area (Strobe, Sound Mode, Auto Mode, Gobo, Raw, etc.)
@@ -722,8 +748,105 @@ class LightInspectorWidget(QWidget):
         self.stage_pad.position_changed.connect(self._on_stage_pad_moved)
         self.record_cue_btn.clicked.connect(self._on_record_cue_clicked)
         self.update_cue_btn.clicked.connect(self._on_update_cue_clicked)
+        self.add_fav_btn.clicked.connect(self._add_favorite_color)
+        self.label_edit.returnPressed.connect(self._add_patched_fixture)
+        self.addr_spin.editingFinished.connect(self._on_addr_editing_finished)
 
         self._refresh_profile_combo()
+
+    def _make_channel_slider_row(self, slider: QSlider) -> QWidget:
+        edit = QLineEdit(str(slider.value()))
+        edit.setFixedWidth(44)
+        edit.setAlignment(Qt.AlignRight)
+        edit.setToolTip("Enter 0–255 or 0%–100% (press Enter)")
+        slider.valueChanged.connect(
+            lambda val, ed=edit: (ed.blockSignals(True), ed.setText(str(val)), ed.blockSignals(False))
+        )
+
+        def _commit() -> None:
+            txt = edit.text().strip()
+            if not txt:
+                edit.setText(str(slider.value()))
+                return
+            try:
+                if txt.endswith("%"):
+                    pct = max(0.0, min(100.0, float(txt[:-1].strip())))
+                    val = int(round((pct / 100.0) * 255.0))
+                else:
+                    val = max(0, min(255, int(round(float(txt)))))
+                slider.setValue(val)
+                edit.setText(str(val))
+            except ValueError:
+                edit.setText(str(slider.value()))
+
+        edit.editingFinished.connect(_commit)
+        self._slider_inputs.append((edit, slider))
+        w = QWidget()
+        l = QHBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(4)
+        l.addWidget(edit)
+        l.addWidget(slider, 1)
+        return w
+
+    def _refresh_favorite_colors(self) -> None:
+        favs = list(getattr(self._show.settings, "favorite_colors", []) or []) if self._show else []
+        for idx, btn in enumerate(self._fav_buttons):
+            if idx < len(favs) and len(favs[idx]) >= 3:
+                r, g, b = int(favs[idx][0]), int(favs[idx][1]), int(favs[idx][2])
+                btn.setStyleSheet(
+                    f"background-color: rgb({r},{g},{b}); border: 1px solid #50C878; border-radius: 3px;"
+                )
+                btn.setToolTip(f"RGB({r}, {g}, {b}) — click to apply, right-click to clear")
+                btn.setEnabled(True)
+            else:
+                btn.setStyleSheet("background-color: #0D110E; border: 1px dashed #2A382F; border-radius: 3px;")
+                btn.setToolTip("Empty favorite slot")
+                btn.setEnabled(False)
+
+    def _add_favorite_color(self) -> None:
+        if self._show is None or self._locked:
+            return
+        r = self._rgbwauv_sliders[0].value()
+        g = self._rgbwauv_sliders[1].value()
+        b = self._rgbwauv_sliders[2].value()
+        favs = list(getattr(self._show.settings, "favorite_colors", []) or [])
+        if [r, g, b] not in favs:
+            if len(favs) >= 12:
+                favs.pop(0)
+            favs.append([r, g, b])
+            self._show.settings.favorite_colors = favs
+            self._refresh_favorite_colors()
+            self.show_modified.emit()
+
+    def _apply_favorite_color(self, idx: int) -> None:
+        if self._show is None:
+            return
+        favs = list(getattr(self._show.settings, "favorite_colors", []) or [])
+        if not (0 <= idx < len(favs)) or len(favs[idx]) < 3:
+            return
+        r, g, b = int(favs[idx][0]), int(favs[idx][1]), int(favs[idx][2])
+        self._on_hsv_picked(r, g, b)
+
+    def _fav_context_menu(self, idx: int, global_pos) -> None:
+        if self._show is None or self._locked:
+            return
+        favs = list(getattr(self._show.settings, "favorite_colors", []) or [])
+        if not (0 <= idx < len(favs)):
+            return
+        menu = QMenu(self)
+        act_clear = menu.addAction("Clear")
+        act_clear_all = menu.addAction("Clear All")
+        chosen = menu.exec(global_pos)
+        if chosen == act_clear:
+            favs.pop(idx)
+            self._show.settings.favorite_colors = favs
+            self._refresh_favorite_colors()
+            self.show_modified.emit()
+        elif chosen == act_clear_all:
+            self._show.settings.favorite_colors = []
+            self._refresh_favorite_colors()
+            self.show_modified.emit()
 
     def _make_dmx_slider(self, default_value: int = 0) -> QSlider:
         s = QSlider(Qt.Horizontal)
@@ -768,6 +891,7 @@ class LightInspectorWidget(QWidget):
         self._refresh_patch_table()
         self._refresh_groups()
         self._refresh_zones()
+        self._refresh_favorite_colors()
         self._compute_next_free_address()
 
     def bind_cue(self, cue: LightCue | None) -> None:
@@ -1156,7 +1280,13 @@ class LightInspectorWidget(QWidget):
             if fx.universe == uni:
                 footprint = int(self._artnet.profiles.get(fx.profile_id, {}).get("footprint", 1))
                 highest_end = max(highest_end, fx.dmx_address + footprint)
+        self.addr_spin.blockSignals(True)
         self.addr_spin.setValue(min(512, highest_end))
+        self.addr_spin.blockSignals(False)
+
+    def _on_addr_editing_finished(self) -> None:
+        if self.label_edit.text().strip():
+            self._add_patched_fixture()
 
     def _add_patched_fixture(self) -> None:
         if self._show is None or self._locked:

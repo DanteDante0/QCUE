@@ -317,7 +317,7 @@ class LightCue(BaseCue):
     color: str = "#1D4E89"
     duration_ms: int = 2500
     fade_time_ms: int = 2500
-    fade_curve: str = FadeCurve.S_CURVE.value
+    fade_curve: str = FadeCurve.LINEAR.value
     fixture_states: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -550,6 +550,7 @@ class ShowSettings:
     audio_bus_delays: dict[str, dict[str, Any]] = field(default_factory=dict)
     global_video_transform: dict[str, Any] = field(default_factory=default_global_transform)
     global_color_fx: dict[str, Any] = field(default_factory=default_color_fx)
+    favorite_colors: list[list[int]] = field(default_factory=list)
 
 
 @dataclass

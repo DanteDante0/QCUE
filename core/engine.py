@@ -611,6 +611,7 @@ class CueEngine:
             "memo",
             "devamp",
             "osc",
+            "light",
         ):
             self._complete_cue(cue, rt, now_ns)
 

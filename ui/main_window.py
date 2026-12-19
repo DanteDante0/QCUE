@@ -2398,7 +2398,7 @@ class ShowCueMainWindow(QMainWindow):
             number=num,
             name=cue_name,
             fade_time_ms=int(fade_ms),
-            fade_curve=str(fade_curve or "s_curve"),
+            fade_curve=str(fade_curve or "linear"),
             duration_ms=int(fade_ms),
             fixture_states=copy.deepcopy(fixture_states),
         )
