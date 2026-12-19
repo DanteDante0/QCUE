@@ -424,7 +424,7 @@ class LightInspectorWidget(QWidget):
     """Tab 4: Instant patcher, Custom Fixture Editor, Groups panel, HSV, Extra DMX channels, Stage Pad."""
 
     show_modified = Signal()
-    record_cue_requested = Signal(dict, int, str)  # fixture_states, fade_time_ms, fade_curve
+    record_cue_requested = Signal(dict, int, str, str)  # fixture_states, fade_time_ms, fade_curve, custom_name
     update_cue_requested = Signal(object)  # LightCue
 
     def __init__(self, artnet: ArtNetEngine, parent=None) -> None:
@@ -600,6 +600,11 @@ class LightInspectorWidget(QWidget):
         fade_form.addRow("Fade:", self.fade_ms_spin)
         fade_form.addRow("Curve:", self.curve_combo)
         wheel_col.addLayout(fade_form)
+
+        self.record_name_edit = QLineEdit()
+        self.record_name_edit.setPlaceholderText("Optional cue name...")
+        self.record_name_edit.setToolTip("Optional name for the newly recorded Light Cue (leave blank for auto-name)")
+        wheel_col.addWidget(self.record_name_edit)
 
         self.record_cue_btn = QPushButton("● Record Cue")
         self.record_cue_btn.setToolTip("Save current active/edited lighting values as a new Light Cue")
@@ -1421,7 +1426,9 @@ class LightInspectorWidget(QWidget):
         if self._locked:
             return
         states = self._snapshot_active_fixture_states()
-        self.record_cue_requested.emit(states, self.fade_ms_spin.value(), self.curve_combo.currentText())
+        custom_name = self.record_name_edit.text().strip()
+        self.record_cue_requested.emit(states, self.fade_ms_spin.value(), self.curve_combo.currentText(), custom_name)
+        self.record_name_edit.clear()
 
     def _on_update_cue_clicked(self) -> None:
         if self._cue is None or self._locked:

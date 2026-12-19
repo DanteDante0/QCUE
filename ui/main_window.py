@@ -504,7 +504,9 @@ class ShowSettingsDialog(QDialog):
         layout = QFormLayout(gen_w)
         self.ip_edit = QLineEdit(show.settings.artnet_interface_ip)
         self.subnet_edit = QLineEdit(getattr(show.settings, "artnet_subnet_mask", "255.255.255.0"))
-        self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "192.168.0.111"))
+        self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "192.168.0.123"))
+        self.auto_number_chk = make_toggle_button("Auto-number new cues")
+        self.auto_number_chk.setChecked(bool(getattr(show.settings, "auto_number_cues", True)))
         self.bus_main_edit = QLineEdit(show.settings.audio_buses.get("Main L/R", "default"))
 
         self.audition_audio_combo = QComboBox()
@@ -545,6 +547,7 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Audition Video Out:", self.audition_video_combo)
         layout.addRow("Panic Fade Duration:", self.panic_spin)
         layout.addRow("GO Double-Tap Guard:", self.debounce_spin)
+        layout.addRow("Cue Numbering:", self.auto_number_chk)
         tabs.addTab(gen_w, "General & Buses")
 
         # Tab 2: Compartmentalized Per-Cue-Type Defaults
@@ -670,7 +673,8 @@ class ShowSettingsDialog(QDialog):
     def apply(self) -> None:
         self._show.settings.artnet_interface_ip = self.ip_edit.text().strip() or "0.0.0.0"
         self._show.settings.artnet_subnet_mask = self.subnet_edit.text().strip() or "255.255.255.0"
-        self._show.settings.artnet_targets["0"] = self.target_edit.text().strip() or "192.168.0.111"
+        self._show.settings.artnet_targets["0"] = self.target_edit.text().strip() or "192.168.0.123"
+        self._show.settings.auto_number_cues = self.auto_number_chk.isChecked()
         self._show.settings.audio_buses["Main L/R"] = self.bus_main_edit.text().strip() or "default"
         aud_idx = self.audition_audio_combo.currentIndex()
         aud_txt = self.audition_audio_combo.currentText().strip()
@@ -2318,6 +2322,7 @@ class ShowCueMainWindow(QMainWindow):
 
             def _on_applied() -> None:
                 self.artnet.configure_from_show(self.engine.show)
+                self.auto_num_chk.setChecked(self.engine.show.settings.auto_number_cues)
                 root = self._show_path.parent if self._show_path else None
                 self.audio_inspector.bind_show(self.engine.show, project_root=root)
                 sel = self._selected_cue()
@@ -2376,15 +2381,22 @@ class ShowCueMainWindow(QMainWindow):
             self.cue_model.refresh_cue(c.id)
             self._commit_cue_inspector_undo(c, "Edit Light Cue")
 
-    def _on_record_light_cue(self, fixture_states: dict[str, Any], fade_ms: int, fade_curve: str) -> None:
+    def _on_record_light_cue(
+        self,
+        fixture_states: dict[str, Any],
+        fade_ms: int,
+        fade_curve: str,
+        custom_name: str = "",
+    ) -> None:
         if self.engine.show.settings.show_locked:
             self.show_lock_toast()
             return
         num = self.engine.show.next_cue_number()
         u = self.engine.show.unique_cue_name
+        cue_name = u(custom_name) if custom_name.strip() else u(f"Light Cue {num or 'New'}")
         cue = LightCue(
             number=num,
-            name=u(f"Light Cue {num or 'New'}"),
+            name=cue_name,
             fade_time_ms=int(fade_ms),
             fade_curve=str(fade_curve or "s_curve"),
             duration_ms=int(fade_ms),

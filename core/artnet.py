@@ -187,7 +187,7 @@ class ArtNetEngine:
         # Network & thread lifecycle
         self._sock: socket.socket | None = None
         self._interface_ip: str = "0.0.0.0"
-        self._targets: dict[int, str] = {0: "192.168.0.111"}
+        self._targets: dict[int, str] = {0: "192.168.0.123"}
         self._running = False
         self._thread: threading.Thread | None = None
         self._last_error: str | None = None
@@ -229,12 +229,12 @@ class ArtNetEngine:
                     self._profiles[str(cp["id"])] = dict(cp)
             self._interface_ip = show.settings.artnet_interface_ip or "0.0.0.0"
             parsed_targets: dict[int, str] = {}
-            for k, ip in (show.settings.artnet_targets or {"0": "192.168.0.111"}).items():
+            for k, ip in (show.settings.artnet_targets or {"0": "192.168.0.123"}).items():
                 try:
                     parsed_targets[int(k)] = str(ip)
                 except (TypeError, ValueError):
                     continue
-            self._targets = parsed_targets or {0: "192.168.0.111"}
+            self._targets = parsed_targets or {0: "192.168.0.123"}
 
             universes = {0}
             for fx in show.patch:
@@ -638,7 +638,7 @@ class ArtNetEngine:
                 seq = (self._sequences.get(uni, 0) % 255) + 1
                 self._sequences[uni] = seq
                 packet = build_artdmx_packet(uni, seq, payload)
-                target_ip = self._targets.get(uni, self._targets.get(0, "192.168.0.111"))
+                target_ip = self._targets.get(uni, self._targets.get(0, "192.168.0.123"))
 
                 if self._packet_sink is not None:
                     self._packet_sink(uni, packet, target_ip)
