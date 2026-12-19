@@ -1,7 +1,7 @@
-If macOS blocks "Start QCue.command" on a new computer, open Terminal inside the QCUE folder and run:
+If macOS blocks "Start QCue.command" or "Build QCue.command" on a new computer, open Terminal inside the QCUE folder and run:
 
-xattr -cr "Start QCue.command" setup_mac.sh start_mac.sh && chmod +x "Start QCue.command" setup_mac.sh start_mac.sh
+xattr -cr "Start QCue.command" "Build QCue.command" setup_mac.sh start_mac.sh build_mac_app.sh && chmod +x "Start QCue.command" "Build QCue.command" setup_mac.sh start_mac.sh build_mac_app.sh
 
 Or from any folder (drag the QCUE folder into Terminal to fill in its path):
 
-cd "/path/to/QCUE" && xattr -cr "Start QCue.command" setup_mac.sh start_mac.sh && chmod +x "Start QCue.command" setup_mac.sh start_mac.sh
+cd "/path/to/QCUE" && xattr -cr "Start QCue.command" "Build QCue.command" setup_mac.sh start_mac.sh build_mac_app.sh && chmod +x "Start QCue.command" "Build QCue.command" setup_mac.sh start_mac.sh build_mac_app.sh
