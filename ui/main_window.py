@@ -1336,7 +1336,11 @@ class ShowCueMainWindow(QMainWindow):
         esc.activated.connect(self._on_escape_pressed)
 
         QShortcut(QKeySequence("Ctrl+L"), self, activated=lambda: self.lock_btn.toggle())
-        QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_current_show)
+        save_sc = QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_current_show)
+        save_sc.setContext(Qt.ApplicationShortcut)
+        if sys.platform == "darwin":
+            ctrl_save_sc = QShortcut(QKeySequence("Meta+S"), self, activated=self.save_current_show)
+            ctrl_save_sc.setContext(Qt.ApplicationShortcut)
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo_stack.undo)
         QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.undo_stack.redo)
         QShortcut(QKeySequence("Ctrl+G"), self, activated=lambda: self._group_selected_cues(GroupMode.TIMELINE.value))
