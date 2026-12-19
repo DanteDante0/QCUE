@@ -1,6 +1,6 @@
 # QCue
 
-QCue is a cross-platform live show control application built with Python, PySide6, GStreamer, and Art-Net DMX. It runs on **macOS (Intel & Apple Silicon)** and **Linux Mint** for cue-based audio playback, video/image/text projection mapping, and theatrical lighting control.
+QCue is a cross-platform live show control application built with Python, PySide6, GStreamer, and Art-Net DMX. It runs on **macOS (Intel & Apple Silicon)**, **Windows**, and **Linux Mint** for cue-based audio playback, video/image/text projection mapping, and theatrical lighting control.
 
 ## Features
 
@@ -24,37 +24,54 @@ QCue is a cross-platform live show control application built with Python, PySide
   - Saved Shows manager on launch with root-folder autoscanning.
   - Timeline & Playlist Group cues, OSC cues, Start/Stop/Load/Goto/Wait/Memo cues, undo/redo stack, preflight checker, Show Lock, Audition mode, and smooth/hard Panic blackout.
 
+## OS Compatibility & Build Files
+
+Each standalone build script must be run on its target OS/architecture (PyInstaller does not cross-compile).
+
+| OS | Launcher | Build File | Underlying Script | Icon | Output |
+| --- | --- | --- | --- | --- | --- |
+| **macOS 12+ (Intel & Apple Silicon)** | `Start QCue MacOS.command` | `Build QCue.command` | `scripts/build_mac_app.sh` | `QCue pixel icon.icns` | `dist/QCue.app` |
+| **Windows** | `Start QCue Windows.bat` | `Build QCue Windows.bat` | `scripts/build_win_app.bat` | `QCue pixel icon.ico` | `dist\QCue\QCue.exe` |
+| **Linux Mint** | `Start ShowCue Linux.desktop` | `Build QCue Linux.sh` | `scripts/build_linux_app.sh` | `QCue pixel icon.png` | `dist/QCue/QCue` (+ `QCue.desktop`) |
+
 ## Quick Start (macOS 12+ Intel / Apple Silicon)
 
 1. Copy or clone this repository to your Mac:
    ```bash
    git clone https://github.com/DanteDante0/QCUE.git
    ```
-2. If macOS blocks the `.command` launchers on first run, run the whitelist command from [macOS_whitelist_command.txt](macOS_whitelist_command.txt):
+2. If macOS blocks the `.command` launchers on first run, run the whitelist command from [scripts/macOS_whitelist_command.txt](scripts/macOS_whitelist_command.txt):
    ```bash
-   xattr -cr "Start QCue.command" "Build QCue.command" setup_mac.sh start_mac.sh build_mac_app.sh && chmod +x "Start QCue.command" "Build QCue.command" setup_mac.sh start_mac.sh build_mac_app.sh
+   xattr -cr "Start QCue MacOS.command" "Build QCue.command" scripts/setup_mac.sh scripts/start_mac.sh scripts/build_mac_app.sh && chmod +x "Start QCue MacOS.command" "Build QCue.command" scripts/setup_mac.sh scripts/start_mac.sh scripts/build_mac_app.sh
    ```
-3. Double-click **`Start QCue.command`**. On the first run it will automatically:
+3. Double-click **`Start QCue MacOS.command`**. On the first run it will automatically:
    - Check for and install **Homebrew** if missing
-   - Run `setup_mac.sh` to install `python@3.12`, `gstreamer`, `pygobject3`, `ffmpeg`, create `.venv`, and install `requirements.txt`
-   - Launch QCue via `start_mac.sh`
+   - Run `scripts/setup_mac.sh` to install `python@3.12`, `gstreamer`, `pygobject3`, `ffmpeg`, create `.venv`, and install `requirements.txt`
+   - Launch QCue via `scripts/start_mac.sh`
 
 After first-time setup, QCue runs fully offline.
 
 ### Building a Standalone Offline `.app`
 
-Double-click **`Build QCue.command`** (or run `./build_mac_app.sh`) on the target Mac architecture. It uses PyInstaller to bundle Python, Qt, `fixtures/`, GStreamer plugins, and GI typelibs into `dist/QCue.app`.
+Double-click **`Build QCue.command`** (or run `./scripts/build_mac_app.sh`) on the target Mac architecture. It uses PyInstaller to bundle Python, Qt, `fixtures/`, GStreamer plugins, GI typelibs, and `QCue pixel icon.icns` into `dist/QCue.app`.
 
 - Build on an **Intel Mac** for Intel Macs, or on an **Apple Silicon Mac** for Apple Silicon Macs.
 - If copied to another Mac of the same architecture and blocked by Gatekeeper, run `xattr -cr QCue.app` once.
 
+## Quick Start (Windows)
+
+- Double-click **`Start QCue Windows.bat`** to set up (via `scripts/setup_win.bat`) and launch QCue.
+- Double-click **`Build QCue Windows.bat`** (or run `scripts\build_win_app.bat`) to build `dist\QCue\QCue.exe` with `QCue pixel icon.ico`.
+
 ## Quick Start (Linux Mint)
 
 ```bash
-chmod +x setup.sh start.sh
-./setup.sh
-./start.sh
+chmod +x scripts/setup.sh scripts/start.sh "Build QCue Linux.sh" scripts/build_linux_app.sh
+./scripts/setup.sh
+./scripts/start.sh
 ```
+
+To build a standalone binary, double-click **`Build QCue Linux.sh`** (or run `./scripts/build_linux_app.sh`), which outputs `dist/QCue/QCue` along with `QCue.desktop` using `QCue pixel icon.png`.
 
 ## Keyboard Shortcuts
 
