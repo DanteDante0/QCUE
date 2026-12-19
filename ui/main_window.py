@@ -1099,6 +1099,8 @@ class ShowCueMainWindow(QMainWindow):
         insp_layout = QVBoxLayout(inspector_frame)
         insp_layout.setContentsMargins(4, 4, 4, 4)
         self.inspector_tabs = QTabWidget()
+        self.inspector_tabs.setElideMode(Qt.ElideNone)
+        self.inspector_tabs.tabBar().setExpanding(False)
 
         self.basics_tab = self._build_basics_tab()
         self.audio_inspector = AudioInspectorWidget(self.audio, self)
@@ -1108,13 +1110,13 @@ class ShowCueMainWindow(QMainWindow):
         self.fade_inspector = self._build_fade_tab()
         self.osc_inspector = self._build_osc_tab()
 
-        self.inspector_tabs.addTab(self.basics_tab, "Basics & Triggers")
-        self.inspector_tabs.addTab(self.audio_inspector, "Audio & DSP")
-        self.inspector_tabs.addTab(self.surface_editor, "Video Surfaces")
-        self.inspector_tabs.addTab(self.light_inspector, "Lighting & Patch")
-        self.inspector_tabs.addTab(self.group_inspector, "Group Cue")
-        self.inspector_tabs.addTab(self.fade_inspector, "Fade Cue")
-        self.inspector_tabs.addTab(self.osc_inspector, "OSC Cue")
+        self.inspector_tabs.addTab(self.basics_tab, "Basics")
+        self.inspector_tabs.addTab(self.audio_inspector, "Audio")
+        self.inspector_tabs.addTab(self.surface_editor, "Video")
+        self.inspector_tabs.addTab(self.light_inspector, "Lighting")
+        self.inspector_tabs.addTab(self.group_inspector, "Groups")
+        self.inspector_tabs.addTab(self.fade_inspector, "Fade")
+        self.inspector_tabs.addTab(self.osc_inspector, "OSC")
 
         insp_layout.addWidget(self.inspector_tabs)
 
