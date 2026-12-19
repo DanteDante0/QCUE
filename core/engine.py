@@ -12,6 +12,7 @@ from core.artnet import ArtNetEngine
 from core.show_model import (
     AudioCue,
     BaseCue,
+    ChaseCue,
     CueState,
     DevampCue,
     FadeCue,
@@ -349,7 +350,10 @@ class CueEngine:
                     if self.get_state(child_id) == CueState.RUNNING:
                         self.pause_resume_cue(child_id)
             if self._artnet is not None and not self._audition_mode:
-                self._artnet.pause_cue(cue_id, now)
+                if isinstance(cue, ChaseCue):
+                    self._artnet.pause_chase_cue(cue_id, now)
+                else:
+                    self._artnet.pause_cue(cue_id, now)
             if self._audio is not None:
                 self._audio.pause_cue(cue_id)
             if self._video is not None:
@@ -363,7 +367,10 @@ class CueEngine:
                     if self.get_state(child_id) == CueState.PAUSED:
                         self.pause_resume_cue(child_id)
             if self._artnet is not None and not self._audition_mode:
-                self._artnet.resume_cue(cue_id, now)
+                if isinstance(cue, ChaseCue):
+                    self._artnet.resume_chase_cue(cue_id, now)
+                else:
+                    self._artnet.resume_cue(cue_id, now)
             if self._audio is not None:
                 self._audio.resume_cue(cue_id)
             if self._video is not None:
@@ -547,6 +554,18 @@ class CueEngine:
                     fade_curve=cue.fade_curve,
                     now_ns=now_ns,
                 )
+            self._stop_running_chases(exclude_id=cue.id, now_ns=now_ns)
+        elif isinstance(cue, ChaseCue):
+            self._stop_running_chases(exclude_id=cue.id, now_ns=now_ns)
+            if self._artnet is not None and not self._audition_mode:
+                self._artnet.trigger_chase_cue(
+                    cue.id,
+                    cue.steps,
+                    step_duration_ms=cue.step_duration_ms,
+                    crossfade_ms=cue.crossfade_ms,
+                    fade_curve=cue.fade_curve,
+                    now_ns=now_ns,
+                )
         elif isinstance(cue, AudioCue):
             if self._audio is not None:
                 self._audio.start_cue(cue, audition=self._audition_mode)
@@ -614,6 +633,18 @@ class CueEngine:
             "light",
         ):
             self._complete_cue(cue, rt, now_ns)
+
+    def _stop_running_chases(self, exclude_id: str | None = None, now_ns: int | None = None) -> None:
+        now = self._clock_ns() if now_ns is None else now_ns
+        for cid in list(self.active_cue_ids()):
+            if cid == exclude_id:
+                continue
+            c = self._show.get_cue(cid)
+            if isinstance(c, ChaseCue):
+                rt = self.get_runtime(cid)
+                rt.state = CueState.COMPLETED
+                self._emit_state(cid)
+                self.load_cue(cid)
 
     def _execute_fade_cue(self, cue: FadeCue) -> None:
         if not cue.target_cue_id:

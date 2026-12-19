@@ -49,6 +49,7 @@ from core.preflight import run_preflight, summarize_issues
 from core.show_model import (
     AudioCue,
     BaseCue,
+    ChaseCue,
     CueState,
     DevampCue,
     FadeCue,
@@ -990,6 +991,7 @@ class ShowCueMainWindow(QMainWindow):
             ("Image Cue", "image"),
             ("Text Cue", "text"),
             ("Light Cue", "light"),
+            ("Chase Cue", "chase"),
             ("Group Cue", "group"),
             ("Start Cue", "start"),
             ("Fade Cue", "fade"),
@@ -1166,6 +1168,8 @@ class ShowCueMainWindow(QMainWindow):
         self.light_inspector.show_modified.connect(self._on_light_show_modified)
         self.light_inspector.record_cue_requested.connect(self._on_record_light_cue)
         self.light_inspector.update_cue_requested.connect(self._on_update_light_cue)
+        self.light_inspector.record_chase_requested.connect(self._on_record_chase_cue)
+        self.light_inspector.update_chase_requested.connect(self._on_update_chase_cue)
         self.group_inspector.group_modified.connect(self._on_group_modified)
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
@@ -1458,7 +1462,7 @@ class ShowCueMainWindow(QMainWindow):
 
         self.audio_inspector.bind_cue(cue if isinstance(cue, (AudioCue, VideoCue)) else None)
         self.surface_editor.bind_cue(cue if isinstance(cue, (VideoCue, ImageCue, TextCue)) else None)
-        self.light_inspector.bind_cue(cue if isinstance(cue, LightCue) else None)
+        self.light_inspector.bind_cue(cue if isinstance(cue, (LightCue, ChaseCue)) else None)
         self.group_inspector.bind_cue(
             cue if isinstance(cue, GroupCue) else self.engine.show.parent_group_of(cue.id)
         )
@@ -1467,7 +1471,7 @@ class ShowCueMainWindow(QMainWindow):
             self.inspector_tabs.setCurrentWidget(self.audio_inspector)
         elif isinstance(cue, (VideoCue, ImageCue, TextCue)):
             self.inspector_tabs.setCurrentWidget(self.surface_editor)
-        elif isinstance(cue, LightCue):
+        elif isinstance(cue, (LightCue, ChaseCue)):
             self.inspector_tabs.setCurrentWidget(self.light_inspector)
         elif isinstance(cue, GroupCue):
             self.inspector_tabs.setCurrentWidget(self.group_inspector)
@@ -2339,6 +2343,7 @@ class ShowCueMainWindow(QMainWindow):
         u = self.engine.show.unique_cue_name
         builders = {
             "light": lambda: LightCue(number=num, name=u(f"Light Cue {num or 'New'}")),
+            "chase": lambda: ChaseCue(number=num, name=u(f"Chase {num or 'New'}")),
             "audio": lambda: AudioCue(number=num, name=u(f"Audio Cue {num or 'New'}")),
             "video": lambda: VideoCue(number=num, name=u(f"Video Cue {num or 'New'}")),
             "image": lambda: ImageCue(number=num, name=u(f"Image Cue {num or 'New'}")),
@@ -2573,6 +2578,52 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_model.refresh_cue(cue_obj.id)
         self._commit_cue_inspector_undo(cue_obj, "Update Light Cue")
         self.statusBar().showMessage(f"Updated Light Cue {cue_obj.number or cue_obj.name}", 2500)
+
+    def _on_record_chase_cue(
+        self,
+        steps: list[Any],
+        step_duration_ms: int,
+        crossfade_ms: int,
+        fade_curve: str,
+        custom_name: str = "",
+    ) -> None:
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        num = self.engine.show.next_cue_number()
+        u = self.engine.show.unique_cue_name
+        cue_name = u(custom_name) if custom_name.strip() else u(f"Chase {num or 'New'}")
+        cue = ChaseCue(
+            number=num,
+            name=cue_name,
+            step_duration_ms=max(50, int(step_duration_ms)),
+            crossfade_ms=max(0, int(crossfade_ms)),
+            fade_curve=str(fade_curve or "linear"),
+            duration_ms=0,
+            steps=copy.deepcopy(list(steps)),
+        )
+        st = self.engine.show.settings
+        cue.follow_mode = st.default_follow_by_type.get("chase", st.default_follow_mode)
+        sel = self._selected_cue()
+        insert_pos = len(self.engine.show.cues)
+        if sel is not None:
+            for i, c in enumerate(self.engine.show.cues):
+                if c.id == sel.id:
+                    insert_pos = i + 1
+                    break
+        self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, insert_pos))
+        row = self.cue_model.row_for_cue(cue.id)
+        if row >= 0:
+            self.cue_table.selectRow(row)
+            self._sync_inspector_to_cue(cue)
+        self.statusBar().showMessage(f"Recorded Chase Cue {cue.number or cue.name}", 2500)
+
+    def _on_update_chase_cue(self, cue_obj: object) -> None:
+        if not isinstance(cue_obj, ChaseCue):
+            return
+        self.cue_model.refresh_cue(cue_obj.id)
+        self._commit_cue_inspector_undo(cue_obj, "Update Chase Cue")
+        self.statusBar().showMessage(f"Updated Chase Cue {cue_obj.number or cue_obj.name}", 2500)
 
     def _capture_patch_snapshot(self) -> dict[str, Any]:
         s = self.engine.show

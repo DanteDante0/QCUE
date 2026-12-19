@@ -149,6 +149,19 @@ class _ActiveLightCue:
     paused_elapsed_ns: int = 0
 
 
+@dataclass
+class _ActiveChaseCue:
+    cue_id: str
+    started_ns: int
+    step_duration_ms: int
+    crossfade_ms: int
+    fade_curve: str
+    steps: list[dict[str, dict[str, Any]]]
+    order_seq: int = 0
+    paused: bool = False
+    paused_elapsed_ns: int = 0
+
+
 class ArtNetEngine:
     """40Hz multi-universe Art-Net DMX output engine with HTP/LTP and virtual dimmers."""
 
@@ -171,6 +184,7 @@ class ArtNetEngine:
 
         # Lighting arbitration layers
         self._active_cues: dict[str, _ActiveLightCue] = {}
+        self._active_chases: dict[str, _ActiveChaseCue] = {}
         self._ltp_order_counter = 0
         self._live_overrides: dict[str, dict[str, Any]] = {}
         self._locate_channels: set[int] = set()
@@ -348,6 +362,7 @@ class ArtNetEngine:
             self._panic_dimmer_scale = 1.0
             self._ltp_order_counter += 1
             snapshot = self._snapshot_current_channels()
+            self._active_chases.clear()
             self._active_cues[cue_id] = _ActiveLightCue(
                 cue_id=cue_id,
                 started_ns=now,
@@ -377,9 +392,54 @@ class ArtNetEngine:
                 cue.paused = False
 
     def stop_cue(self, cue_id: str) -> None:
-        """Remove a LightCue from active output arbitration."""
+        """Remove a LightCue or ChaseCue from active output arbitration."""
         with self._lock:
             self._active_cues.pop(cue_id, None)
+            self._active_chases.pop(cue_id, None)
+
+    def trigger_chase_cue(
+        self,
+        cue_id: str,
+        steps: list[dict[str, dict[str, Any]]],
+        step_duration_ms: int = 1000,
+        crossfade_ms: int = 250,
+        fade_curve: str = FadeCurve.LINEAR.value,
+        now_ns: int | None = None,
+    ) -> None:
+        """Start a looping ChaseCue into the 40Hz Art-Net arbitration engine."""
+        if not steps:
+            return
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            self._panic_active = False
+            self._panic_dimmer_scale = 1.0
+            self._ltp_order_counter += 1
+            self._active_chases.clear()
+            self._active_chases[cue_id] = _ActiveChaseCue(
+                cue_id=cue_id,
+                started_ns=now,
+                step_duration_ms=max(20, int(step_duration_ms)),
+                crossfade_ms=max(0, int(crossfade_ms)),
+                fade_curve=fade_curve,
+                steps=[{str(k): dict(v) for k, v in st.items()} for st in steps],
+                order_seq=self._ltp_order_counter,
+            )
+
+    def pause_chase_cue(self, cue_id: str, now_ns: int | None = None) -> None:
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            ch = self._active_chases.get(cue_id)
+            if ch and not ch.paused:
+                ch.paused = True
+                ch.paused_elapsed_ns = max(0, now - ch.started_ns)
+
+    def resume_chase_cue(self, cue_id: str, now_ns: int | None = None) -> None:
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            ch = self._active_chases.get(cue_id)
+            if ch and ch.paused:
+                ch.started_ns = now - ch.paused_elapsed_ns
+                ch.paused = False
 
     def panic_fade(self, duration_ms: int = 1500, now_ns: int | None = None) -> None:
         """Fade ONLY dimmer/intensity channels to 0 while holding Pan/Tilt/Color stationary."""
@@ -424,6 +484,7 @@ class ArtNetEngine:
             for cue in self._active_cues.values():
                 for st in cue.target_states.values():
                     st["dimmer"] = 0
+            self._active_chases.clear()
             self.evaluate_frame()
 
     def get_universe_snapshot(self, universe: int = 0) -> bytes:
@@ -554,9 +615,22 @@ class ArtNetEngine:
                     if dim_slot is not None:
                         start_dim = cue.start_channel_values.get((uni, dim_slot), 0)
                     else:
-                        start_dim = 0
+                        has_lit_color = any(
+                            cue.start_channel_values.get((uni, base + int(c.get("offset", 0))), 0) > 0
+                            for c in profile.get("channels", [])
+                            if c.get("role") in COLOR_ROLES
+                        )
+                        start_dim = 255 if has_lit_color else 0
                     val = int(round(ease_value(start_dim, target_dim, progress, cue.fade_curve)))
                     htp_dimmer = max(htp_dimmer, val)
+
+                for ch in self._active_chases.values():
+                    st_a, st_b, prog, curve = self._eval_chase_pair(ch, now, ch_key)
+                    if st_a is not None or st_b is not None:
+                        d_a = int((st_a or {}).get("dimmer", 0) or 0)
+                        d_b = int((st_b or {}).get("dimmer", d_a) or 0)
+                        has_dimmer_value = True
+                        htp_dimmer = max(htp_dimmer, int(round(ease_value(d_a, d_b, prog, curve))))
 
                 if ch_key in self._live_overrides and self._live_overrides[ch_key].get("dimmer") is not None:
                     htp_dimmer = max(htp_dimmer, max(0, min(255, int(self._live_overrides[ch_key]["dimmer"]))))
@@ -592,6 +666,18 @@ class ArtNetEngine:
                         start_v = cue.start_channel_values.get((uni, idx), default_val)
                         ltp_val = int(round(ease_value(start_v, target_v, progress, cue.fade_curve)))
 
+                    for ch in sorted(self._active_chases.values(), key=lambda c: c.order_seq):
+                        st_a, st_b, prog, curve = self._eval_chase_pair(ch, now, ch_key)
+                        if st_a is None and st_b is None:
+                            continue
+                        va = self._extract_target_role_value(st_a, role, offset) if st_a else None
+                        vb = self._extract_target_role_value(st_b, role, offset) if st_b else None
+                        if va is None and vb is None:
+                            continue
+                        sv = default_val if va is None else va
+                        tv = sv if vb is None else vb
+                        ltp_val = int(round(ease_value(sv, tv, prog, curve)))
+
                     if ch_key in self._live_overrides:
                         ov = self._extract_target_role_value(self._live_overrides[ch_key], role, offset)
                         if ov is not None:
@@ -614,6 +700,27 @@ class ArtNetEngine:
                     buf[idx] = max(0, min(255, final_v))
 
             return self._universes
+
+    def _eval_chase_pair(
+        self, ch: _ActiveChaseCue, now_ns: int, ch_key: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, float, str]:
+        n = len(ch.steps)
+        if n == 0:
+            return None, None, 0.0, ch.fade_curve
+        elapsed_ns = ch.paused_elapsed_ns if ch.paused else max(0, now_ns - ch.started_ns)
+        elapsed_ms = elapsed_ns / 1_000_000.0
+        hold = max(1, ch.step_duration_ms)
+        xfade = max(0, ch.crossfade_ms)
+        cycle = hold + xfade
+        step_idx = int(elapsed_ms // cycle) % n
+        in_step = elapsed_ms % cycle
+        st_a = ch.steps[step_idx].get(ch_key)
+        if xfade <= 0 or in_step < hold or n == 1:
+            return st_a, st_a, 0.0, ch.fade_curve
+        next_idx = (step_idx + 1) % n
+        st_b = ch.steps[next_idx].get(ch_key)
+        prog = min(1.0, (in_step - hold) / xfade)
+        return st_a, st_b, prog, ch.fade_curve
 
     def _cue_progress(self, cue: _ActiveLightCue, now_ns: int) -> float:
         if cue.fade_time_ms <= 0:

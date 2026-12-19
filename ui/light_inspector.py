@@ -50,7 +50,7 @@ from core.artnet import (
     ArtNetEngine,
     hsv_to_rgbwauv,
 )
-from core.show_model import FixtureGroup, LightCue, PatchedFixture, Show, StageZone
+from core.show_model import ChaseCue, FadeCurve, FixtureGroup, LightCue, PatchedFixture, Show, StageZone
 from ui.slider_utils import enable_right_click_reset, make_toggle_button
 
 
@@ -428,12 +428,17 @@ class LightInspectorWidget(QWidget):
     show_modified = Signal()
     record_cue_requested = Signal(dict, int, str, str)  # fixture_states, fade_time_ms, fade_curve, custom_name
     update_cue_requested = Signal(object)  # LightCue
+    record_chase_requested = Signal(list, int, int, str, str)  # steps, step_dur_ms, xfade_ms, curve, custom_name
+    update_chase_requested = Signal(object)  # ChaseCue
 
     def __init__(self, artnet: ArtNetEngine, parent=None) -> None:
         super().__init__(parent)
         self._artnet = artnet
         self._show: Show | None = None
         self._cue: LightCue | None = None
+        self._chase_cue: ChaseCue | None = None
+        self._chase_steps: list[dict[str, dict[str, Any]]] = []
+        self._chase_dirty = False
         self._selected_channels: list[int] = []
         self._updating_ui = False
         self._locked = False
@@ -555,18 +560,8 @@ class LightInspectorWidget(QWidget):
         self.group_members_label = QLabel("Assigned Fixtures:")
         self.group_members_list = QListWidget()
         self.group_members_list.setMinimumWidth(120)
-        mem_btns = QHBoxLayout()
-        self.assign_sel_btn = QPushButton("+ Sel")
-        self.assign_sel_btn.setToolTip("Assign selected patched fixture(s) to this group")
-        self.unassign_btn = QPushButton("- Rem")
-        self.unassign_btn.setToolTip("Remove selected member from this group")
-        self.select_group_btn = QPushButton("Select All")
-        for b in (self.assign_sel_btn, self.unassign_btn, self.select_group_btn):
-            b.setMinimumWidth(44)
-            mem_btns.addWidget(b)
         grp_right.addWidget(self.group_members_label)
         grp_right.addWidget(self.group_members_list, 1)
-        grp_right.addLayout(mem_btns)
 
         grp_check_col = QVBoxLayout()
         grp_check_col.addWidget(QLabel("Membership:"))
@@ -577,8 +572,69 @@ class LightInspectorWidget(QWidget):
         grp_main.addLayout(grp_left, 1)
         grp_main.addLayout(grp_right, 1)
         grp_main.addLayout(grp_check_col, 1)
+        self.left_tabs = left_tabs
         left_tabs.addTab(grp_tab, "Fixture Groups")
         left_tabs.addTab(patch_tab, "Patch Fixtures")
+
+        # Tab C: Chase Effects Builder (up to 100 steps)
+        chase_tab = QWidget()
+        chase_main = QHBoxLayout(chase_tab)
+        chase_main.setContentsMargins(6, 6, 6, 6)
+        chase_left = QVBoxLayout()
+        self.chase_steps_list = QListWidget()
+        chase_step_btns = QHBoxLayout()
+        self.chase_add_step_btn = QPushButton("+ Add Step")
+        self.chase_add_step_btn.setToolTip("Capture current active/edited lighting look as a chase step (max 100)")
+        self.chase_upd_step_btn = QPushButton("Upd Step")
+        self.chase_upd_step_btn.setToolTip("Overwrite selected step with current lighting look")
+        self.chase_rem_step_btn = QPushButton("- Rem")
+        self.chase_clear_steps_btn = QPushButton("Clear")
+        for cb in (self.chase_add_step_btn, self.chase_upd_step_btn, self.chase_rem_step_btn, self.chase_clear_steps_btn):
+            chase_step_btns.addWidget(cb)
+        chase_left.addWidget(QLabel("Chase Steps (max 100):"))
+        chase_left.addWidget(self.chase_steps_list, 1)
+        chase_left.addLayout(chase_step_btns)
+
+        chase_right = QVBoxLayout()
+        chase_form = QFormLayout()
+        self.chase_step_dur_spin = QSpinBox()
+        self.chase_step_dur_spin.setRange(20, 60000)
+        self.chase_step_dur_spin.setSingleStep(100)
+        self.chase_step_dur_spin.setValue(1000)
+        self.chase_step_dur_spin.setSuffix(" ms")
+        self.chase_xfade_spin = QSpinBox()
+        self.chase_xfade_spin.setRange(0, 30000)
+        self.chase_xfade_spin.setSingleStep(50)
+        self.chase_xfade_spin.setValue(250)
+        self.chase_xfade_spin.setSuffix(" ms")
+        self.chase_xfade_spin.setToolTip("Crossfade time between steps (0 ms = instant snap)")
+        chase_form.addRow("Step Dur:", self.chase_step_dur_spin)
+        chase_form.addRow("Crossfade:", self.chase_xfade_spin)
+        chase_right.addLayout(chase_form)
+
+        self.chase_name_edit = QLineEdit()
+        self.chase_name_edit.setPlaceholderText("Optional chase name...")
+        chase_right.addWidget(self.chase_name_edit)
+
+        self.record_chase_btn = QPushButton("● Record Chase")
+        self.record_chase_btn.setStyleSheet(
+            "QPushButton { background-color: #B91C1C; color: #FFFFFF; border: 1px solid #FF3B30; "
+            "border-radius: 4px; padding: 6px 10px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #DC2626; }"
+        )
+        self.update_chase_btn = QPushButton("Update Chase")
+        self.update_chase_btn.setEnabled(False)
+        self.update_chase_btn.setStyleSheet(
+            "QPushButton:enabled { background-color: #1E5631; color: #E6ECE8; border: 1px solid #50C878; font-weight: 700; }"
+            "QPushButton:disabled { color: #55635A; }"
+        )
+        chase_right.addWidget(self.record_chase_btn)
+        chase_right.addWidget(self.update_chase_btn)
+        chase_right.addStretch(1)
+
+        chase_main.addLayout(chase_left, 3)
+        chase_main.addLayout(chase_right, 2)
+        left_tabs.addTab(chase_tab, "Chases")
         left_tabs.setCurrentIndex(0)
 
         root.addWidget(left_tabs, 4)
@@ -733,10 +789,16 @@ class LightInspectorWidget(QWidget):
         self.new_group_btn.clicked.connect(self._create_group)
         self.rename_group_btn.clicked.connect(self._rename_group)
         self.del_group_btn.clicked.connect(self._delete_group)
-        self.assign_sel_btn.clicked.connect(self._assign_selected_to_group)
-        self.unassign_btn.clicked.connect(self._remove_member_from_group)
-        self.select_group_btn.clicked.connect(self._select_group_fixtures)
         self.quick_add_grp_btn.clicked.connect(self._quick_add_selected_to_group)
+        self.chase_add_step_btn.clicked.connect(self._chase_add_step)
+        self.chase_upd_step_btn.clicked.connect(self._chase_update_step)
+        self.chase_rem_step_btn.clicked.connect(self._chase_remove_step)
+        self.chase_clear_steps_btn.clicked.connect(self._chase_clear_steps)
+        self.chase_steps_list.currentRowChanged.connect(self._chase_preview_step)
+        self.chase_step_dur_spin.valueChanged.connect(self._mark_chase_dirty)
+        self.chase_xfade_spin.valueChanged.connect(self._mark_chase_dirty)
+        self.record_chase_btn.clicked.connect(self._on_record_chase_clicked)
+        self.update_chase_btn.clicked.connect(self._on_update_chase_clicked)
         self.quick_rem_grp_btn.clicked.connect(self._quick_remove_selected_from_group)
         self.quick_new_grp_btn.clicked.connect(self._create_group)
         self.group_checklist.itemChanged.connect(self._on_group_checklist_changed)
@@ -889,8 +951,6 @@ class LightInspectorWidget(QWidget):
             self.new_group_btn,
             self.rename_group_btn,
             self.del_group_btn,
-            self.assign_sel_btn,
-            self.unassign_btn,
             self.fade_ms_spin,
             self.curve_combo,
         ):
@@ -909,20 +969,116 @@ class LightInspectorWidget(QWidget):
         self._refresh_favorite_colors()
         self._compute_next_free_address()
 
-    def bind_cue(self, cue: LightCue | None) -> None:
-        self._cue = cue
+    def bind_cue(self, cue: LightCue | ChaseCue | None) -> None:
+        self._cue = cue if isinstance(cue, LightCue) else None
+        self._chase_cue = cue if isinstance(cue, ChaseCue) else None
         self._cue_dirty = False
+        self._chase_dirty = False
         self.update_cue_btn.setEnabled(False)
+        self.update_chase_btn.setEnabled(False)
         self._updating_ui = True
         try:
-            if cue is not None:
+            if isinstance(cue, LightCue):
                 self.fade_ms_spin.setValue(cue.fade_time_ms)
                 idx = self.curve_combo.findText(cue.fade_curve)
                 if idx >= 0:
                     self.curve_combo.setCurrentIndex(idx)
+            elif isinstance(cue, ChaseCue):
+                self._chase_steps = [{str(k): dict(v) for k, v in st.items()} for st in cue.steps]
+                self.chase_step_dur_spin.setValue(int(cue.step_duration_ms))
+                self.chase_xfade_spin.setValue(int(cue.crossfade_ms))
+                self._refresh_chase_steps_list()
+                self.left_tabs.setCurrentIndex(2)
             self._load_selected_fixture_into_controls()
         finally:
             self._updating_ui = False
+
+    def _refresh_chase_steps_list(self) -> None:
+        cur = self.chase_steps_list.currentRow()
+        self.chase_steps_list.blockSignals(True)
+        self.chase_steps_list.clear()
+        for idx, st in enumerate(self._chase_steps):
+            self.chase_steps_list.addItem(f"Step {idx + 1} ({len(st)} ch)")
+        if self._chase_steps:
+            self.chase_steps_list.setCurrentRow(max(0, min(cur, len(self._chase_steps) - 1)))
+        self.chase_steps_list.blockSignals(False)
+
+    def _mark_chase_dirty(self) -> None:
+        if not self._updating_ui and self._chase_cue is not None and not self._locked:
+            self._chase_dirty = True
+            self.update_chase_btn.setEnabled(True)
+
+    def _chase_add_step(self) -> None:
+        if self._locked or len(self._chase_steps) >= 100:
+            return
+        states = self._snapshot_active_fixture_states()
+        if not states:
+            return
+        self._chase_steps.append(states)
+        self._refresh_chase_steps_list()
+        self.chase_steps_list.setCurrentRow(len(self._chase_steps) - 1)
+        self._mark_chase_dirty()
+
+    def _chase_update_step(self) -> None:
+        row = self.chase_steps_list.currentRow()
+        if self._locked or not (0 <= row < len(self._chase_steps)):
+            return
+        states = self._snapshot_active_fixture_states()
+        if not states:
+            return
+        self._chase_steps[row] = states
+        self._refresh_chase_steps_list()
+        self.chase_steps_list.setCurrentRow(row)
+        self._mark_chase_dirty()
+
+    def _chase_remove_step(self) -> None:
+        row = self.chase_steps_list.currentRow()
+        if self._locked or not (0 <= row < len(self._chase_steps)):
+            return
+        self._chase_steps.pop(row)
+        self._refresh_chase_steps_list()
+        self._mark_chase_dirty()
+
+    def _chase_clear_steps(self) -> None:
+        if self._locked:
+            return
+        self._chase_steps.clear()
+        self._refresh_chase_steps_list()
+        self._mark_chase_dirty()
+
+    def _chase_preview_step(self, row: int) -> None:
+        if not (0 <= row < len(self._chase_steps)):
+            return
+        for ch_key, st in self._chase_steps[row].items():
+            try:
+                self._artnet.set_live_override(int(ch_key), dict(st))
+            except ValueError:
+                continue
+
+    def _on_record_chase_clicked(self) -> None:
+        if self._locked or not self._chase_steps:
+            return
+        steps_copy = [{str(k): dict(v) for k, v in st.items()} for st in self._chase_steps]
+        cname = self.chase_name_edit.text().strip()
+        self.record_chase_requested.emit(
+            steps_copy,
+            self.chase_step_dur_spin.value(),
+            self.chase_xfade_spin.value(),
+            self.curve_combo.currentText(),
+            cname,
+        )
+        self.chase_name_edit.clear()
+
+    def _on_update_chase_clicked(self) -> None:
+        if self._chase_cue is None or self._locked or not self._chase_steps:
+            return
+        self._chase_cue.steps = [{str(k): dict(v) for k, v in st.items()} for st in self._chase_steps]
+        self._chase_cue.step_duration_ms = self.chase_step_dur_spin.value()
+        self._chase_cue.crossfade_ms = self.chase_xfade_spin.value()
+        self._chase_cue.fade_curve = self.curve_combo.currentText()
+        self._chase_dirty = False
+        self.update_chase_btn.setEnabled(False)
+        self.update_chase_requested.emit(self._chase_cue)
 
     def _create_custom_profile(self) -> None:
         if self._locked:

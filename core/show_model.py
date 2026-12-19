@@ -322,6 +322,19 @@ class LightCue(BaseCue):
 
 
 @dataclass
+class ChaseCue(BaseCue):
+    """Looping multi-step Art-Net DMX chase cue with configurable step duration and crossfade."""
+
+    type: str = "chase"
+    color: str = "#7C3AED"
+    duration_ms: int = 0
+    step_duration_ms: int = 1000
+    crossfade_ms: int = 250
+    fade_curve: str = FadeCurve.LINEAR.value
+    steps: list[dict[str, dict[str, Any]]] = field(default_factory=list)
+
+
+@dataclass
 class GroupCue(BaseCue):
     """Container cue grouping child cue UUIDs under Timeline or Playlist execution mode."""
 
@@ -425,6 +438,7 @@ CUE_CLASS_BY_TYPE: dict[str, type[BaseCue]] = {
     "image": ImageCue,
     "text": TextCue,
     "light": LightCue,
+    "chase": ChaseCue,
     "group": GroupCue,
     "start": StartCue,
     "fade": FadeCue,
