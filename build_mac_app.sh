@@ -57,7 +57,6 @@ EOF
 
 ADD_DATA_ARGS=(
     "--add-data" "fixtures:fixtures"
-    "--add-data" "VERSION:."
 )
 if [ -d "${BREW_PREFIX}/lib/girepository-1.0" ]; then
     ADD_DATA_ARGS+=("--add-data" "${BREW_PREFIX}/lib/girepository-1.0:girepository-1.0")

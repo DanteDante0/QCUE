@@ -3,7 +3,10 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-VERSION="$(tr -d '[:space:]' < VERSION)"
+VERSION="0.1.0"
+if [ -f VERSION ]; then
+    VERSION="$(tr -d '[:space:]' < VERSION)"
+fi
 OUT_DIR="$SCRIPT_DIR/dist"
 ARCHIVE_NAME="QCue-v${VERSION}.zip"
 STAGE_ROOT="$(mktemp -d)"
