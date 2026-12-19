@@ -164,10 +164,20 @@ class SavedShowsDialog(QDialog):
         btn_row = QHBoxLayout()
         self.open_btn = QPushButton("Open Selected")
         self.open_btn.setDefault(True)
+        self.open_btn.setStyleSheet(
+            "QPushButton:enabled { background-color: #16A34A; color: #FFFFFF; border: 1px solid #4ADE80; font-weight: 700; }"
+            "QPushButton:enabled:hover { background-color: #22C55E; }"
+            "QPushButton:disabled { color: #55635A; }"
+        )
         self.new_btn = QPushButton("New Show")
         self.browse_btn = QPushButton("Browse...")
         self.remove_btn = QPushButton("Remove")
-        for b in (self.open_btn, self.new_btn, self.browse_btn, self.remove_btn):
+        self.remove_btn.setStyleSheet(
+            "QPushButton:enabled { background-color: #3D1212; color: #FCA5A5; border: 1px solid #B91C1C; }"
+            "QPushButton:enabled:hover { background-color: #5C1A1A; border-color: #EF4444; }"
+            "QPushButton:disabled { color: #55635A; }"
+        )
+        for b in (self.remove_btn, self.new_btn, self.browse_btn, self.open_btn):
             btn_row.addWidget(b)
         layout.addLayout(btn_row)
 
