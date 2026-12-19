@@ -1080,30 +1080,43 @@ class LightInspectorWidget(QWidget):
         if self._default_chase_id and not any(t.id == self._default_chase_id for t in targets):
             self._default_chase_id = None
 
-        self.chase_target_combo.blockSignals(True)
-        self.chase_target_combo.clear()
+        new_items: list[tuple[str, str | None]] = []
         for t in targets:
             if isinstance(t, ChasePreset):
                 lbl = f"{t.name} ({len(t.steps)} steps)"
             else:
                 lbl = f"[Cue {t.number}] {t.name}" if t.number else f"[Cue] {t.name}"
-            self.chase_target_combo.addItem(lbl, t.id)
-        if not targets:
-            self.chase_target_combo.addItem("(Empty Library)", None)
+            new_items.append((lbl, t.id))
+        if not new_items:
+            new_items.append(("(Empty Library)", None))
+
+        existing_items = [
+            (self.chase_target_combo.itemText(i), self.chase_target_combo.itemData(i))
+            for i in range(self.chase_target_combo.count())
+        ]
+        if select_id is None and new_items == existing_items:
+            return
+
+        self.chase_target_combo.blockSignals(True)
+        self.chase_target_combo.clear()
+        for lbl, tid in new_items:
+            self.chase_target_combo.addItem(lbl, tid)
 
         target_idx = 0
         if not targets:
             target_idx = 0
-        elif len(targets) == 1 and select_id is None and prev_id is None:
-            target_idx = 0
         elif select_id is not None:
             idx = self.chase_target_combo.findData(select_id)
             target_idx = idx if idx >= 0 else 0
-        elif self._default_chase_id:
-            idx = self.chase_target_combo.findData(self._default_chase_id)
-            target_idx = idx if idx >= 0 else 0
         elif prev_id:
             idx = self.chase_target_combo.findData(prev_id)
+            if idx >= 0:
+                target_idx = idx
+            elif self._default_chase_id:
+                d_idx = self.chase_target_combo.findData(self._default_chase_id)
+                target_idx = d_idx if d_idx >= 0 else 0
+        elif self._default_chase_id:
+            idx = self.chase_target_combo.findData(self._default_chase_id)
             target_idx = idx if idx >= 0 else 0
 
         self.chase_target_combo.setCurrentIndex(target_idx)
