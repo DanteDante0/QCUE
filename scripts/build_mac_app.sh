@@ -60,6 +60,11 @@ EOF
 ADD_DATA_ARGS=(
     "--add-data" "$(pwd)/fixtures:fixtures"
 )
+ICON_ARGS=()
+if [ -f "$(pwd)/QCue pixel icon.icns" ]; then
+    cp "$(pwd)/QCue pixel icon.icns" "$STAGE_DIR/QCue.icns"
+    ICON_ARGS+=("--icon" "$STAGE_DIR/QCue.icns")
+fi
 if [ -d "${BREW_PREFIX}/lib/girepository-1.0" ]; then
     ADD_DATA_ARGS+=("--add-data" "${BREW_PREFIX}/lib/girepository-1.0:girepository-1.0")
 fi
@@ -102,6 +107,7 @@ pyinstaller \
     --exclude-module PySide6.QtWebEngineWidgets \
     --exclude-module PySide6.QtPdf \
     --exclude-module PySide6.QtPdfWidgets \
+    "${ICON_ARGS[@]}" \
     "${ADD_DATA_ARGS[@]}" \
     "$(pwd)/main.py"
 
