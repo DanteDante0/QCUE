@@ -24,9 +24,11 @@ if ! python3 -c "import PyInstaller" >/dev/null 2>&1; then
     pip install pyinstaller
 fi
 
-HOOK_DIR="$(mktemp -d)"
-trap 'rm -rf "$HOOK_DIR"' EXIT
-HOOK_FILE="$HOOK_DIR/qcue_rthook.py"
+# Build on a native APFS temp directory so exFAT AppleDouble (._*) files
+# cannot corrupt PyInstaller cleanup, framework symlinks, or codesign.
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+HOOK_FILE="$STAGE_DIR/qcue_rthook.py"
 
 cat > "$HOOK_FILE" <<'EOF'
 import os
@@ -56,7 +58,7 @@ os.environ.setdefault("GST_DEBUG", "1")
 EOF
 
 ADD_DATA_ARGS=(
-    "--add-data" "fixtures:fixtures"
+    "--add-data" "$(pwd)/fixtures:fixtures"
 )
 if [ -d "${BREW_PREFIX}/lib/girepository-1.0" ]; then
     ADD_DATA_ARGS+=("--add-data" "${BREW_PREFIX}/lib/girepository-1.0:girepository-1.0")
@@ -65,7 +67,7 @@ fi
 # Stage GStreamer plugins WITHOUT GTK3/GTK4/Qt/Validate plugins, which load
 # conflicting Objective-C/GUI frameworks and crash libqcocoa.dylib at startup.
 if [ -d "${BREW_PREFIX}/lib/gstreamer-1.0" ]; then
-    GST_STAGE="$HOOK_DIR/gstreamer-1.0"
+    GST_STAGE="$STAGE_DIR/gstreamer-1.0"
     mkdir -p "$GST_STAGE"
     rsync -a \
         --exclude='libgstgtk*.dylib' \
@@ -76,14 +78,18 @@ if [ -d "${BREW_PREFIX}/lib/gstreamer-1.0" ]; then
     ADD_DATA_ARGS+=("--add-data" "${GST_STAGE}:gstreamer-1.0")
 fi
 
-echo "=== Building standalone QCue.app for $(uname -m) ==="
-rm -rf build dist/QCue dist/QCue.app
+echo "=== Building standalone QCue.app for $(uname -m) (staging on APFS) ==="
 pyinstaller \
     --noconfirm \
     --clean \
     --windowed \
     --name "QCue" \
+    --workpath "$STAGE_DIR/work" \
+    --distpath "$STAGE_DIR/dist" \
+    --specpath "$STAGE_DIR" \
     --runtime-hook "$HOOK_FILE" \
+    --hidden-import ui.main_window \
+    --hidden-import ui.theme \
     --hidden-import gi \
     --hidden-import gi.repository.Gst \
     --hidden-import gi.repository.GLib \
@@ -97,15 +103,24 @@ pyinstaller \
     --exclude-module PySide6.QtPdf \
     --exclude-module PySide6.QtPdfWidgets \
     "${ADD_DATA_ARGS[@]}" \
-    main.py
+    "$(pwd)/main.py"
 
-echo "=== Cleaning AppleDouble metadata & re-signing QCue.app ==="
-rm -f dist/QCue.app/Contents/Frameworks/gst_plugins/libgstgtk*.dylib \
-      dist/QCue.app/Contents/Frameworks/gst_plugins/libgstqt*.dylib \
-      dist/QCue.app/Contents/Frameworks/gst_plugins/libgstvalidate*.dylib
-find dist/QCue.app -name '._*' -delete 2>/dev/null || true
-xattr -cr dist/QCue.app 2>/dev/null || true
-codesign -s - --force --deep dist/QCue.app 2>/dev/null || true
+APP_PATH="$STAGE_DIR/dist/QCue.app"
+echo "=== Removing conflicting GTK/Qt/Validate plugins & re-signing on APFS ==="
+rm -f "$APP_PATH"/Contents/Frameworks/gst_plugins/libgstgtk*.dylib \
+      "$APP_PATH"/Contents/Frameworks/gst_plugins/libgstqt*.dylib \
+      "$APP_PATH"/Contents/Frameworks/gst_plugins/libgstvalidate*.dylib \
+      "$APP_PATH"/Contents/Frameworks/libgtk-3*.dylib \
+      "$APP_PATH"/Contents/Frameworks/libgtk-4*.dylib
+find "$APP_PATH" -name '._*' -delete 2>/dev/null || true
+xattr -cr "$APP_PATH" 2>/dev/null || true
+codesign -s - --force --deep "$APP_PATH"
+
+mkdir -p dist
+rm -rf dist/QCue dist/QCue.app
+export COPYFILE_DISABLE=1
+cp -R "$APP_PATH" dist/QCue.app
 
 echo "=== Built dist/QCue.app ($(uname -m)) ==="
-echo "If copied to another Mac and blocked by Gatekeeper, run: xattr -cr QCue.app"
+echo "Tip: if installing directly on this Mac, drag dist/QCue.app to /Applications."
+echo "If copied across an exFAT drive or another Mac, run: xattr -cr /Applications/QCue.app"

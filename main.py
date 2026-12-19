@@ -14,9 +14,6 @@ os.environ.setdefault("GST_DEBUG", "1")
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from ui.main_window import SavedShowsDialog, ShowCueMainWindow, _load_recent_shows
-from ui.theme import BOOTH_QSS
-
 
 def read_version() -> str:
     """Read semantic version from VERSION file."""
@@ -56,8 +53,11 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv if argv is None else [sys.argv[0], *argv])
     app.setApplicationName("QCue")
     app.setApplicationVersion(read_version())
+    from ui.theme import BOOTH_QSS
     app.setStyleSheet(BOOTH_QSS)
     install_excepthook()
+
+    from ui.main_window import SavedShowsDialog, ShowCueMainWindow
 
     show_path = args.show
     if show_path is None:
