@@ -371,6 +371,14 @@ class StagePad2D(QWidget):
         self._pan = 32768
         self._tilt = 16384
 
+    @property
+    def pan_16bit(self) -> int:
+        return self._pan
+
+    @property
+    def tilt_16bit(self) -> int:
+        return self._tilt
+
     def set_pan_tilt(self, pan_16bit: int, tilt_16bit: int) -> None:
         self._pan = max(0, min(65535, int(pan_16bit)))
         self._tilt = max(0, min(65535, int(tilt_16bit)))
