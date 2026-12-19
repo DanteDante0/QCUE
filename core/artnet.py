@@ -441,6 +441,16 @@ class ArtNetEngine:
                 ch.started_ns = now - ch.paused_elapsed_ns
                 ch.paused = False
 
+    def has_active_chases(self) -> bool:
+        """Return True if at least one ChaseCue (or preview chase) is currently running."""
+        with self._lock:
+            return bool(self._active_chases)
+
+    def snapshot_universe(self, universe: int) -> bytes:
+        """Return a thread-safe 512-byte copy of the current DMX universe buffer."""
+        with self._lock:
+            return bytes(self._universes.get(universe, b"\x00" * 512))
+
     def panic_fade(self, duration_ms: int = 1500, now_ns: int | None = None) -> None:
         """Fade ONLY dimmer/intensity channels to 0 while holding Pan/Tilt/Color stationary."""
         now = time.monotonic_ns() if now_ns is None else now_ns

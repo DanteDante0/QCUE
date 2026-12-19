@@ -10,7 +10,7 @@ import re
 from typing import Any
 import uuid
 
-from PySide6.QtCore import QItemSelectionModel, QPointF, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.artnet import (
+    COLOR_INDEX_BY_ROLE,
     COLOR_ROLES,
     DIMMER_ROLES,
     PAN_TILT_ROLES,
@@ -605,8 +606,11 @@ class LightInspectorWidget(QWidget):
         self.chase_target_combo.setToolTip("Target chase for '+ Chase Step' (auto-selects single or top chase)")
         self.chase_default_btn = make_toggle_button("Default")
         self.chase_default_btn.setToolTip("Pin the selected chase as default target for '+ Chase Step'")
+        self.new_chase_btn = QPushButton("+ New")
+        self.new_chase_btn.setToolTip("Start a new draft chase to build and record another chase cue")
         target_row.addWidget(self.chase_target_combo, 1)
         target_row.addWidget(self.chase_default_btn)
+        target_row.addWidget(self.new_chase_btn)
         chase_right.addLayout(target_row)
 
         chase_form = QFormLayout()
@@ -829,6 +833,7 @@ class LightInspectorWidget(QWidget):
         self.update_chase_btn.clicked.connect(self._on_update_chase_clicked)
         self.chase_target_combo.currentIndexChanged.connect(self._on_chase_target_changed)
         self.chase_default_btn.toggled.connect(self._on_chase_default_toggled)
+        self.new_chase_btn.clicked.connect(self._on_new_chase_clicked)
         self.preview_chase_btn.clicked.connect(self._preview_chase_clicked)
         self.stop_chase_btn.clicked.connect(self._stop_chase_clicked)
         self.add_chase_step_btn.clicked.connect(self._on_quick_add_chase_step)
@@ -854,6 +859,10 @@ class LightInspectorWidget(QWidget):
         self.addr_spin.editingFinished.connect(self._on_addr_editing_finished)
 
         self._refresh_profile_combo()
+        self._chase_feedback_timer = QTimer(self)
+        self._chase_feedback_timer.setInterval(50)
+        self._chase_feedback_timer.timeout.connect(self._poll_chase_slider_feedback)
+        self._chase_feedback_timer.start()
 
     def _make_channel_slider_row(self, slider: QSlider) -> QWidget:
         slider.setFixedHeight(18)
@@ -997,6 +1006,10 @@ class LightInspectorWidget(QWidget):
         self.patch_table.clearSelection()
         self.patch_table.blockSignals(False)
         self._refresh_profile_combo()
+        self._chase_feedback_timer = QTimer(self)
+        self._chase_feedback_timer.setInterval(50)
+        self._chase_feedback_timer.timeout.connect(self._poll_chase_slider_feedback)
+        self._chase_feedback_timer.start()
         self._refresh_patch_table()
         self._refresh_groups()
         self._refresh_zones()
@@ -1041,15 +1054,15 @@ class LightInspectorWidget(QWidget):
 
         self.chase_target_combo.blockSignals(True)
         self.chase_target_combo.clear()
-        if not chases:
-            self.chase_target_combo.addItem("(New Draft Chase)", None)
-        else:
-            for c in chases:
-                lbl = f"{c.number}: {c.name}" if c.number else c.name
-                self.chase_target_combo.addItem(lbl, c.id)
+        for c in chases:
+            lbl = f"{c.number}: {c.name}" if c.number else c.name
+            self.chase_target_combo.addItem(lbl, c.id)
+        self.chase_target_combo.addItem("(New Draft Chase)", None)
 
         target_idx = 0
-        if len(chases) == 1:
+        if not chases:
+            target_idx = 0
+        elif len(chases) == 1 and select_id is None and prev_id is None:
             target_idx = 0
         elif select_id is not None:
             idx = self.chase_target_combo.findData(select_id)
@@ -1064,6 +1077,15 @@ class LightInspectorWidget(QWidget):
         self.chase_target_combo.setCurrentIndex(target_idx)
         self.chase_target_combo.blockSignals(False)
         self._sync_chase_default_btn()
+        cur_id = self.chase_target_combo.currentData()
+        if cur_id and (self._chase_cue is None or self._chase_cue.id != cur_id):
+            chase = next((c for c in chases if c.id == cur_id), None)
+            if chase is not None:
+                self._updating_ui = True
+                try:
+                    self._load_chase_into_editor(chase)
+                finally:
+                    self._updating_ui = False
 
     def _sync_chase_default_btn(self) -> None:
         cur_id = self.chase_target_combo.currentData()
@@ -1075,6 +1097,11 @@ class LightInspectorWidget(QWidget):
     def _on_chase_target_changed(self) -> None:
         self._sync_chase_default_btn()
         cur_id = self.chase_target_combo.currentData()
+        if cur_id is None:
+            self._chase_cue = None
+            self._chase_dirty = False
+            self.update_chase_btn.setEnabled(False)
+            return
         if cur_id and self._show is not None:
             chase = next((c for c in self._show.cues if isinstance(c, ChaseCue) and c.id == cur_id), None)
             if chase is not None:
@@ -1086,6 +1113,80 @@ class LightInspectorWidget(QWidget):
                 finally:
                     self._updating_ui = False
 
+    def _on_new_chase_clicked(self) -> None:
+        if self._locked:
+            return
+        self._chase_cue = None
+        self._chase_steps.clear()
+        self._chase_dirty = False
+        self.chase_name_edit.clear()
+        self.update_chase_btn.setEnabled(False)
+        self._refresh_chase_steps_list()
+        draft_idx = self.chase_target_combo.findData(None)
+        if draft_idx >= 0:
+            self.chase_target_combo.blockSignals(True)
+            self.chase_target_combo.setCurrentIndex(draft_idx)
+            self.chase_target_combo.blockSignals(False)
+            self._sync_chase_default_btn()
+
+    def _poll_chase_slider_feedback(self) -> None:
+        if not self.isVisible() or self._show is None or not self._selected_channels:
+            return
+        if not self._artnet.has_active_chases():
+            return
+        fx = next((f for f in self._show.patch if f.channel_num == self._selected_channels[0]), None)
+        profile = self._artnet.profiles.get(fx.profile_id) if fx else None
+        if fx is None or not profile:
+            return
+        buf = self._artnet.snapshot_universe(fx.universe)
+        base = max(0, int(fx.dmx_address) - 1)
+        dim_val: int | None = None
+        rgb = [sl.value() for sl in self._rgbwauv_sliders]
+        pan_c, pan_f, tilt_c, tilt_f = 128, 0, 64, 0
+        has_pan = False
+        extra_vals: dict[int, int] = {}
+        for ch_def in profile.get("channels", []):
+            off = int(ch_def.get("offset", 0))
+            idx = base + off
+            if not (0 <= idx < 512):
+                continue
+            v = buf[idx]
+            role = str(ch_def.get("role", "raw"))
+            if role in DIMMER_ROLES:
+                dim_val = v
+            elif role in COLOR_INDEX_BY_ROLE:
+                rgb[COLOR_INDEX_BY_ROLE[role]] = v
+            elif role == "pan_coarse":
+                pan_c = v
+                has_pan = True
+            elif role == "pan_fine":
+                pan_f = v
+            elif role == "tilt_coarse":
+                tilt_c = v
+                has_pan = True
+            elif role == "tilt_fine":
+                tilt_f = v
+            elif off in self._extra_sliders:
+                extra_vals[off] = v
+
+        self._updating_ui = True
+        try:
+            if dim_val is not None:
+                self._dimmer_slider.setValue(dim_val)
+            for idx, sl in enumerate(self._rgbwauv_sliders):
+                sl.setValue(rgb[idx])
+            self._sync_wheel_from_rgb(rgb[0], rgb[1], rgb[2])
+            for off, v in extra_vals.items():
+                sl, _ed = self._extra_sliders[off]
+                sl.setValue(v)
+            if has_pan:
+                pan16 = (pan_c << 8) | pan_f
+                tilt16 = (tilt_c << 8) | tilt_f
+                self.stage_pad.set_pan_tilt(pan16, tilt16)
+                self.pan_tilt_label.setText(f"Pan: {pan16} | Tilt: {tilt16}")
+        finally:
+            self._updating_ui = False
+
     def _on_chase_default_toggled(self, checked: bool) -> None:
         cur_id = self.chase_target_combo.currentData()
         self._default_chase_id = cur_id if (checked and cur_id) else None
@@ -1096,14 +1197,14 @@ class LightInspectorWidget(QWidget):
         chases = [c for c in self._show.cues if isinstance(c, ChaseCue)]
         if not chases:
             return None
-        if len(chases) == 1:
-            return chases[0]
         if self._default_chase_id:
             pinned = next((c for c in chases if c.id == self._default_chase_id), None)
             if pinned is not None:
                 return pinned
-        cur_id = self.chase_target_combo.currentData()
-        if cur_id:
+        if self.chase_target_combo.count() > 0:
+            cur_id = self.chase_target_combo.currentData()
+            if cur_id is None:
+                return None
             sel = next((c for c in chases if c.id == cur_id), None)
             if sel is not None:
                 return sel
@@ -1575,6 +1676,7 @@ class LightInspectorWidget(QWidget):
         if not ok or not name.strip():
             return
         z = StageZone(
+            id=uuid.uuid4().hex[:8],
             name=name.strip(),
             pan_16bit=int(self.stage_pad.pan_16bit),
             tilt_16bit=int(self.stage_pad.tilt_16bit),
@@ -1986,6 +2088,10 @@ class LightInspectorWidget(QWidget):
         self._show.fixture_groups = new_groups
         self._artnet.configure_from_show(self._show)
         self._refresh_profile_combo()
+        self._chase_feedback_timer = QTimer(self)
+        self._chase_feedback_timer.setInterval(50)
+        self._chase_feedback_timer.timeout.connect(self._poll_chase_slider_feedback)
+        self._chase_feedback_timer.start()
         self._refresh_patch_table()
         self._refresh_groups()
         self._compute_next_free_address()
