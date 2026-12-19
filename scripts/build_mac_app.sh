@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
+cd "$SCRIPT_DIR/.."
 
 # Detect Homebrew prefix (works on both Apple Silicon /opt/homebrew and Intel /usr/local)
 if command -v brew >/dev/null 2>&1; then

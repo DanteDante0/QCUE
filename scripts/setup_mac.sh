@@ -1,6 +1,8 @@
 #!/bin/bash
 set -e
 echo "=== Configuring QCue on macOS (11+ Intel / Apple Silicon) ==="
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
 
 if ! command -v brew >/dev/null 2>&1; then
     echo "Error: Homebrew is required. Install it from https://brew.sh and re-run."
@@ -28,5 +30,5 @@ if ! python3 -c "import gi; gi.require_version('Gst', '1.0')" 2>/dev/null; then
     pip install PyGObject
 fi
 
-chmod +x start_mac.sh main.py
-echo "=== macOS Setup Complete. Run ./start_mac.sh to launch QCue ==="
+chmod +x scripts/start_mac.sh main.py
+echo "=== macOS Setup Complete. Run ./scripts/start_mac.sh or double-click Start QCue.command to launch QCue ==="

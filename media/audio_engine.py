@@ -215,6 +215,16 @@ def _sink_fragment(
                 escaped_dev = dev_str.replace('"', '\\"')
                 return f'osxaudiosink unique-id="{escaped_dev}"{suffix}'
             return f"osxaudiosink{suffix}"
+        if Gst.ElementFactory.find("wasapisink"):
+            if sink_device and sink_device != "default":
+                escaped_dev = str(sink_device).replace('"', '\\"')
+                return f'wasapisink device="{escaped_dev}"{suffix}'
+            return f"wasapisink{suffix}"
+        if Gst.ElementFactory.find("directsoundsink"):
+            if sink_device and sink_device != "default":
+                escaped_dev = str(sink_device).replace('"', '\\"')
+                return f'directsoundsink device="{escaped_dev}"{suffix}'
+            return f"directsoundsink{suffix}"
     return f"autoaudiosink{suffix}"
 
 

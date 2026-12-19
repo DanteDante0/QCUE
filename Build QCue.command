@@ -20,4 +20,4 @@ if ! command -v brew >/dev/null 2>&1; then
     fi
 fi
 
-exec ./build_mac_app.sh "$@"
+exec ./scripts/build_mac_app.sh "$@"

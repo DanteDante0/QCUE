@@ -21,8 +21,8 @@ if ! command -v brew >/dev/null 2>&1; then
 fi
 
 if [ ! -d ".venv" ]; then
-    echo "Virtual environment not found. Running setup_mac.sh first..."
-    ./setup_mac.sh
+    echo "Virtual environment not found. Running scripts/setup_mac.sh first..."
+    ./scripts/setup_mac.sh
 fi
 
-exec ./start_mac.sh "$@"
+exec ./scripts/start_mac.sh "$@"
