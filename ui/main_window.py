@@ -2400,7 +2400,7 @@ class ShowCueMainWindow(QMainWindow):
                     insert_pos = i + 1
                     break
         self.undo_stack.push(InsertCueCommand(self.cue_model, self.engine, cue, insert_pos))
-        row = self.cue_model.row_for_cue_id(cue.id)
+        row = self.cue_model.row_for_cue(cue.id)
         if row >= 0:
             self.cue_table.selectRow(row)
             self._sync_inspector_to_cue(cue)
