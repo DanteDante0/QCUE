@@ -852,7 +852,7 @@ class ShowCueMainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("QCue — Live Show Control")
-        self.resize(1250, 800)
+        self.resize(1400, 800)
 
         self._show_path: Path | None = Path(show_path) if show_path else None
         self._safe_mode = safe_mode
