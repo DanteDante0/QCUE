@@ -631,6 +631,7 @@ class CueEngine:
             "devamp",
             "osc",
             "light",
+            "fade",
         ):
             self._complete_cue(cue, rt, now_ns)
 
