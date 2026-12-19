@@ -165,8 +165,8 @@ class SavedShowsDialog(QDialog):
         self.open_btn = QPushButton("Open Selected")
         self.open_btn.setDefault(True)
         self.open_btn.setStyleSheet(
-            "QPushButton:enabled { background-color: #16A34A; color: #FFFFFF; border: 1px solid #4ADE80; font-weight: 700; }"
-            "QPushButton:enabled:hover { background-color: #22C55E; }"
+            "QPushButton:enabled { background-color: #3E9E63; color: #000000; border: 1px solid #50C878; font-weight: 700; }"
+            "QPushButton:enabled:hover { background-color: #4BB574; }"
             "QPushButton:disabled { color: #55635A; }"
         )
         self.new_btn = QPushButton("New Show")
@@ -641,8 +641,10 @@ class ShowSettingsDialog(QDialog):
         gen_w = QWidget()
         layout = QFormLayout(gen_w)
         self.ip_edit = QLineEdit(show.settings.artnet_interface_ip)
+        self.ip_edit.setToolTip("Local network adapter IP on this computer (0.0.0.0 = auto)")
         self.subnet_edit = QLineEdit(getattr(show.settings, "artnet_subnet_mask", "255.255.255.0"))
         self.target_edit = QLineEdit(show.settings.artnet_targets.get("0", "192.168.0.123"))
+        self.target_edit.setToolTip("IP address of your Art-Net DMX node/device for Universe 0")
         self.auto_number_chk = make_toggle_button("Auto-number new cues")
         self.auto_number_chk.setChecked(bool(getattr(show.settings, "auto_number_cues", True)))
         self.bus_main_edit = QLineEdit(show.settings.audio_buses.get("Main L/R", "default"))
