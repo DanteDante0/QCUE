@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -632,7 +633,7 @@ class ResizeMediaDialog(QDialog):
 
 
 class ShowSettingsDialog(QDialog):
-    """Non-modal Show Settings dialog: General/Buses, Per-Cue-Type Defaults, and OSC Patches."""
+    """Non-modal Show Settings dialog: General/Buses and Per-Cue-Type Defaults."""
 
     settings_applied = Signal()
 
@@ -753,62 +754,12 @@ class ShowSettingsDialog(QDialog):
         def_scroll.setWidget(def_w)
         tabs.addTab(def_scroll, "Per-Cue Defaults")
 
-        # Tab 3: OSC Destination Patches
-        osc_w = QWidget()
-        osc_l = QVBoxLayout(osc_w)
-        self.osc_patch_list = QListWidget()
-        osc_l.addWidget(self.osc_patch_list, 1)
-        osc_form = QFormLayout()
-        self.osc_p_name = QLineEdit("Main")
-        self.osc_p_host = QLineEdit("127.0.0.1")
-        self.osc_p_port = QSpinBox()
-        self.osc_p_port.setRange(1, 65535)
-        self.osc_p_port.setValue(53000)
-        osc_form.addRow("Patch Name:", self.osc_p_name)
-        osc_form.addRow("Host IP:", self.osc_p_host)
-        osc_form.addRow("UDP Port:", self.osc_p_port)
-        osc_l.addLayout(osc_form)
-        osc_btns = QHBoxLayout()
-        add_p_btn = QPushButton("+ Add / Update Patch")
-        rem_p_btn = QPushButton("- Remove Patch")
-        add_p_btn.clicked.connect(self._add_osc_patch)
-        rem_p_btn.clicked.connect(self._remove_osc_patch)
-        osc_btns.addWidget(add_p_btn)
-        osc_btns.addWidget(rem_p_btn)
-        osc_l.addLayout(osc_btns)
-        self._refresh_osc_patch_list()
-        tabs.addTab(osc_w, "OSC Patches")
-
         root_l.addWidget(tabs, 1)
         btns = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         btns.button(QDialogButtonBox.Apply).clicked.connect(self._on_apply_clicked)
         btns.accepted.connect(self._on_ok_clicked)
         btns.rejected.connect(self.close)
         root_l.addWidget(btns)
-
-    def _refresh_osc_patch_list(self) -> None:
-        self.osc_patch_list.clear()
-        for name, cfg in (self._show.settings.osc_patches or {}).items():
-            item = QListWidgetItem(f"{name}  →  {cfg.get('host', '127.0.0.1')}:{cfg.get('port', 53000)}")
-            item.setData(Qt.UserRole, name)
-            self.osc_patch_list.addItem(item)
-
-    def _add_osc_patch(self) -> None:
-        name = self.osc_p_name.text().strip() or "Patch"
-        self._show.settings.osc_patches[name] = {
-            "host": self.osc_p_host.text().strip() or "127.0.0.1",
-            "port": self.osc_p_port.value(),
-        }
-        self._refresh_osc_patch_list()
-        self.settings_applied.emit()
-
-    def _remove_osc_patch(self) -> None:
-        item = self.osc_patch_list.currentItem()
-        if item is not None:
-            name = item.data(Qt.UserRole)
-            self._show.settings.osc_patches.pop(name, None)
-            self._refresh_osc_patch_list()
-            self.settings_applied.emit()
 
     def _on_apply_clicked(self) -> None:
         self.apply()
@@ -1271,7 +1222,12 @@ class ShowCueMainWindow(QMainWindow):
         default_port = int(getattr(self.engine.show.settings, "web_remote_port", 7777) or 7777)
         self.web_remote = WebRemoteServer(self.engine, port=default_port)
         self.web_remote_url_label = QLabel()
+        self.web_remote_url_label.setTextFormat(Qt.RichText)
+        self.web_remote_url_label.setOpenExternalLinks(False)
+        self.web_remote_url_label.setCursor(Qt.PointingHandCursor)
+        self.web_remote_url_label.setToolTip("Click the address to copy it to the clipboard")
         self.web_remote_url_label.setStyleSheet("color: #9aa0a6; font-size: 11px; padding-right: 4px;")
+        self.web_remote_url_label.linkActivated.connect(self._copy_web_remote_url)
         self.web_remote_port_spin = QSpinBox()
         self.web_remote_port_spin.setRange(1024, 65535)
         self.web_remote_port_spin.setValue(default_port)
@@ -1365,7 +1321,38 @@ class ShowCueMainWindow(QMainWindow):
 
     def _build_osc_tab(self) -> QWidget:
         w = QWidget()
-        layout = QFormLayout(w)
+        outer_l = QVBoxLayout(w)
+        outer_l.setContentsMargins(8, 8, 8, 8)
+        card_row = QHBoxLayout()
+        card_row.setSpacing(12)
+        card_style = (
+            "QFrame#oscCard {"
+            "  background-color: #202124;"
+            "  border: 1px solid #3c4043;"
+            "  border-radius: 6px;"
+            "}"
+            "QLabel#oscCardTitle {"
+            "  color: #e8eaed;"
+            "  font-weight: 600;"
+            "  font-size: 12px;"
+            "  border: none;"
+            "  background: transparent;"
+            "}"
+        )
+
+        # Card 1: Per-cue OSC settings
+        cue_box = QFrame()
+        cue_box.setObjectName("oscCard")
+        cue_box.setStyleSheet(card_style)
+        cue_box.setMaximumWidth(420)
+        cue_outer = QVBoxLayout(cue_box)
+        cue_outer.setContentsMargins(12, 10, 12, 10)
+        cue_outer.setSpacing(8)
+        cue_title = QLabel("OSC Cue")
+        cue_title.setObjectName("oscCardTitle")
+        cue_outer.addWidget(cue_title)
+        layout = QFormLayout()
+        layout.setSpacing(8)
         self._syncing_osc = False
         self.o_patch_combo = QComboBox()
         self.o_addr_edit = QLineEdit("/cue/1/go")
@@ -1377,7 +1364,155 @@ class ShowCueMainWindow(QMainWindow):
         self.o_patch_combo.currentTextChanged.connect(lambda _t: self._apply_osc_inspector())
         self.o_addr_edit.editingFinished.connect(self._apply_osc_inspector)
         self.o_args_edit.editingFinished.connect(self._apply_osc_inspector)
+        cue_outer.addLayout(layout)
+        card_row.addWidget(cue_box, 2, Qt.AlignTop)
+
+        # Card 2: Show-wide OSC destination patches
+        patches_box = QFrame()
+        patches_box.setObjectName("oscCard")
+        patches_box.setStyleSheet(card_style)
+        patches_box.setMaximumWidth(620)
+        patches_outer = QVBoxLayout(patches_box)
+        patches_outer.setContentsMargins(12, 10, 12, 10)
+        patches_outer.setSpacing(8)
+        patches_title = QLabel("OSC Patches")
+        patches_title.setObjectName("oscCardTitle")
+        patches_outer.addWidget(patches_title)
+        osc_l = QHBoxLayout()
+        osc_l.setSpacing(12)
+
+        self.osc_patch_list = QListWidget()
+        self.osc_patch_list.setMinimumWidth(180)
+        self.osc_patch_list.setMaximumHeight(135)
+        self.osc_patch_list.currentItemChanged.connect(self._on_osc_patch_selected)
+        osc_l.addWidget(self.osc_patch_list, 1)
+
+        editor_col = QVBoxLayout()
+        editor_col.setSpacing(8)
+        osc_form = QFormLayout()
+        osc_form.setSpacing(6)
+        self.osc_p_name = QLineEdit("Main")
+        self.osc_p_name.setPlaceholderText("Enter patch name…")
+        self.osc_p_host = QLineEdit("127.0.0.1")
+        self.osc_p_port = QSpinBox()
+        self.osc_p_port.setRange(1, 65535)
+        self.osc_p_port.setValue(53000)
+        osc_form.addRow("Patch Name:", self.osc_p_name)
+        osc_form.addRow("Host IP:", self.osc_p_host)
+        osc_form.addRow("UDP Port:", self.osc_p_port)
+        editor_col.addLayout(osc_form)
+
+        osc_btns = QHBoxLayout()
+        osc_btns.setSpacing(6)
+        self.osc_new_btn = QPushButton("New Patch")
+        self.osc_new_btn.setToolTip("Clear fields to create a new OSC destination patch")
+        self.osc_save_btn = QPushButton("Add Patch")
+        self.osc_rem_btn = QPushButton("Remove")
+        self.osc_new_btn.clicked.connect(self._start_new_osc_patch)
+        self.osc_save_btn.clicked.connect(self._add_osc_patch)
+        self.osc_rem_btn.clicked.connect(self._remove_osc_patch)
+        self.osc_p_name.textChanged.connect(self._update_osc_patch_buttons)
+        osc_btns.addWidget(self.osc_new_btn)
+        osc_btns.addWidget(self.osc_save_btn)
+        osc_btns.addWidget(self.osc_rem_btn)
+        editor_col.addLayout(osc_btns)
+        editor_col.addStretch(1)
+        osc_l.addLayout(editor_col, 1)
+        patches_outer.addLayout(osc_l)
+
+        for fw in (self.o_addr_edit, self.o_args_edit, self.osc_p_name, self.osc_p_host, self.osc_p_port, self.osc_p_port.lineEdit()):
+            fw.installEventFilter(self)
+
+        card_row.addWidget(patches_box, 3, Qt.AlignTop)
+        card_row.addStretch(1)
+        outer_l.addLayout(card_row)
+        outer_l.addStretch(1)
+        self._refresh_osc_patch_list()
         return w
+
+    def _update_osc_patch_buttons(self) -> None:
+        patches = self.engine.show.settings.osc_patches or {}
+        name = self.osc_p_name.text().strip()
+        if hasattr(self, "osc_save_btn"):
+            self.osc_save_btn.setText("Update Patch" if name and name in patches else "Add Patch")
+        if hasattr(self, "osc_rem_btn"):
+            self.osc_rem_btn.setEnabled(self.osc_patch_list.currentItem() is not None)
+
+    def _start_new_osc_patch(self) -> None:
+        self.osc_patch_list.clearSelection()
+        self.osc_patch_list.setCurrentRow(-1)
+        self.osc_p_name.clear()
+        self.osc_p_host.setText("127.0.0.1")
+        self.osc_p_port.setValue(53000)
+        self.osc_p_name.setFocus()
+        self._update_osc_patch_buttons()
+
+    def _on_osc_patch_selected(self, item: QListWidgetItem | None, _prev=None) -> None:
+        if item is None:
+            self._update_osc_patch_buttons()
+            return
+        name = item.data(Qt.UserRole)
+        cfg = (self.engine.show.settings.osc_patches or {}).get(name)
+        if cfg is not None:
+            self.osc_p_name.setText(str(name))
+            self.osc_p_host.setText(str(cfg.get("host", "127.0.0.1")))
+            self.osc_p_port.setValue(int(cfg.get("port", 53000)))
+        self._update_osc_patch_buttons()
+
+    def _refresh_osc_patch_list(self) -> None:
+        cur_sel = None
+        if self.osc_patch_list.currentItem() is not None:
+            cur_sel = self.osc_patch_list.currentItem().data(Qt.UserRole)
+        self.osc_patch_list.clear()
+        patches = self.engine.show.settings.osc_patches or {}
+        sel_row = -1
+        for idx, (name, cfg) in enumerate(patches.items()):
+            item = QListWidgetItem(f"{name}  →  {cfg.get('host', '127.0.0.1')}:{cfg.get('port', 53000)}")
+            item.setData(Qt.UserRole, name)
+            self.osc_patch_list.addItem(item)
+            if name == cur_sel:
+                sel_row = idx
+        if sel_row >= 0:
+            self.osc_patch_list.blockSignals(True)
+            self.osc_patch_list.setCurrentRow(sel_row)
+            self.osc_patch_list.blockSignals(False)
+        prev_sync = getattr(self, "_syncing_osc", False)
+        self._syncing_osc = True
+        try:
+            cur = self.o_patch_combo.currentText()
+            names = list((patches or {"Main": {}}).keys())
+            self.o_patch_combo.clear()
+            self.o_patch_combo.addItems(names)
+            if cur in names:
+                self.o_patch_combo.setCurrentText(cur)
+        finally:
+            self._syncing_osc = prev_sync
+        self._update_osc_patch_buttons()
+
+    def _add_osc_patch(self) -> None:
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        name = self.osc_p_name.text().strip() or "Patch"
+        if self.engine.show.settings.osc_patches is None:
+            self.engine.show.settings.osc_patches = {}
+        self.engine.show.settings.osc_patches[name] = {
+            "host": self.osc_p_host.text().strip() or "127.0.0.1",
+            "port": self.osc_p_port.value(),
+        }
+        self._refresh_osc_patch_list()
+        self._schedule_preflight()
+
+    def _remove_osc_patch(self) -> None:
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        item = self.osc_patch_list.currentItem()
+        if item is not None:
+            name = item.data(Qt.UserRole)
+            (self.engine.show.settings.osc_patches or {}).pop(name, None)
+            self._refresh_osc_patch_list()
+            self._schedule_preflight()
 
     def _apply_osc_inspector(self) -> None:
         if getattr(self, "_syncing_osc", False):
@@ -1602,9 +1737,8 @@ class ShowCueMainWindow(QMainWindow):
         elif isinstance(cue, OscCue):
             self._syncing_osc = True
             try:
-                self.o_patch_combo.clear()
+                self._refresh_osc_patch_list()
                 patches = list((self.engine.show.settings.osc_patches or {"Main": {}}).keys())
-                self.o_patch_combo.addItems(patches)
                 if cue.osc_patch in patches:
                     self.o_patch_combo.setCurrentText(cue.osc_patch)
                 self.o_addr_edit.setText(cue.osc_address)
@@ -1881,6 +2015,46 @@ class ShowCueMainWindow(QMainWindow):
                     return True
             if (obj is self.cue_table or self.cue_table.isAncestorOf(obj)) and event.type() == QEvent.MouseButtonDblClick:
                 self.show_lock_toast()
+                return True
+        port_spin = getattr(self, "osc_p_port", None)
+        osc_patch_fields = (
+            getattr(self, "osc_p_name", None),
+            getattr(self, "osc_p_host", None),
+            port_spin,
+            port_spin.lineEdit() if port_spin is not None else None,
+        )
+        osc_cue_fields = (
+            getattr(self, "o_addr_edit", None),
+            getattr(self, "o_args_edit", None),
+        )
+        if event.type() == QEvent.ShortcutOverride and event.key() == Qt.Key_Escape:
+            if obj in osc_patch_fields or obj in osc_cue_fields:
+                event.accept()
+                return True
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+            if obj in osc_patch_fields:
+                item = self.osc_patch_list.currentItem()
+                if item is not None:
+                    self._on_osc_patch_selected(item)
+                else:
+                    self.osc_p_name.clear()
+                    self.osc_p_host.setText("127.0.0.1")
+                    self.osc_p_port.setValue(53000)
+                    self._update_osc_patch_buttons()
+                obj.clearFocus()
+                self.cue_table.setFocus()
+                return True
+            if obj in osc_cue_fields:
+                cue = self._selected_cue()
+                self._syncing_osc = True
+                try:
+                    if isinstance(cue, OscCue):
+                        self.o_addr_edit.setText(cue.osc_address)
+                        self.o_args_edit.setText(cue.osc_args)
+                    obj.clearFocus()
+                    self.cue_table.setFocus()
+                finally:
+                    self._syncing_osc = False
                 return True
         if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
             fw = QApplication.focusWidget()
@@ -2207,14 +2381,24 @@ class ShowCueMainWindow(QMainWindow):
         if row >= 0:
             self.cue_table.selectRow(row)
 
+    def _copy_web_remote_url(self, url: str) -> None:
+        if not url:
+            return
+        QApplication.clipboard().setText(url)
+        self.statusBar().showMessage(f"Copied {url} to clipboard", 2500)
+
     def _restart_web_remote(self, port: int) -> None:
         self.web_remote.stop()
         self.web_remote.port = int(port)
         try:
             url = self.web_remote.start()
-            self.web_remote_url_label.setText(f"Web Remote: {url}  Port:")
+            self.web_remote_url_label.setText(
+                f'Web Remote: <a href="{url}" style="color: #8ab4f8; text-decoration: none;">{url}</a>  Port:'
+            )
+            self.web_remote_url_label.setCursor(Qt.PointingHandCursor)
         except OSError:
             self.web_remote_url_label.setText(f"Web Remote: port {port} unavailable  Port:")
+            self.web_remote_url_label.setCursor(Qt.ArrowCursor)
 
     def _on_web_remote_port_changed(self, port: int) -> None:
         self.engine.show.settings.web_remote_port = int(port)
