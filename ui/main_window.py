@@ -88,7 +88,7 @@ from media.transcoder import (
 )
 from media.video_gl import StageOutputWindow, VideoStageManager
 from media.waveform import extract_peaks_async
-from ui.cue_table import CueTableModel, CueTableView
+from ui.cue_table import CueTableModel, CueTableView, HotkeyEdit
 from core.web_remote import WebRemoteServer
 from ui.cards_inspector import CardsInspectorWidget
 from ui.group_inspector import GroupInspectorWidget
@@ -1419,8 +1419,8 @@ class ShowCueMainWindow(QMainWindow):
         self.b_post_wait.setSuffix(" ms")
         self.b_follow = QComboBox()
         self.b_follow.addItems(["none", "auto_continue", "auto_follow"])
-        self.b_hotkey = QLineEdit()
-        self.b_hotkey.setPlaceholderText("e.g. 9, F1")
+        self.b_hotkey = HotkeyEdit()
+        self.b_hotkey.setToolTip("Press a single key, F-key, special key (e.g. Home), or combo (e.g. Ctrl+1). App shortcuts are reserved.")
         self.b_osc = QLineEdit()
         self.b_osc.setPlaceholderText("/cue/1/start")
         self.b_target = QComboBox()
@@ -1685,7 +1685,27 @@ class ShowCueMainWindow(QMainWindow):
         self._syncing_basics = False
         cue.post_wait_ms = self.b_post_wait.value()
         cue.follow_mode = self.b_follow.currentText()
-        cue.hotkey = self.b_hotkey.text().strip() or None
+        raw_hk = self.b_hotkey.text().strip()
+        if raw_hk:
+            if not self._is_valid_hotkey(raw_hk):
+                self._syncing_basics = True
+                self.b_hotkey.setText(cue.hotkey or "")
+                self._syncing_basics = False
+                msg = f"Invalid hotkey '{raw_hk}'. Use a single key or combination (e.g. 9, F1, Ctrl+1)."
+                self.statusBar().showMessage(msg, 4500)
+                QMessageBox.warning(self, "Invalid Hotkey", msg)
+                raw_hk = cue.hotkey or ""
+            else:
+                conflict = self._check_reserved_hotkey(raw_hk)
+                if conflict is not None:
+                    self._syncing_basics = True
+                    self.b_hotkey.setText(cue.hotkey or "")
+                    self._syncing_basics = False
+                    msg = f"Hotkey '{raw_hk}' is reserved by QCue ({conflict}). Choose a different key."
+                    self.statusBar().showMessage(msg, 4500)
+                    QMessageBox.warning(self, "Reserved Hotkey", msg)
+                    raw_hk = cue.hotkey or ""
+        cue.hotkey = raw_hk or None
         cue.osc_trigger = self.b_osc.text().strip() or None
         prev_target = cue.target_cue_id
         cue.target_cue_id = self.b_target.currentData()
@@ -1700,7 +1720,87 @@ class ShowCueMainWindow(QMainWindow):
         if not keep_focus:
             self.cue_table.setFocus(Qt.OtherFocusReason)
 
+    _RESERVED_HOTKEYS: dict[str, str] = {
+        "esc": "Stop / Blackout",
+        "escape": "Stop / Blackout",
+        "space": "GO",
+        " ": "GO",
+        "l": "Load selected cue",
+        "s": "Stop selected cue",
+        "p": "Pause / Resume selected cue",
+        "v": "Preview selected cue",
+        "c": "Cycle Follow Mode",
+        "g": "Jump to cue",
+        "del": "Delete selected cue",
+        "delete": "Delete selected cue",
+        "backspace": "Delete selected cue",
+        "f11": "Toggle Stage Output",
+        "`": "Cancel Stop fade",
+        "ctrl+l": "Toggle Show Lock",
+        "ctrl+s": "Save show",
+        "meta+s": "Save show",
+        "ctrl+z": "Undo",
+        "ctrl+y": "Redo",
+        "ctrl+g": "Group selected cues",
+        "ctrl+c": "Copy selected cues",
+        "ctrl+v": "Paste cues",
+        "ctrl+f": "Jump to cue",
+        "ctrl+b": "Toggle Blackout",
+        "ctrl+o": "Toggle Stage Output",
+        "alt+up": "Move cue up",
+        "alt+down": "Move cue down",
+    }
+
+    _VALID_MODIFIERS = frozenset({"ctrl", "cmd", "command", "meta", "alt", "opt", "option", "shift"})
+    _VALID_SPECIAL_KEYS = frozenset({
+        "space", "enter", "return", "tab", "esc", "escape",
+        "up", "down", "left", "right", "home", "end",
+        "pageup", "pgup", "pagedown", "pgdown", "insert", "ins",
+        "delete", "del", "backspace",
+        *(f"f{i}" for i in range(1, 25)),
+    })
+
+    @classmethod
+    def _is_valid_hotkey(cls, hotkey: str) -> bool:
+        """Allow only a single key or modifier+single-key combination."""
+        raw = hotkey.strip().lower()
+        if not raw:
+            return True
+        if raw == "+":
+            return True
+        parts = [p.strip() for p in raw.split("+")]
+        if any(not p for p in parts):
+            return False
+        keys = [p for p in parts if p not in cls._VALID_MODIFIERS]
+        if len(keys) != 1:
+            return False
+        key = keys[0]
+        return len(key) == 1 or key in cls._VALID_SPECIAL_KEYS
+
+    @classmethod
+    def _check_reserved_hotkey(cls, hotkey: str) -> str | None:
+        """Return the conflicting app action name if hotkey is reserved, else None."""
+        norm = hotkey.strip().lower().replace(" ", "")
+        norm = norm.replace("cmd+", "meta+").replace("command+", "meta+")
+        if norm in cls._RESERVED_HOTKEYS:
+            return cls._RESERVED_HOTKEYS[norm]
+        return cls._RESERVED_HOTKEYS.get(hotkey.strip().lower())
+
     def _on_cue_field_edited(self, cue_id: str, field: str, old_val: Any, new_val: Any) -> None:
+        if field == "hotkey" and new_val:
+            if not self._is_valid_hotkey(str(new_val)):
+                msg = f"Invalid hotkey '{new_val}'. Use a single key or combination (e.g. 9, F1, Ctrl+1)."
+                self.statusBar().showMessage(msg, 4500)
+                QMessageBox.warning(self, "Invalid Hotkey", msg)
+                self.cue_model.refresh_cue(cue_id)
+                return
+            conflict = self._check_reserved_hotkey(str(new_val))
+            if conflict is not None:
+                msg = f"Hotkey '{new_val}' is reserved by QCue ({conflict}). Choose a different key."
+                self.statusBar().showMessage(msg, 4500)
+                QMessageBox.warning(self, "Reserved Hotkey", msg)
+                self.cue_model.refresh_cue(cue_id)
+                return
         if field == "number" and self.engine.show.is_number_taken(str(new_val), exclude_id=cue_id):
             self.statusBar().showMessage(f"Cue number '{new_val}' is already in use.", 4000)
             self.cue_model.refresh_cue(cue_id)
@@ -1791,27 +1891,46 @@ class ShowCueMainWindow(QMainWindow):
                     fw.clearFocus()
                     self.cue_table.setFocus(Qt.OtherFocusReason)
                     return True
-        if (
-            event.type() == QEvent.KeyPress
-            and self._is_spacebar_armed()
-            and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-        ):
-            if event.key() == Qt.Key_P:
+        if event.type() == QEvent.KeyPress and self._is_spacebar_armed():
+            if event.key() == Qt.Key_P and not (
+                event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier)
+            ):
                 self._pause_selected()
                 return True
-            key_text = QKeySequence(event.key()).toString().strip().lower()
-            if key_text:
-                matched = [
-                    cue
-                    for cue in self.engine.show.cues
-                    if cue.hotkey and cue.hotkey.strip().lower() == key_text
-                ]
-                if matched:
-                    for cue in matched:
-                        self.engine.trigger_out_of_band(cue.id, source="hotkey")
-                    names = ", ".join(c.name for c in matched)
-                    self.statusBar().showMessage(f"Hotkey [{matched[0].hotkey}] -> {names}", 2500)
-                    return True
+            if event.key() not in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_unknown):
+                mods = event.modifiers()
+                combo_parts: list[str] = []
+                if mods & Qt.ControlModifier:
+                    combo_parts.append("ctrl")
+                if mods & Qt.AltModifier:
+                    combo_parts.append("alt")
+                if mods & Qt.MetaModifier:
+                    combo_parts.append("meta")
+                if mods & Qt.ShiftModifier:
+                    combo_parts.append("shift")
+                base_key = QKeySequence(event.key()).toString().strip().lower()
+                if base_key:
+                    combo_parts.append(base_key)
+                    pressed_norm = "+".join(combo_parts)
+                    def _norm_hk(raw: str) -> str:
+                        s = raw.strip().lower().replace(" ", "")
+                        s = s.replace("cmd+", "meta+").replace("command+", "meta+").replace("opt+", "alt+").replace("option+", "alt+")
+                        parts = [p for p in s.split("+") if p]
+                        mod_order = {"ctrl": 0, "alt": 1, "meta": 2, "shift": 3}
+                        m = sorted((p for p in parts if p in mod_order), key=lambda p: mod_order[p])
+                        k = [p for p in parts if p not in mod_order]
+                        return "+".join(m + k)
+                    matched = [
+                        cue
+                        for cue in self.engine.show.cues
+                        if cue.hotkey and _norm_hk(cue.hotkey) == pressed_norm
+                    ]
+                    if matched:
+                        for cue in matched:
+                            self.engine.trigger_out_of_band(cue.id, source="hotkey")
+                        names = ", ".join(c.name for c in matched)
+                        self.statusBar().showMessage(f"Hotkey [{matched[0].hotkey}] -> {names}", 2500)
+                        return True
         return super().eventFilter(obj, event)
 
     def _on_combo_activated(self, combo: QComboBox) -> None:

@@ -18,12 +18,60 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QHeaderView,
+    QLineEdit,
     QMenu,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableView,
 )
+
+
+class HotkeyEdit(QLineEdit):
+    """QLineEdit that captures single keys, F-keys, Home/End, and modifier combos directly."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setPlaceholderText("Press a key or combo…")
+        self.setToolTip(
+            "Press any key, F-key, special key (e.g. Home), or combo (e.g. Ctrl+1). "
+            "Backspace clears, Enter confirms."
+        )
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        key = event.key()
+        mods = event.modifiers()
+        no_mods = not (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier))
+        if key in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_unknown):
+            event.accept()
+            return
+        if no_mods and key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab):
+            super().keyPressEvent(event)
+            return
+        if no_mods and key in (Qt.Key_Backspace, Qt.Key_Delete):
+            self.clear()
+            self.editingFinished.emit()
+            event.accept()
+            return
+        parts: list[str] = []
+        if mods & Qt.ControlModifier:
+            parts.append("Ctrl")
+        if mods & Qt.AltModifier:
+            parts.append("Alt")
+        if mods & Qt.MetaModifier:
+            parts.append("Meta")
+        if mods & Qt.ShiftModifier:
+            parts.append("Shift")
+        from PySide6.QtGui import QKeySequence
+
+        base = QKeySequence(key).toString().strip()
+        if not base:
+            event.accept()
+            return
+        parts.append(base)
+        self.setText("+".join(parts))
+        self.editingFinished.emit()
+        event.accept()
 
 from core.engine import CueEngine
 from core.show_model import (
@@ -377,6 +425,8 @@ class CueRowDelegate(QStyledItemDelegate):
             for m in FollowMode:
                 cb.addItem(m.value)
             return cb
+        if index.column() == COL_HOTKEY:
+            return HotkeyEdit(parent)
         return super().createEditor(parent, option, index)
 
     def setEditorData(self, editor, index: QModelIndex) -> None:
@@ -384,11 +434,17 @@ class CueRowDelegate(QStyledItemDelegate):
             val = str(index.data(Qt.EditRole) or FollowMode.MANUAL.value)
             editor.setCurrentText(val)
             return
+        if index.column() == COL_HOTKEY and isinstance(editor, HotkeyEdit):
+            editor.setText(str(index.data(Qt.EditRole) or ""))
+            return
         super().setEditorData(editor, index)
 
     def setModelData(self, editor, model, index: QModelIndex) -> None:
         if index.column() == COL_FOLLOW and isinstance(editor, QComboBox):
             model.setData(index, editor.currentText(), Qt.EditRole)
+            return
+        if index.column() == COL_HOTKEY and isinstance(editor, HotkeyEdit):
+            model.setData(index, editor.text().strip(), Qt.EditRole)
             return
         super().setModelData(editor, model, index)
 

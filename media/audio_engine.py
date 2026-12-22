@@ -962,7 +962,7 @@ class AudioEngine:
             if not h:
                 return
             pos_ms = self._handle_pos_ms(h)
-            if h.active_fade is None:
+            if h.active_fade is None and h.fade_hold_db is None:
                 h.current_db = float(getattr(h.cue, "gain_db", 0.0)) + interpolate_volume_db(h.cue.volume_points, pos_ms)
                 self._apply_handle_gain(h)
 
