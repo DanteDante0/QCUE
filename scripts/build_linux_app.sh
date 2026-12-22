@@ -16,8 +16,8 @@ if ! python3 -c "import PyInstaller" >/dev/null 2>&1; then
 fi
 
 ICON_ARGS=()
-if [ -f "QCue pixel icon.png" ]; then
-    ICON_ARGS+=("--icon" "QCue pixel icon.png")
+if [ -f "QCue pixel tears icon.png" ]; then
+    ICON_ARGS+=("--icon" "QCue pixel tears icon.png")
 fi
 
 echo "=== Building standalone QCue for Linux ($(uname -m)) ==="
@@ -44,8 +44,8 @@ pyinstaller \
     --exclude-module PySide6.QtPdfWidgets \
     main.py
 
-if [ -f "QCue pixel icon.png" ]; then
-    cp "QCue pixel icon.png" "dist/QCue/QCue.png"
+if [ -f "QCue pixel tears icon.png" ]; then
+    cp "QCue pixel tears icon.png" "dist/QCue/QCue.png"
     cat > "dist/QCue/QCue.desktop" <<EOF
 [Desktop Entry]
 Type=Application

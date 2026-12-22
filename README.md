@@ -39,9 +39,9 @@ Each standalone build script must be run on its target OS/architecture (PyInstal
 
 | OS | Launcher | Build File | Underlying Script | Icon | Output |
 | --- | --- | --- | --- | --- | --- |
-| **macOS 12+ (Intel & Apple Silicon)** | `Start QCue MacOS.command` | `Build QCue.command` | `scripts/build_mac_app.sh` | `QCue pixel icon.icns` | `dist/QCue.app` |
-| **Windows** | `Start QCue Windows.bat` | `Build QCue Windows.bat` | `scripts/build_win_app.bat` | `QCue pixel icon.ico` | `dist\QCue\QCue.exe` |
-| **Linux Mint** | `Start ShowCue Linux.desktop` | `Build QCue Linux.sh` | `scripts/build_linux_app.sh` | `QCue pixel icon.png` | `dist/QCue/QCue` (+ `QCue.desktop`) |
+| **macOS 12+ (Intel & Apple Silicon)** | `Start QCue MacOS.command` | `Build QCue.command` | `scripts/build_mac_app.sh` | `QCue pixel tears icon.icns` | `dist/QCue.app` |
+| **Windows** | `Start QCue Windows.bat` | `Build QCue Windows.bat` | `scripts/build_win_app.bat` | `QCue pixel tears icon.ico` | `dist\QCue\QCue.exe` |
+| **Linux Mint** | `Start ShowCue Linux.desktop` | `Build QCue Linux.sh` | `scripts/build_linux_app.sh` | `QCue pixel tears icon.png` | `dist/QCue/QCue` (+ `QCue.desktop`) |
 
 ## Quick Start (macOS 12+ Intel / Apple Silicon)
 
@@ -62,7 +62,7 @@ After first-time setup, QCue runs fully offline.
 
 ### Building a Standalone Offline `.app`
 
-Double-click **`Build QCue.command`** (or run `./scripts/build_mac_app.sh`) on the target Mac architecture. It uses PyInstaller to bundle Python, Qt, `fixtures/`, GStreamer plugins, GI typelibs, and `QCue pixel icon.icns` into `dist/QCue.app`.
+Double-click **`Build QCue.command`** (or run `./scripts/build_mac_app.sh`) on the target Mac architecture. It uses PyInstaller to bundle Python, Qt, `fixtures/`, GStreamer plugins, GI typelibs, and `QCue pixel tears icon.icns` into `dist/QCue.app`.
 
 - Build on an **Intel Mac** for Intel Macs, or on an **Apple Silicon Mac** for Apple Silicon Macs.
 - If copied to another Mac of the same architecture and blocked by Gatekeeper, run `xattr -cr QCue.app` once.
@@ -70,7 +70,7 @@ Double-click **`Build QCue.command`** (or run `./scripts/build_mac_app.sh`) on t
 ## Quick Start (Windows)
 
 - Double-click **`Start QCue Windows.bat`** to set up (via `scripts/setup_win.bat`) and launch QCue.
-- Double-click **`Build QCue Windows.bat`** (or run `scripts\build_win_app.bat`) to build `dist\QCue\QCue.exe` with `QCue pixel icon.ico`.
+- Double-click **`Build QCue Windows.bat`** (or run `scripts\build_win_app.bat`) to build `dist\QCue\QCue.exe` with `QCue pixel tears icon.ico`.
 
 ## Quick Start (Linux Mint)
 
@@ -80,7 +80,7 @@ chmod +x scripts/setup.sh scripts/start.sh "Build QCue Linux.sh" scripts/build_l
 ./scripts/start.sh
 ```
 
-To build a standalone binary, double-click **`Build QCue Linux.sh`** (or run `./scripts/build_linux_app.sh`), which outputs `dist/QCue/QCue` along with `QCue.desktop` using `QCue pixel icon.png`.
+To build a standalone binary, double-click **`Build QCue Linux.sh`** (or run `./scripts/build_linux_app.sh`), which outputs `dist/QCue/QCue` along with `QCue.desktop` using `QCue pixel tears icon.png`.
 
 ## Keyboard Shortcuts
 

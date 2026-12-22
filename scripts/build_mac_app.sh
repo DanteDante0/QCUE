@@ -61,8 +61,8 @@ ADD_DATA_ARGS=(
     "--add-data" "$(pwd)/fixtures:fixtures"
 )
 ICON_ARGS=()
-if [ -f "$(pwd)/QCue pixel icon.icns" ]; then
-    cp "$(pwd)/QCue pixel icon.icns" "$STAGE_DIR/QCue.icns"
+if [ -f "$(pwd)/QCue pixel tears icon.icns" ]; then
+    cp "$(pwd)/QCue pixel tears icon.icns" "$STAGE_DIR/QCue.icns"
     ICON_ARGS+=("--icon" "$STAGE_DIR/QCue.icns")
 fi
 if [ -d "${BREW_PREFIX}/lib/girepository-1.0" ]; then

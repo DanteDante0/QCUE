@@ -18,8 +18,8 @@ if errorlevel 1 (
 )
 
 set "ICON_ARG="
-if exist "QCue pixel icon.ico" (
-    set ICON_ARG=--icon "QCue pixel icon.ico"
+if exist "QCue pixel tears icon.ico" (
+    set ICON_ARG=--icon "QCue pixel tears icon.ico"
 )
 
 echo === Building standalone QCue.exe for Windows ===
