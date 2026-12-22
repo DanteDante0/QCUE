@@ -1528,6 +1528,7 @@ class ShowCueMainWindow(QMainWindow):
         self._cue_snapshots = {c.id: copy.deepcopy(c) for c in self.engine.show.cues}
         self._cards_snapshot = copy.deepcopy(self.engine.show.cards_grid)
         self._saved_snapshot = self._serialize_show_snapshot()
+        self.engine.preload_hotkey_cues()
         self._schedule_preflight()
         self.cue_table.setFocus(Qt.OtherFocusReason)
 
@@ -1706,6 +1707,8 @@ class ShowCueMainWindow(QMainWindow):
                     QMessageBox.warning(self, "Reserved Hotkey", msg)
                     raw_hk = cue.hotkey or ""
         cue.hotkey = raw_hk or None
+        if cue.hotkey and cue.armed:
+            self.engine.load_cue(cue.id)
         cue.osc_trigger = self.b_osc.text().strip() or None
         prev_target = cue.target_cue_id
         cue.target_cue_id = self.b_target.currentData()
@@ -1814,6 +1817,10 @@ class ShowCueMainWindow(QMainWindow):
             new_val = cleaned
         cmd = EditCueFieldCommand(self.cue_model, self.engine.show, cue_id, field, old_val, new_val)
         self.undo_stack.push(cmd)
+        if field == "hotkey" and new_val:
+            c = self.engine.show.get_cue(cue_id)
+            if c is not None and c.armed:
+                self.engine.load_cue(cue_id)
         if field == "duration_ms":
             c = self.engine.show.get_cue(cue_id)
             if isinstance(c, (AudioCue, VideoCue)) and int(getattr(c, "end_time_ms", 0)) > 0:

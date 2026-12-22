@@ -95,6 +95,7 @@ class CueEngine:
 
         if self._standby_cue_id:
             self.load_cue(self._standby_cue_id)
+        self.preload_hotkey_cues()
 
     @property
     def show(self) -> Show:
@@ -116,6 +117,13 @@ class CueEngine:
             self._video.configure(show, project_root=project_root)
         if self._standby_cue_id:
             self.load_cue(self._standby_cue_id)
+        self.preload_hotkey_cues()
+
+    def preload_hotkey_cues(self) -> None:
+        """Keep every armed cue with an assigned hotkey pre-loaded."""
+        for cue in self._show.cues:
+            if cue.armed and cue.hotkey:
+                self.load_cue(cue.id)
 
     def set_callbacks(
         self,
@@ -230,7 +238,10 @@ class CueEngine:
 
         return rt.state
 
-    def unload_cue(self, cue_id: str) -> None:
+    def unload_cue(self, cue_id: str, force: bool = False) -> None:
+        cue = self._show.get_cue(cue_id)
+        if not force and cue is not None and cue.hotkey:
+            return
         rt = self.get_runtime(cue_id)
         if rt.state in (CueState.LOADED, CueState.COMPLETED, CueState.STOPPED):
             rt.state = CueState.UNLOADED
