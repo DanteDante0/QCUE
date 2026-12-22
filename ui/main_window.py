@@ -88,6 +88,7 @@ from media.transcoder import (
 from media.video_gl import StageOutputWindow, VideoStageManager
 from media.waveform import extract_peaks_async
 from ui.cue_table import CueTableModel, CueTableView
+from ui.cards_inspector import CardsInspectorWidget
 from ui.group_inspector import GroupInspectorWidget
 from ui.light_inspector import LightInspectorWidget
 from ui.surface_editor import SurfaceEditorWidget
@@ -1114,6 +1115,9 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor = SurfaceEditorWidget(self.video, self)
         self.light_inspector = LightInspectorWidget(self.artnet, self)
         self.group_inspector = GroupInspectorWidget(self)
+        self.cards_inspector = CardsInspectorWidget(
+            on_trigger_cue=self._trigger_card_cue, parent=self
+        )
         self.fade_inspector = self._build_fade_tab()
         self.osc_inspector = self._build_osc_tab()
 
@@ -1123,6 +1127,7 @@ class ShowCueMainWindow(QMainWindow):
         self.inspector_tabs.addTab(self.light_inspector, "Lighting")
         self.inspector_tabs.addTab(self.group_inspector, "Groups")
         self.inspector_tabs.addTab(self.osc_inspector, "OSC")
+        self.inspector_tabs.addTab(self.cards_inspector, "Cards")
 
         insp_layout.addWidget(self.inspector_tabs)
 
@@ -1180,6 +1185,7 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_model.dataChanged.connect(lambda *_a: self.light_inspector.refresh_chase_targets())
         self.group_inspector.group_modified.connect(self._on_group_modified)
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
+        self.cards_inspector.modified.connect(self._on_cards_modified)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
         self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
         self.surface_editor.image_file_chosen.connect(self._on_image_file_chosen)
@@ -1410,6 +1416,7 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.bind_show(self.engine.show, project_root=root)
         self.light_inspector.bind_show(self.engine.show)
         self.group_inspector.bind_show(self.engine.show)
+        self.cards_inspector.bind_show(self.engine.show)
         self.lock_btn.setChecked(self.engine.show.settings.show_locked)
         self.auto_num_chk.setChecked(self.engine.show.settings.auto_number_cues)
         self._set_show_locked(self.engine.show.settings.show_locked)
@@ -1980,6 +1987,12 @@ class ShowCueMainWindow(QMainWindow):
         row = self.cue_model.row_for_cue(src_cue.id)
         if row >= 0:
             self.cue_table.selectRow(row)
+
+    def _on_cards_modified(self) -> None:
+        self._mark_dirty() if hasattr(self, "_mark_dirty") else None
+
+    def _trigger_card_cue(self, cue_id: str) -> None:
+        self.engine.trigger_out_of_band(cue_id, source="card")
 
     def _on_group_modified(self) -> None:
         self.cue_model.refresh_all()

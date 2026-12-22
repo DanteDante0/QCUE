@@ -600,6 +600,9 @@ class Show:
     fixture_groups: list[FixtureGroup] = field(default_factory=list)
     chase_presets: list[ChasePreset] = field(default_factory=list)
     custom_profiles: list[dict[str, Any]] = field(default_factory=list)
+    cards_grid: dict[str, Any] = field(
+        default_factory=lambda: {"rows": 3, "cols": 4, "slots": []}
+    )
     cues: list[BaseCue] = field(default_factory=list)
 
     def get_cue(self, cue_id: str | None) -> BaseCue | None:
@@ -744,6 +747,12 @@ def show_from_dict(data: dict[str, Any]) -> Show:
     ]
 
     custom_profiles = list(data.get("custom_profiles") or [])
+    raw_cards = data.get("cards_grid")
+    cards_grid = (
+        dict(raw_cards)
+        if isinstance(raw_cards, dict)
+        else {"rows": 3, "cols": 4, "slots": []}
+    )
 
     cues = [cue_from_dict(c) for c in (data.get("cues") or [])]
 
@@ -757,6 +766,7 @@ def show_from_dict(data: dict[str, Any]) -> Show:
         fixture_groups=groups,
         chase_presets=chase_presets,
         custom_profiles=custom_profiles,
+        cards_grid=cards_grid,
         cues=cues,
     )
 
