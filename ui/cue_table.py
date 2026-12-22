@@ -547,8 +547,34 @@ class CueTableView(QTableView):
         mime.setData(self.INTERNAL_ROW_MIME, str(idx.row()).encode("utf-8"))
         drag = QDrag(self)
         drag.setMimeData(mime)
+
+        # Render a floating ghost pill of the cue being dragged
+        cue = self.model().cue_at(idx.row()) if hasattr(self.model(), "cue_at") else None
+        if cue is not None:
+            from PySide6.QtGui import QFont, QPixmap
+
+            num = f"Q{cue.number}  " if cue.number else ""
+            label = f"⋮⋮  {num}{cue.name or cue.type}"
+            pm = QPixmap(min(360, max(160, len(label) * 8 + 28)), 30)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor("#4DA3FF"), 2))
+            p.setBrush(QColor(30, 44, 68, 235))
+            p.drawRoundedRect(1, 1, pm.width() - 2, pm.height() - 2, 6, 6)
+            f = QFont(self.font())
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("#EAF2FF"))
+            p.drawText(pm.rect().adjusted(10, 0, -10, 0), Qt.AlignVCenter | Qt.AlignLeft, label)
+            p.end()
+            drag.setPixmap(pm)
+            drag.setHotSpot(pm.rect().center())
+
+        self.viewport().update()
         drag.exec(Qt.MoveAction)
         self._dragging_row = None
+        self.viewport().update()
 
     def dragEnterEvent(self, event) -> None:
         if self._locked:
@@ -618,11 +644,24 @@ class CueTableView(QTableView):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
-        if self._drop_indicator_row is None and self._drop_into_group_id is None and self._retarget_cue_id is None:
+        if (
+            self._dragging_row is None
+            and self._drop_indicator_row is None
+            and self._drop_into_group_id is None
+            and self._retarget_cue_id is None
+        ):
             return
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.Antialiasing)
         vw = self.viewport().width()
+        # Dim and outline the source row being dragged
+        if self._dragging_row is not None and 0 <= self._dragging_row < self.model().rowCount():
+            src_rect = self.visualRect(self.model().index(self._dragging_row, 0))
+            if src_rect.isValid():
+                full_src = QRect(2, src_rect.top() + 1, vw - 4, src_rect.height() - 2)
+                painter.setPen(QPen(QColor("#4DA3FF"), 1, Qt.DashLine))
+                painter.setBrush(QColor(15, 22, 34, 130))
+                painter.drawRoundedRect(full_src, 3, 3)
         if self._retarget_cue_id is not None and self._drop_indicator_row is not None:
             rect = self.visualRect(self.model().index(self._drop_indicator_row, 0))
             full_rect = QRect(2, rect.top() + 1, vw - 4, rect.height() - 2)
@@ -646,11 +685,20 @@ class CueTableView(QTableView):
                 y = last_rect.bottom()
             else:
                 y = self.visualRect(self.model().index(self._drop_indicator_row, 0)).top()
-            painter.setPen(QPen(QColor("#4DA3FF"), 3))
-            painter.drawLine(4, y, vw - 4, y)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(77, 163, 255, 55))
+            painter.drawRect(0, y - 5, vw, 10)
+            painter.setPen(QPen(QColor("#4DA3FF"), 4))
+            painter.drawLine(6, y, vw - 6, y)
             painter.setBrush(QColor("#4DA3FF"))
-            painter.drawEllipse(QRect(2, y - 4, 8, 8))
-            painter.drawEllipse(QRect(vw - 10, y - 4, 8, 8))
+            painter.drawEllipse(QRect(1, y - 5, 10, 10))
+            painter.drawEllipse(QRect(vw - 11, y - 5, 10, 10))
+            badge_rect = QRect(vw - 92, max(2, y - 11), 78, 20)
+            painter.setPen(QPen(QColor("#4DA3FF"), 1))
+            painter.setBrush(QColor(22, 38, 62, 235))
+            painter.drawRoundedRect(badge_rect, 4, 4)
+            painter.setPen(QColor("#EAF2FF"))
+            painter.drawText(badge_rect, Qt.AlignCenter, "Move here")
         painter.end()
 
     def dropEvent(self, event) -> None:
