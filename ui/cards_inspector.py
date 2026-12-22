@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QMimeData, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QDrag, QFontMetrics
 from PySide6.QtWidgets import (
+    QApplication,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -26,6 +29,125 @@ from PySide6.QtWidgets import (
 from core.show_model import BaseCue, Show
 
 
+class _CardButton(QPushButton):
+    """Square card button supporting drag-and-drop swapping."""
+
+    _MIME = "application/x-qcue-card"
+
+    def __init__(self, inspector: CardsInspectorWidget, row: int, col: int) -> None:
+        super().__init__()
+        self._inspector = inspector
+        self.row = row
+        self.col = col
+        self._drag_start_pos = None
+        self.setAcceptDrops(True)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._inspector.edit_mode_btn.isChecked():
+            self._drag_start_pos = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if (
+            self._inspector.edit_mode_btn.isChecked()
+            and self._drag_start_pos is not None
+            and (event.buttons() & Qt.LeftButton)
+            and (event.position().toPoint() - self._drag_start_pos).manhattanLength()
+            >= QApplication.startDragDistance()
+        ):
+            self._drag_start_pos = None
+            drag = QDrag(self)
+            mime = QMimeData()
+            mime.setData(self._MIME, f"{self.row},{self.col}".encode("utf-8"))
+            drag.setMimeData(mime)
+            drag.setPixmap(self.grab())
+            drag.setHotSpot(event.position().toPoint())
+            self.setDown(False)
+            drag.exec(Qt.MoveAction)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_start_pos = None
+        super().mouseReleaseEvent(event)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if self._inspector.edit_mode_btn.isChecked() and event.mimeData().hasFormat(self._MIME):
+            event.acceptProposedAction()
+            self.setStyleSheet(
+                self.styleSheet()
+                + " QPushButton { border: 2px solid #5b8cff; }"
+            )
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self._inspector._update_button_display(self, self.row, self.col)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        if not self._inspector.edit_mode_btn.isChecked() or not event.mimeData().hasFormat(self._MIME):
+            event.ignore()
+            return
+        raw = bytes(event.mimeData().data(self._MIME)).decode("utf-8", errors="ignore")
+        try:
+            src_r, src_c = (int(x) for x in raw.split(",", 1))
+        except ValueError:
+            event.ignore()
+            return
+        self._inspector._swap_slots(src_r, src_c, self.row, self.col)
+        event.acceptProposedAction()
+
+
+class _SquareGridContainer(QWidget):
+    """Container widget that keeps card buttons strictly square (>= 32x32)."""
+
+    def __init__(self, inspector: CardsInspectorWidget) -> None:
+        super().__init__()
+        self._inspector = inspector
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._inspector.update_card_square_sizes()
+
+
+class _AutoFitLabel(QLabel):
+    """Word-wrapping QLabel that shrinks its font to fit its box instead of growing it."""
+
+    def __init__(self, max_pt: int = 13, min_pt: int = 7, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._max_pt = max_pt
+        self._min_pt = min_pt
+        self.setAlignment(Qt.AlignCenter)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self._fit_font()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_font()
+
+    def _fit_font(self) -> None:
+        text = self.text()
+        w = self.width()
+        h = self.height()
+        if not text or w <= 4 or h <= 4:
+            return
+        font = self.font()
+        bounds = QRect(0, 0, w, 10000)
+        for pt in range(self._max_pt, self._min_pt - 1, -1):
+            font.setPointSize(pt)
+            fm = QFontMetrics(font)
+            rect = fm.boundingRect(bounds, Qt.AlignCenter | Qt.TextWordWrap, text)
+            if rect.width() <= w and rect.height() <= h:
+                break
+        self.setFont(font)
+
+
 class _AssignCardDialog(QDialog):
     """Dialog to assign a cue number and optional custom label to a card."""
 
@@ -34,11 +156,13 @@ class _AssignCardDialog(QDialog):
         cues: list[BaseCue],
         current_number: str = "",
         current_label: str = "",
+        current_color: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Assign Card to Cue")
         self.setMinimumWidth(320)
+        self._color = current_color.strip()
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -63,8 +187,20 @@ class _AssignCardDialog(QDialog):
         self.label_edit = QLineEdit(current_label)
         self.label_edit.setPlaceholderText("Optional custom label")
 
+        color_row = QHBoxLayout()
+        self.color_btn = QPushButton()
+        self.color_btn.setFixedHeight(26)
+        self.color_btn.clicked.connect(self._pick_color)
+        reset_color_btn = QPushButton("Default")
+        reset_color_btn.setFixedWidth(68)
+        reset_color_btn.clicked.connect(self._reset_color)
+        color_row.addWidget(self.color_btn, 1)
+        color_row.addWidget(reset_color_btn)
+        self._update_color_preview()
+
         form.addRow("Cue Number:", self.cue_combo)
         form.addRow("Label:", self.label_edit)
+        form.addRow("Color:", color_row)
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -76,13 +212,36 @@ class _AssignCardDialog(QDialog):
 
         self._cleared = False
 
+    def _pick_color(self) -> None:
+        initial = QColor(self._color) if self._color else QColor("#2c3545")
+        chosen = QColorDialog.getColor(initial, self, "Choose Card Color")
+        if chosen.isValid():
+            self._color = chosen.name()
+            self._update_color_preview()
+
+    def _reset_color(self) -> None:
+        self._color = ""
+        self._update_color_preview()
+
+    def _update_color_preview(self) -> None:
+        if self._color:
+            c = QColor(self._color)
+            text = "#111111" if c.lightness() > 140 else "#f2f5f9"
+            self.color_btn.setText(self._color)
+            self.color_btn.setStyleSheet(
+                f"background-color: {self._color}; color: {text}; border: 1px solid #555; border-radius: 4px;"
+            )
+        else:
+            self.color_btn.setText("Default")
+            self.color_btn.setStyleSheet("")
+
     def _clear_and_accept(self) -> None:
         self._cleared = True
         self.accept()
 
-    def result_values(self) -> tuple[str, str]:
+    def result_values(self) -> tuple[str, str, str]:
         if self._cleared:
-            return "", ""
+            return "", "", ""
         idx = self.cue_combo.currentIndex()
         data = self.cue_combo.itemData(idx)
         text = self.cue_combo.currentText().strip()
@@ -90,7 +249,7 @@ class _AssignCardDialog(QDialog):
             cue_number = str(data).strip()
         else:
             cue_number = text.lstrip("Qq").split("—", 1)[0].strip()
-        return cue_number, self.label_edit.text().strip()
+        return cue_number, self.label_edit.text().strip(), self._color
 
 
 class CardsInspectorWidget(QWidget):
@@ -107,7 +266,7 @@ class CardsInspectorWidget(QWidget):
         self._show: Show | None = None
         self._on_trigger_cue = on_trigger_cue
         self._buttons: dict[tuple[int, int], QPushButton] = {}
-        self._labels: dict[tuple[int, int], QLabel] = {}
+        self._labels: dict[tuple[int, int], _AutoFitLabel] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -138,7 +297,7 @@ class CardsInspectorWidget(QWidget):
 
         bar.addStretch(1)
 
-        self.status_label = QLabel("Click a card to trigger its cue. Right-click to assign.")
+        self.status_label = QLabel("Click to trigger. Enable Edit Mode to edit or drag cards.")
         self.status_label.setStyleSheet("color: #9aa0a6; font-size: 11px;")
         bar.addWidget(self.status_label)
         root.addLayout(bar)
@@ -146,10 +305,11 @@ class CardsInspectorWidget(QWidget):
         # Scrollable grid
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.grid_container = QWidget()
+        self.grid_container = _SquareGridContainer(self)
         self.grid_layout = QGridLayout(self.grid_container)
         self.grid_layout.setContentsMargins(4, 4, 4, 4)
         self.grid_layout.setSpacing(8)
+        self.grid_layout.setAlignment(Qt.AlignCenter)
         self.scroll.setWidget(self.grid_container)
         root.addWidget(self.scroll, 1)
 
@@ -184,7 +344,9 @@ class CardsInspectorWidget(QWidget):
                 continue
         return out
 
-    def _set_slot(self, row: int, col: int, cue_number: str, label: str = "") -> None:
+    def _set_slot(
+        self, row: int, col: int, cue_number: str, label: str = "", color: str = ""
+    ) -> None:
         if not self._show:
             return
         if not isinstance(self._show.cards_grid, dict):
@@ -199,9 +361,10 @@ class CardsInspectorWidget(QWidget):
             if not (int(s.get("row", -1)) == row and int(s.get("col", -1)) == col)
         ]
         if cue_number:
-            slots.append(
-                {"row": row, "col": col, "cue_number": cue_number, "label": label}
-            )
+            slot_entry = {"row": row, "col": col, "cue_number": cue_number, "label": label}
+            if color:
+                slot_entry["color"] = color
+            slots.append(slot_entry)
         self._show.cards_grid["slots"] = slots
         self.modified.emit()
 
@@ -240,12 +403,10 @@ class CardsInspectorWidget(QWidget):
         rows = self.rows_spin.value()
         cols = self.cols_spin.value()
         for r in range(rows):
-            self.grid_layout.setRowStretch(r, 1)
             for c in range(cols):
-                self.grid_layout.setColumnStretch(c, 1)
-                btn = QPushButton()
-                btn.setMinimumSize(96, 56)
-                btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+                btn = _CardButton(self, r, c)
+                btn.setMinimumSize(32, 32)
+                btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
                 btn.setContextMenuPolicy(Qt.CustomContextMenu)
                 btn.clicked.connect(lambda _checked=False, rr=r, cc=c: self._on_card_clicked(rr, cc))
                 btn.customContextMenuRequested.connect(
@@ -253,17 +414,28 @@ class CardsInspectorWidget(QWidget):
                 )
 
                 btn_layout = QVBoxLayout(btn)
-                btn_layout.setContentsMargins(8, 6, 8, 6)
-                lbl = QLabel()
-                lbl.setAlignment(Qt.AlignCenter)
-                lbl.setWordWrap(True)
-                lbl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                btn_layout.setContentsMargins(3, 2, 3, 2)
+                lbl = _AutoFitLabel()
                 btn_layout.addWidget(lbl)
 
                 self._buttons[(r, c)] = btn
                 self._labels[(r, c)] = lbl
                 self._update_button_display(btn, r, c)
                 self.grid_layout.addWidget(btn, r, c)
+        self.update_card_square_sizes()
+
+    def update_card_square_sizes(self) -> None:
+        rows = self.rows_spin.value()
+        cols = self.cols_spin.value()
+        if rows <= 0 or cols <= 0 or not self._buttons:
+            return
+        m = self.grid_layout.contentsMargins()
+        sp = self.grid_layout.spacing()
+        avail_w = self.grid_container.width() - m.left() - m.right() - sp * (cols - 1)
+        avail_h = self.grid_container.height() - m.top() - m.bottom() - sp * (rows - 1)
+        side = max(32, min(avail_w // cols, avail_h // rows))
+        for btn in self._buttons.values():
+            btn.setFixedSize(side, side)
 
     def _update_button_display(self, btn: QPushButton, row: int, col: int) -> None:
         lbl = self._labels.get((row, col))
@@ -274,36 +446,74 @@ class CardsInspectorWidget(QWidget):
                 lbl.setStyleSheet("color: #707880; background: transparent; border: none;")
             btn.setStyleSheet(
                 "QPushButton { background-color: #23262b; "
-                "border: 1px dashed #3d424a; border-radius: 6px; padding: 4px; }"
+                "border: 1px dashed #3d424a; border-radius: 6px; padding: 0px; }"
                 "QPushButton:hover { border-color: #5b8cff; }"
             )
             return
 
         num = str(slot["cue_number"]).strip()
         custom_label = str(slot.get("label", "")).strip()
+        custom_color = str(slot.get("color", "")).strip()
         cue = self._find_cue_by_number(num)
         title = custom_label or (cue.name if cue else "Missing Cue")
         if lbl is not None:
             lbl.setText(f"Q{num}\n{title}")
         if cue is not None:
-            if lbl is not None:
-                lbl.setStyleSheet(
-                    "color: #e8eef8; font-weight: 600; background: transparent; border: none;"
+            bg = QColor(custom_color) if custom_color else None
+            if bg is not None and bg.isValid():
+                bg_hex = bg.name()
+                hover_hex = bg.lighter(118).name()
+                press_hex = bg.darker(115).name()
+                border_hex = bg.lighter(135).name()
+                text_hex = "#111111" if bg.lightness() > 140 else "#f2f5f9"
+                if lbl is not None:
+                    lbl.setStyleSheet(
+                        f"color: {text_hex}; font-weight: 600; background: transparent; border: none;"
+                    )
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {bg_hex}; "
+                    f"border: 1px solid {border_hex}; border-radius: 6px; padding: 0px; }}"
+                    f"QPushButton:hover {{ background-color: {hover_hex}; }}"
+                    f"QPushButton:pressed {{ background-color: {press_hex}; }}"
                 )
-            btn.setStyleSheet(
-                "QPushButton { background-color: #2c3545; "
-                "border: 1px solid #4c6ea8; border-radius: 6px; padding: 4px; }"
-                "QPushButton:hover { background-color: #36445c; border-color: #6f98df; }"
-                "QPushButton:pressed { background-color: #46618c; }"
-            )
+            else:
+                if lbl is not None:
+                    lbl.setStyleSheet(
+                        "color: #e8eef8; font-weight: 600; background: transparent; border: none;"
+                    )
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #2c3545; "
+                    "border: 1px solid #4c6ea8; border-radius: 6px; padding: 0px; }"
+                    "QPushButton:hover { background-color: #36445c; border-color: #6f98df; }"
+                    "QPushButton:pressed { background-color: #46618c; }"
+                )
         else:
             if lbl is not None:
                 lbl.setStyleSheet("color: #f0b0b0; background: transparent; border: none;")
             btn.setStyleSheet(
                 "QPushButton { background-color: #3a2626; "
-                "border: 1px solid #8c4646; border-radius: 6px; padding: 4px; }"
+                "border: 1px solid #8c4646; border-radius: 6px; padding: 0px; }"
                 "QPushButton:hover { background-color: #4a2e2e; }"
             )
+
+    def _swap_slots(self, r1: int, c1: int, r2: int, c2: int) -> None:
+        if (r1, c1) == (r2, c2) or not self._show:
+            return
+        if not isinstance(self._show.cards_grid, dict):
+            return
+        slots = list(self._show.cards_grid.get("slots", []))
+        for s in slots:
+            sr, sc = int(s.get("row", -1)), int(s.get("col", -1))
+            if (sr, sc) == (r1, c1):
+                s["row"], s["col"] = r2, c2
+            elif (sr, sc) == (r2, c2):
+                s["row"], s["col"] = r1, c1
+        self._show.cards_grid["slots"] = slots
+        self.modified.emit()
+        for key in ((r1, c1), (r2, c2)):
+            btn = self._buttons.get(key)
+            if btn is not None:
+                self._update_button_display(btn, key[0], key[1])
 
     def _on_card_clicked(self, row: int, col: int) -> None:
         slot = self._slot_map().get((row, col))
@@ -339,11 +549,12 @@ class CardsInspectorWidget(QWidget):
             self._show.cues,
             current_number=str(slot.get("cue_number", "")),
             current_label=str(slot.get("label", "")),
+            current_color=str(slot.get("color", "")),
             parent=self,
         )
         if dlg.exec() == QDialog.Accepted:
-            num, label = dlg.result_values()
-            self._set_slot(row, col, num, label)
+            num, label, color = dlg.result_values()
+            self._set_slot(row, col, num, label, color)
             btn = self._buttons.get((row, col))
             if btn is not None:
                 self._update_button_display(btn, row, col)

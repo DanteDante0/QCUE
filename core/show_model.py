@@ -579,6 +579,7 @@ class ShowSettings:
     global_video_transform: dict[str, Any] = field(default_factory=default_global_transform)
     global_color_fx: dict[str, Any] = field(default_factory=default_color_fx)
     favorite_colors: list[list[int]] = field(default_factory=list)
+    web_remote_port: int = 7777
 
 
 @dataclass

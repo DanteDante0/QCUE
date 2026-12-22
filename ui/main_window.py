@@ -88,6 +88,7 @@ from media.transcoder import (
 from media.video_gl import StageOutputWindow, VideoStageManager
 from media.waveform import extract_peaks_async
 from ui.cue_table import CueTableModel, CueTableView
+from core.web_remote import WebRemoteServer
 from ui.cards_inspector import CardsInspectorWidget
 from ui.group_inspector import GroupInspectorWidget
 from ui.light_inspector import LightInspectorWidget
@@ -692,7 +693,7 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Bus 'Main L/R' Sink:", self.bus_main_edit)
         layout.addRow("Audition Audio Out:", self.audition_audio_combo)
         layout.addRow("Audition Video Out:", self.audition_video_combo)
-        layout.addRow("Panic Fade Duration:", self.panic_spin)
+        layout.addRow("Stop Fade Duration:", self.panic_spin)
         layout.addRow("Trigger GO Safety (Debounce):", self.debounce_spin)
         layout.addRow("Cue Numbering:", self.auto_number_chk)
         tabs.addTab(gen_w, "General & Buses")
@@ -850,6 +851,7 @@ class ShowCueMainWindow(QMainWindow):
     """Main ShowCue booth control window."""
 
     _transcode_finished = Signal(bool, str, str, object)  # ok, out_path, msg, target_cue
+    _visual_cue_triggered = Signal(str)  # cue_id (thread-safe stage window open)
 
     def __init__(
         self,
@@ -951,7 +953,7 @@ class ShowCueMainWindow(QMainWindow):
 
         self.go_btn = QPushButton("GO  [Space]")
         self.go_btn.setObjectName("GoButton")
-        self.panic_btn = QPushButton("PANIC  [Esc]")
+        self.panic_btn = QPushButton("STOP  [Esc]")
         self.panic_btn.setObjectName("PanicButton")
         self.load_btn = QPushButton("Load [L]")
         self.pause_btn = QPushButton("Pause [P]")
@@ -1185,6 +1187,7 @@ class ShowCueMainWindow(QMainWindow):
         self.cue_model.dataChanged.connect(lambda *_a: self.light_inspector.refresh_chase_targets())
         self.group_inspector.group_modified.connect(self._on_group_modified)
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
+        self._visual_cue_triggered.connect(self._ensure_stage_window_for_cue_id)
         self.cards_inspector.modified.connect(self._on_cards_modified)
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
         self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
@@ -1192,6 +1195,19 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
         self.surface_editor.blackout_display_toggled.connect(self._toggle_display_blackout)
 
+        default_port = int(getattr(self.engine.show.settings, "web_remote_port", 7777) or 7777)
+        self.web_remote = WebRemoteServer(self.engine, port=default_port)
+        self.web_remote_url_label = QLabel()
+        self.web_remote_url_label.setStyleSheet("color: #9aa0a6; font-size: 11px; padding-right: 4px;")
+        self.web_remote_port_spin = QSpinBox()
+        self.web_remote_port_spin.setRange(1024, 65535)
+        self.web_remote_port_spin.setValue(default_port)
+        self.web_remote_port_spin.setFixedWidth(68)
+        self.web_remote_port_spin.setToolTip("Web Remote HTTP port (changes apply immediately)")
+        self.web_remote_port_spin.valueChanged.connect(self._on_web_remote_port_changed)
+        self.statusBar().addPermanentWidget(self.web_remote_url_label)
+        self.statusBar().addPermanentWidget(self.web_remote_port_spin)
+        self._restart_web_remote(default_port)
         self.statusBar().showMessage("QCue ready")
 
     def _build_fade_tab(self) -> QWidget:
@@ -1417,6 +1433,12 @@ class ShowCueMainWindow(QMainWindow):
         self.light_inspector.bind_show(self.engine.show)
         self.group_inspector.bind_show(self.engine.show)
         self.cards_inspector.bind_show(self.engine.show)
+        wr_port = int(getattr(self.engine.show.settings, "web_remote_port", 7777) or 7777)
+        if hasattr(self, "web_remote_port_spin") and self.web_remote_port_spin.value() != wr_port:
+            self.web_remote_port_spin.blockSignals(True)
+            self.web_remote_port_spin.setValue(wr_port)
+            self.web_remote_port_spin.blockSignals(False)
+            self._restart_web_remote(wr_port)
         self.lock_btn.setChecked(self.engine.show.settings.show_locked)
         self.auto_num_chk.setChecked(self.engine.show.settings.auto_number_cues)
         self._set_show_locked(self.engine.show.settings.show_locked)
@@ -1430,6 +1452,8 @@ class ShowCueMainWindow(QMainWindow):
             self._sync_inspector_to_cue(self.engine.show.cues[0])
         self._patch_snapshot = self._capture_patch_snapshot()
         self._cue_snapshots = {c.id: copy.deepcopy(c) for c in self.engine.show.cues}
+        self._cards_snapshot = copy.deepcopy(self.engine.show.cards_grid)
+        self._saved_snapshot = self._serialize_show_snapshot()
         self.cue_table.setFocus(Qt.OtherFocusReason)
 
     def _selected_cue(self) -> BaseCue | None:
@@ -1733,7 +1757,7 @@ class ShowCueMainWindow(QMainWindow):
                 "background-color: #1E5631; color: #E6ECE8; padding: 3px 8px; border-radius: 3px; font-weight: 700;"
             )
         else:
-            self.spacebar_led.setText("TEXT INPUT (Esc=Panic)")
+            self.spacebar_led.setText("TEXT INPUT (Esc=Stop)")
             self.spacebar_led.setStyleSheet(
                 "background-color: #6B4C11; color: #E6ECE8; padding: 3px 8px; border-radius: 3px; font-weight: 700;"
             )
@@ -1743,15 +1767,7 @@ class ShowCueMainWindow(QMainWindow):
             return
         fired_id = self.engine.go()
         if fired_id and not self.engine.audition_mode:
-            fired = self.engine.show.get_cue(fired_id)
-            if isinstance(fired, (VideoCue, ImageCue, TextCue)):
-                dm = getattr(fired, "display_mode", "auto")
-                if dm == "windowed":
-                    self.stage_mode_combo.setCurrentText("Windowed")
-                elif dm == "fullscreen":
-                    self.stage_mode_combo.setCurrentText("Fullscreen")
-                if not self.stage_btn.isChecked():
-                    self.stage_btn.setChecked(True)
+            self._ensure_stage_window_for_cue_id(fired_id)
         if self.engine.standby_cue_id:
             row = self.cue_model.row_for_cue(self.engine.standby_cue_id)
             if row >= 0:
@@ -1768,7 +1784,7 @@ class ShowCueMainWindow(QMainWindow):
     def _cancel_panic(self) -> None:
         if self.engine.cancel_panic():
             self.cue_model.refresh_all()
-            self.statusBar().showMessage("PANIC cancelled — restored previous playback & levels", 3000)
+            self.statusBar().showMessage("STOP cancelled — restored previous playback & levels", 3000)
 
     def _load_selected(self) -> None:
         cue = self._selected_cue()
@@ -1825,6 +1841,8 @@ class ShowCueMainWindow(QMainWindow):
         if isinstance(cue, (VideoCue, ImageCue, TextCue)):
             st = self.engine.get_state(cue_id)
             if st == CueState.RUNNING:
+                if not self.engine.audition_mode:
+                    self._visual_cue_triggered.emit(cue_id)
                 self._sync_audition_stage_window()
             elif st in (CueState.COMPLETED, CueState.LOADED, CueState.STOPPED):
                 self._on_visual_layers_idle()
@@ -1988,11 +2006,68 @@ class ShowCueMainWindow(QMainWindow):
         if row >= 0:
             self.cue_table.selectRow(row)
 
+    def _restart_web_remote(self, port: int) -> None:
+        self.web_remote.stop()
+        self.web_remote.port = int(port)
+        try:
+            url = self.web_remote.start()
+            self.web_remote_url_label.setText(f"Web Remote: {url}  Port:")
+        except OSError:
+            self.web_remote_url_label.setText(f"Web Remote: port {port} unavailable  Port:")
+
+    def _on_web_remote_port_changed(self, port: int) -> None:
+        self.engine.show.settings.web_remote_port = int(port)
+        self._restart_web_remote(int(port))
+
     def _on_cards_modified(self) -> None:
-        self._mark_dirty() if hasattr(self, "_mark_dirty") else None
+        if self._restoring_undo:
+            return
+        after = copy.deepcopy(self.engine.show.cards_grid)
+        before = getattr(self, "_cards_snapshot", after)
+        if before == after:
+            return
+        win = self
+
+        class _CardsGridCommand(QUndoCommand):
+            def __init__(self) -> None:
+                super().__init__("Edit Cards")
+
+            def _apply(self, state: dict[str, Any]) -> None:
+                win._restoring_undo = True
+                try:
+                    win.engine.show.cards_grid = copy.deepcopy(state)
+                    win._cards_snapshot = copy.deepcopy(state)
+                    win.cards_inspector.bind_show(win.engine.show)
+                finally:
+                    win._restoring_undo = False
+
+            def undo(self) -> None:
+                self._apply(before)
+
+            def redo(self) -> None:
+                self._apply(after)
+
+        self._cards_snapshot = copy.deepcopy(after)
+        self.undo_stack.push(_CardsGridCommand())
+
+    def _ensure_stage_window_for_cue_id(self, cue_id: str) -> None:
+        if self.engine.audition_mode:
+            return
+        cue = self.engine.show.get_cue(cue_id)
+        if not isinstance(cue, (VideoCue, ImageCue, TextCue)):
+            return
+        dm = getattr(cue, "display_mode", "auto")
+        if dm == "windowed":
+            self.stage_mode_combo.setCurrentText("Windowed")
+        elif dm == "fullscreen":
+            self.stage_mode_combo.setCurrentText("Fullscreen")
+        if not self.stage_btn.isChecked():
+            self.stage_btn.setChecked(True)
 
     def _trigger_card_cue(self, cue_id: str) -> None:
-        self.engine.trigger_out_of_band(cue_id, source="card")
+        fired_id = self.engine.trigger_out_of_band(cue_id, source="card")
+        if fired_id and not self.engine.audition_mode:
+            self._ensure_stage_window_for_cue_id(fired_id)
 
     def _on_group_modified(self) -> None:
         self.cue_model.refresh_all()
@@ -2874,6 +2949,7 @@ class ShowCueMainWindow(QMainWindow):
             return
         save_show(self.engine.show, self._show_path)
         _remember_recent_show(self._show_path)
+        self._saved_snapshot = self._serialize_show_snapshot()
         self._update_window_title()
         self.statusBar().showMessage(f"Saved {self._show_path.name}", 3000)
 
@@ -2906,7 +2982,44 @@ class ShowCueMainWindow(QMainWindow):
         save_show(self.engine.show, target)
         self.statusBar().showMessage(f"Autosaved ({self.AUTOSAVE_ACTION_INTERVAL} actions)", 2500)
 
+    def _serialize_show_snapshot(self) -> str:
+        import json
+        from core.show_model import show_to_dict
+
+        return json.dumps(show_to_dict(self.engine.show), sort_keys=True)
+
+    def _has_unsaved_changes(self) -> bool:
+        saved = getattr(self, "_saved_snapshot", None)
+        if not saved:
+            return False
+        return self._serialize_show_snapshot() != saved
+
     def closeEvent(self, event) -> None:
+        if self._has_unsaved_changes():
+            box = QMessageBox(self)
+            box.setWindowTitle("Unsaved Changes")
+            box.setIcon(QMessageBox.Warning)
+            box.setText("You have unsaved changes.")
+            box.setInformativeText("Would you like to save before exiting?")
+            save_btn = box.addButton("Save && Exit", QMessageBox.AcceptRole)
+            discard_btn = box.addButton("Exit Without Saving", QMessageBox.DestructiveRole)
+            cancel_btn = box.addButton("Cancel", QMessageBox.RejectRole)
+            box.setDefaultButton(save_btn)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is cancel_btn or clicked is None:
+                event.ignore()
+                return
+            if clicked is save_btn:
+                self.save_current_show()
+                if self._has_unsaved_changes():
+                    event.ignore()
+                    return
+            elif clicked is discard_btn:
+                pass
+
+        if hasattr(self, "web_remote") and self.web_remote is not None:
+            self.web_remote.stop()
         if self.stage_window is not None:
             self.stage_window.close()
         if self.audition_stage_window is not None:

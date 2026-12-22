@@ -20,9 +20,18 @@ QCue is a cross-platform live show control application built with Python, PySide
   - No separate Fade tab—select a `FadeCue` and adjust all target parameters directly in the **`Audio`** or **`Video`** tabs (opacity, zoom/scale, position, rotation, crop, color FX, gain, pan, and bus sends).
   - **`Stop Target When Fade Completes`** toggle lives in the **`Basics`** tab.
   - `0 ms` duration fades execute and complete instantly; faded image/text opacity and transforms persist after the fade finishes.
+- **Cards Inspector Tab**:
+  - Customizable square card grid (adjustable rows/columns) with auto-shrinking, word-wrapped labels and per-card color picking (saved in `.cueshow`).
+  - Click a card to trigger its linked cue immediately (including opening Stage Output for Video/Image/Text cues).
+  - Toggle **Edit Mode** to assign cues, edit labels/colors, or drag-and-drop cards to rearrange them. Full undo/redo support.
+- **Local-Network Web Remote**:
+  - Built-in browser remote (`http://<local-ip>:7777`) with an inline-editable port selector in the status bar (default `7777`, saved per show).
+  - Features **GO**, **Pause / Resume**, and **Stop** controls, a default **Cue List** view, and a collapsible square **Cards** view matching desktop card colors.
+  - Debounced disconnect detection (1-second polls, 3 failed attempts) with a full-screen offline warning overlay and no queued/replayed triggers on reconnect.
 - **Show Management & Safety**:
   - Saved Shows manager on launch with root-folder autoscanning.
-  - Timeline & Playlist Group cues, OSC cues, Start/Stop/Load/Goto/Wait/Memo cues, undo/redo stack, preflight checker, Show Lock, Audition mode, and smooth/hard Panic blackout.
+  - Unsaved-changes exit confirmation prompt (**Save & Exit**, **Exit Without Saving**, **Cancel**).
+  - Timeline & Playlist Group cues, OSC cues, Start/Stop/Load/Goto/Wait/Memo cues, undo/redo stack, preflight checker, Show Lock, Audition mode, and smooth/hard **Stop** blackout (`Esc`).
 
 ## OS Compatibility & Build Files
 
