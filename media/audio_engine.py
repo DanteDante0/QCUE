@@ -192,6 +192,8 @@ def _sink_fragment(
     if delay_ms > 0:
         extra.append(f"ts-offset={int(delay_ms) * 1_000_000}")
     suffix = (" " + " ".join(extra)) if extra else ""
+    ll_extra = extra + ["buffer-time=40000", "latency-time=10000"]
+    ll_suffix = " " + " ".join(ll_extra)
 
     if audition and (not sink_device or sink_device == "default"):
         return f"autoaudiosink{suffix}"
@@ -200,8 +202,8 @@ def _sink_fragment(
         if Gst.ElementFactory.find("pulsesink"):
             if sink_device and sink_device != "default":
                 escaped_dev = str(sink_device).replace('"', '\\"')
-                return f'pulsesink device="{escaped_dev}"{suffix}'
-            return f"pulsesink{suffix}"
+                return f'pulsesink device="{escaped_dev}"{ll_suffix}'
+            return f"pulsesink{ll_suffix}"
         if Gst.ElementFactory.find("pipewiresink"):
             if sink_device and sink_device != "default":
                 escaped_dev = str(sink_device).replace('"', '\\"')
@@ -211,20 +213,20 @@ def _sink_fragment(
             if sink_device and sink_device != "default":
                 dev_str = str(sink_device).strip()
                 if dev_str.isdigit():
-                    return f"osxaudiosink device={int(dev_str)}{suffix}"
+                    return f"osxaudiosink device={int(dev_str)}{ll_suffix}"
                 escaped_dev = dev_str.replace('"', '\\"')
-                return f'osxaudiosink unique-id="{escaped_dev}"{suffix}'
-            return f"osxaudiosink{suffix}"
+                return f'osxaudiosink unique-id="{escaped_dev}"{ll_suffix}'
+            return f"osxaudiosink{ll_suffix}"
         if Gst.ElementFactory.find("wasapisink"):
             if sink_device and sink_device != "default":
                 escaped_dev = str(sink_device).replace('"', '\\"')
-                return f'wasapisink device="{escaped_dev}"{suffix}'
-            return f"wasapisink{suffix}"
+                return f'wasapisink device="{escaped_dev}"{ll_suffix}'
+            return f"wasapisink{ll_suffix}"
         if Gst.ElementFactory.find("directsoundsink"):
             if sink_device and sink_device != "default":
                 escaped_dev = str(sink_device).replace('"', '\\"')
-                return f'directsoundsink device="{escaped_dev}"{suffix}'
-            return f"directsoundsink{suffix}"
+                return f'directsoundsink device="{escaped_dev}"{ll_suffix}'
+            return f"directsoundsink{ll_suffix}"
     return f"autoaudiosink{suffix}"
 
 
@@ -400,6 +402,8 @@ class _AudioPipelineHandle:
     started_ns: int = 0
     paused_pos_ms: float = 0.0
     pending_seek_ms: float | None = None
+    pre_seek_ms: float | None = None
+    pre_seek_rate: float | None = None
     current_db: float = 0.0
     current_pan: float = 0.0
     devamp_armed: bool = False
@@ -479,6 +483,15 @@ class AudioEngine:
                 handle.vol2_elem = pipeline.get_by_name("cue_vol2")
                 handle.pan_elem = pipeline.get_by_name("cue_pan")
                 self._attach_limiter_probe(pipeline, handle)
+                start_ms = max(0.0, float(cue.start_time_ms or 0.0))
+                rate = max(0.1, float(cue.playback_rate or 1.0))
+                has_pitch_el = pipeline.get_by_name("cue_pitch") is not None
+                if start_ms > 0 or (not has_pitch_el and abs(rate - 1.0) > 1e-4):
+                    ret, cur_st, _pend = pipeline.get_state(150 * Gst.MSECOND)
+                    if cur_st in (Gst.State.PLAYING, Gst.State.PAUSED) and ret != Gst.StateChangeReturn.FAILURE:
+                        self._seek_pipeline(pipeline, start_ms, rate)
+                        handle.pre_seek_ms = start_ms
+                        handle.pre_seek_rate = rate
             except Exception as exc:
                 if self._on_error:
                     self._on_error(cue.id, str(exc))
@@ -557,8 +570,17 @@ class AudioEngine:
                 self._apply_handle_gain(handle)
                 self._apply_handle_pan(handle)
                 has_pitch_el = handle.pipeline.get_by_name("cue_pitch") is not None
-                if start_ms > 0 or (not has_pitch_el and abs(handle.last_rate - 1.0) > 1e-4):
-                    ret, cur_st, _pend = handle.pipeline.get_state(200 * Gst.MSECOND)
+                needs_seek = start_ms > 0 or (not has_pitch_el and abs(handle.last_rate - 1.0) > 1e-4)
+                already_preseeked = (
+                    handle.pre_seek_ms is not None
+                    and handle.pre_seek_rate is not None
+                    and abs(handle.pre_seek_ms - start_ms) <= 1.0
+                    and abs(handle.pre_seek_rate - handle.last_rate) <= 1e-4
+                )
+                handle.pre_seek_ms = None
+                handle.pre_seek_rate = None
+                if needs_seek and not already_preseeked:
+                    ret, cur_st, _pend = handle.pipeline.get_state(50 * Gst.MSECOND)
                     if cur_st in (Gst.State.PLAYING, Gst.State.PAUSED) and ret != Gst.StateChangeReturn.FAILURE:
                         self._seek_pipeline(handle.pipeline, start_ms, handle.last_rate)
                 handle.pipeline.set_state(Gst.State.PLAYING)

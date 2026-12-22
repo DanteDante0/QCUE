@@ -194,21 +194,40 @@ class CueEngine:
         self._emit_notice(f"Cue '{target_num}' not found")
         return None
 
-    def load_cue(self, cue_id: str) -> CueState:
-        """Pre-arm a cue into memory, enforcing the LRU preload cap for 8GB hardware."""
+    def load_cue(self, cue_id: str, _visited: set[str] | None = None) -> CueState:
+        """Pre-arm a cue into memory (plus timeline children and follow/auto-continue chains)."""
+        visited = set() if _visited is None else _visited
+        if cue_id in visited:
+            return self.get_state(cue_id)
+        visited.add(cue_id)
+
         cue = self._show.get_cue(cue_id)
         if cue is None:
             return CueState.ERROR
         rt = self.get_runtime(cue_id)
-        if rt.state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT):
-            return rt.state
+        if rt.state not in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT):
+            rt.state = CueState.LOADING
+            self._touch_preload_lru(cue_id)
+            if isinstance(cue, (AudioCue, VideoCue)) and self._audio is not None:
+                self._audio.load_cue(cue, audition=self._audition_mode)
+            rt.state = CueState.LOADED
+            self._emit_state(cue_id)
 
-        rt.state = CueState.LOADING
-        self._touch_preload_lru(cue_id)
-        if isinstance(cue, (AudioCue, VideoCue)) and self._audio is not None:
-            self._audio.load_cue(cue, audition=self._audition_mode)
-        rt.state = CueState.LOADED
-        self._emit_state(cue_id)
+        # Recursively preload children of Timeline (simultaneous) groups
+        if isinstance(cue, GroupCue):
+            gmode = normalize_group_mode(getattr(cue, "group_mode", GroupMode.TIMELINE.value))
+            if gmode == GroupMode.TIMELINE.value:
+                for child_id in cue.children:
+                    child = self._show.get_cue(child_id)
+                    if child is not None and child.armed:
+                        self.load_cue(child_id, _visited=visited)
+
+        # Recursively preload Auto-Continue / Auto-Follow chain
+        if cue.follow_mode in (FollowMode.AUTO_CONTINUE.value, FollowMode.AUTO_FOLLOW.value):
+            nxt = self._find_next_cue(cue.id, require_armed=True)
+            if nxt is not None:
+                self.load_cue(nxt.id, _visited=visited)
+
         return rt.state
 
     def unload_cue(self, cue_id: str) -> None:
