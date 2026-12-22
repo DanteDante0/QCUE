@@ -191,8 +191,7 @@ class _AssignCardDialog(QDialog):
         self.color_btn = QPushButton()
         self.color_btn.setFixedHeight(26)
         self.color_btn.clicked.connect(self._pick_color)
-        reset_color_btn = QPushButton("Default")
-        reset_color_btn.setFixedWidth(68)
+        reset_color_btn = QPushButton("Reset Color")
         reset_color_btn.clicked.connect(self._reset_color)
         color_row.addWidget(self.color_btn, 1)
         color_row.addWidget(reset_color_btn)
@@ -225,14 +224,12 @@ class _AssignCardDialog(QDialog):
 
     def _update_color_preview(self) -> None:
         if self._color:
-            c = QColor(self._color)
-            text = "#111111" if c.lightness() > 140 else "#f2f5f9"
-            self.color_btn.setText(self._color)
+            self.color_btn.setText("")
             self.color_btn.setStyleSheet(
-                f"background-color: {self._color}; color: {text}; border: 1px solid #555; border-radius: 4px;"
+                f"background-color: {self._color}; border: 1px solid #555; border-radius: 4px;"
             )
         else:
-            self.color_btn.setText("Default")
+            self.color_btn.setText("Pick")
             self.color_btn.setStyleSheet("")
 
     def _clear_and_accept(self) -> None:

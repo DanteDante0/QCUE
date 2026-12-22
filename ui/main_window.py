@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QSplitter,
+    QTabBar,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
@@ -847,6 +848,57 @@ class ShowSettingsDialog(QDialog):
             self._show.settings.default_follow_by_type[ctype] = cb.currentText()
 
 
+class _ColoredTabBar(QTabBar):
+    """QTabBar painting distinct, muted, zero-glare per-tab colors."""
+
+    def __init__(self, palette_map: dict[str, tuple[str, str]], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._palette_map = palette_map
+        self.setExpanding(False)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        from PySide6.QtGui import QColor, QFont, QPainter, QPen
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        cur = self.currentIndex()
+        for i in range(self.count()):
+            rect = self.tabRect(i).adjusted(2, 2, -2, 0)
+            text = self.tabText(i)
+            bg_hex, accent_hex = self._palette_map.get(text, ("#2b313a", "#5f6b7a"))
+            bg = QColor(bg_hex)
+            accent = QColor(accent_hex)
+            selected = i == cur
+
+            if selected:
+                fill = bg
+                border = accent
+                txt_color = QColor("#f0f4fa")
+                bar_h = 3
+            else:
+                fill = bg.darker(155)
+                border = QColor("#2a3038")
+                txt_color = QColor("#b8c2cf")
+                bar_h = 2
+
+            painter.setPen(QPen(border, 1))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(rect, 5, 5)
+
+            # Top accent bar
+            accent_rect = rect.adjusted(1, 0, -1, -(rect.height() - bar_h))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(accent if selected else accent.darker(145))
+            painter.drawRect(accent_rect)
+
+            f = QFont(self.font())
+            f.setBold(selected)
+            painter.setFont(f)
+            painter.setPen(txt_color)
+            painter.drawText(rect.adjusted(4, 2, -4, 0), Qt.AlignCenter, text)
+        painter.end()
+
+
 class ShowCueMainWindow(QMainWindow):
     """Main ShowCue booth control window."""
 
@@ -977,7 +1029,6 @@ class ShowCueMainWindow(QMainWindow):
         self._populate_toolbar_displays(set_default_mode=True)
         self.lock_btn = QPushButton(f"Show Lock [{mod}+L]")
         self.lock_btn.setCheckable(True)
-        self.preflight_btn = QPushButton("Preflight")
 
         self.add_cue_btn = QPushButton("+ Add Cue")
         self.group_sel_btn = QPushButton("Group Sel")
@@ -1047,7 +1098,6 @@ class ShowCueMainWindow(QMainWindow):
             self.add_cue_btn,
             self.group_sel_btn,
             self.auto_num_chk,
-            self.preflight_btn,
             self.blackout_btn,
             self.lock_btn,
             self.stage_btn,
@@ -1109,6 +1159,16 @@ class ShowCueMainWindow(QMainWindow):
         insp_layout = QVBoxLayout(inspector_frame)
         insp_layout.setContentsMargins(4, 4, 4, 4)
         self.inspector_tabs = QTabWidget()
+        tab_colors = {
+            "Basics": ("#3b4d63", "#6f96c4"),    # Slate blue-grey
+            "Audio": ("#264d47", "#4ca899"),     # Muted teal
+            "Video": ("#43355c", "#8c72bf"),     # Muted plum
+            "Lighting": ("#544021", "#c99b4a"),  # Muted amber
+            "Groups": ("#374a2c", "#76a35b"),    # Muted sage
+            "OSC": ("#54332a", "#bf715c"),       # Muted terracotta
+            "Cards": ("#4d3145", "#b06c9b"),     # Muted dusty rose
+        }
+        self.inspector_tabs.setTabBar(_ColoredTabBar(tab_colors, self.inspector_tabs))
         self.inspector_tabs.setElideMode(Qt.ElideNone)
         self.inspector_tabs.tabBar().setExpanding(False)
 
@@ -1170,7 +1230,6 @@ class ShowCueMainWindow(QMainWindow):
         self.stage_mode_combo.currentIndexChanged.connect(self._on_toolbar_display_changed)
         self.lock_btn.toggled.connect(self._set_show_locked)
         self.auto_num_chk.toggled.connect(self._set_auto_number)
-        self.preflight_btn.clicked.connect(self._open_preflight_dialog)
         self.sb_pause_btn.clicked.connect(self._pause_sidebar_selected)
         self.sb_stop_btn.clicked.connect(self._stop_sidebar_selected)
         self.audio_inspector.set_seek_callback(self.engine.seek_cue)
@@ -1195,6 +1254,20 @@ class ShowCueMainWindow(QMainWindow):
         self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
         self.surface_editor.blackout_display_toggled.connect(self._toggle_display_blackout)
 
+        self._preflight_timer = QTimer(self)
+        self._preflight_timer.setSingleShot(True)
+        self._preflight_timer.setInterval(450)
+        self._preflight_timer.timeout.connect(self._run_passive_preflight)
+        self.preflight_status_btn = QPushButton("✓ Preflight OK")
+        self.preflight_status_btn.setCursor(Qt.PointingHandCursor)
+        self.preflight_status_btn.setToolTip("Click for full pre-show preflight report (including codec check)")
+        self.preflight_status_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #7fb896; border: none; "
+            "padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+            "QPushButton:hover { text-decoration: underline; }"
+        )
+        self.preflight_status_btn.clicked.connect(self._open_preflight_dialog)
+
         default_port = int(getattr(self.engine.show.settings, "web_remote_port", 7777) or 7777)
         self.web_remote = WebRemoteServer(self.engine, port=default_port)
         self.web_remote_url_label = QLabel()
@@ -1205,6 +1278,7 @@ class ShowCueMainWindow(QMainWindow):
         self.web_remote_port_spin.setFixedWidth(68)
         self.web_remote_port_spin.setToolTip("Web Remote HTTP port (changes apply immediately)")
         self.web_remote_port_spin.valueChanged.connect(self._on_web_remote_port_changed)
+        self.statusBar().addPermanentWidget(self.preflight_status_btn)
         self.statusBar().addPermanentWidget(self.web_remote_url_label)
         self.statusBar().addPermanentWidget(self.web_remote_port_spin)
         self._restart_web_remote(default_port)
@@ -1454,6 +1528,7 @@ class ShowCueMainWindow(QMainWindow):
         self._cue_snapshots = {c.id: copy.deepcopy(c) for c in self.engine.show.cues}
         self._cards_snapshot = copy.deepcopy(self.engine.show.cards_grid)
         self._saved_snapshot = self._serialize_show_snapshot()
+        self._schedule_preflight()
         self.cue_table.setFocus(Qt.OtherFocusReason)
 
     def _selected_cue(self) -> BaseCue | None:
@@ -2582,15 +2657,51 @@ class ShowCueMainWindow(QMainWindow):
                     self._sync_inspector_to_cue(sel)
 
             self._settings_dlg.settings_applied.connect(_on_applied)
+            self._settings_dlg.settings_applied.connect(self._schedule_preflight)
         self._settings_dlg.show()
         self._settings_dlg.raise_()
         self._settings_dlg.activateWindow()
 
+    def _schedule_preflight(self) -> None:
+        if hasattr(self, "_preflight_timer"):
+            self._preflight_timer.start()
+
+    def _run_passive_preflight(self) -> None:
+        if not hasattr(self, "preflight_status_btn"):
+            return
+        root = self._show_path.parent if self._show_path else None
+        screens = len(QApplication.screens())
+        issues = run_preflight(
+            self.engine.show,
+            project_root=root,
+            available_display_count=screens,
+            probe_codecs=False,
+        )
+        err, warn, _info = summarize_issues(issues)
+        if err > 0 and warn > 0:
+            self.preflight_status_btn.setText(f"⚠ {err} err, {warn} warn")
+            color = "#f08080"
+        elif err > 0:
+            self.preflight_status_btn.setText(f"⚠ {err} error{'s' if err != 1 else ''}")
+            color = "#f08080"
+        elif warn > 0:
+            self.preflight_status_btn.setText(f"⚠ {warn} warning{'s' if warn != 1 else ''}")
+            color = "#e3b341"
+        else:
+            self.preflight_status_btn.setText("✓ Preflight OK")
+            color = "#7fb896"
+        self.preflight_status_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {color}; border: none; "
+            "padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+            "QPushButton:hover { text-decoration: underline; }"
+        )
+
     def _open_preflight_dialog(self) -> None:
         root = self._show_path.parent if self._show_path else None
         screens = len(QApplication.screens())
-        issues = run_preflight(self.engine.show, project_root=root, available_display_count=screens)
+        issues = run_preflight(self.engine.show, project_root=root, available_display_count=screens, probe_codecs=True)
         err, warn, info = summarize_issues(issues)
+        self._run_passive_preflight()
         lines = [f"[{i.severity.upper()}] Cue {i.cue_number}: {i.message}" for i in issues]
         body = "\n".join(lines) if lines else "All preflight checks passed."
         QMessageBox.information(
@@ -2972,6 +3083,7 @@ class ShowCueMainWindow(QMainWindow):
     def _on_undo_index_changed(self, _idx: int) -> None:
         if self._restoring_undo:
             return
+        self._schedule_preflight()
         self._actions_since_autosave += 1
         if self._actions_since_autosave >= self.AUTOSAVE_ACTION_INTERVAL:
             self._actions_since_autosave = 0
