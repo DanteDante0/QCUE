@@ -33,7 +33,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.show_model import AudioCue, MediaCue, Show, VideoCue, make_relative_media_path, resolve_media_path
+from core.show_model import (
+    AudioCue,
+    MediaCue,
+    Show,
+    VideoCue,
+    default_audio_fx,
+    make_relative_media_path,
+    resolve_media_path,
+)
 from media.audio_engine import AudioEngine, discover_audio_output_devices, interpolate_pan, interpolate_volume_db
 from media.waveform import WaveformData, extract_peaks_async
 from ui.slider_utils import enable_right_click_reset
@@ -302,7 +310,7 @@ class ParametricEQWidget(QWidget):
 
     MIN_FREQ = 20.0
     MAX_FREQ = 20000.0
-    MAX_DB = 18.0
+    MAX_DB = 12.0
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -370,8 +378,8 @@ class ParametricEQWidget(QWidget):
         painter.setPen(QPen(QColor("#26352B"), 1))
         painter.drawLine(6, y0, w - 6, y0)
         painter.setPen(QPen(QColor("#121A15"), 1, Qt.DotLine))
-        painter.drawLine(6, int(self._db_to_y(9.0)), w - 6, int(self._db_to_y(9.0)))
-        painter.drawLine(6, int(self._db_to_y(-9.0)), w - 6, int(self._db_to_y(-9.0)))
+        painter.drawLine(6, int(self._db_to_y(6.0)), w - 6, int(self._db_to_y(6.0)))
+        painter.drawLine(6, int(self._db_to_y(-6.0)), w - 6, int(self._db_to_y(-6.0)))
 
         if not self._fx:
             return
@@ -480,19 +488,36 @@ class ParametricEQWidget(QWidget):
         if not self._fx:
             return
         pos = event.position()
+        is_right = event.button() == Qt.RightButton
+        defaults = default_audio_fx()
+
         hpf = self._fx.get("hpf") or {}
         if hpf.get("enabled"):
             hx = self._freq_to_x(float(hpf.get("freq_hz", 35.0)))
             hy = self._slope_to_y(float(hpf.get("slope_db", 12.0)))
             if math.hypot(pos.x() - hx, pos.y() - hy) <= 14.0:
-                self._drag_filter = "hpf"
+                if is_right:
+                    d_hpf = defaults["hpf"]
+                    hpf["freq_hz"] = d_hpf["freq_hz"]
+                    hpf["slope_db"] = d_hpf["slope_db"]
+                    self.eq_changed.emit()
+                    self.update()
+                else:
+                    self._drag_filter = "hpf"
                 return
         lpf = self._fx.get("lpf") or {}
         if lpf.get("enabled"):
             lx = self._freq_to_x(float(lpf.get("freq_hz", 20000.0)))
             ly = self._slope_to_y(float(lpf.get("slope_db", 12.0)))
             if math.hypot(pos.x() - lx, pos.y() - ly) <= 14.0:
-                self._drag_filter = "lpf"
+                if is_right:
+                    d_lpf = defaults["lpf"]
+                    lpf["freq_hz"] = d_lpf["freq_hz"]
+                    lpf["slope_db"] = d_lpf["slope_db"]
+                    self.eq_changed.emit()
+                    self.update()
+                else:
+                    self._drag_filter = "lpf"
                 return
 
         bands = self._fx.get("eq_bands") or []
@@ -507,6 +532,16 @@ class ParametricEQWidget(QWidget):
                 best_idx = idx
         if best_idx is not None:
             self._selected_band = best_idx
+            if is_right:
+                d_bands = defaults["eq_bands"]
+                if best_idx < len(d_bands):
+                    bands[best_idx]["freq_hz"] = d_bands[best_idx]["freq_hz"]
+                    bands[best_idx]["bandwidth_hz"] = d_bands[best_idx]["bandwidth_hz"]
+                    bands[best_idx]["gain_db"] = d_bands[best_idx]["gain_db"]
+                    bands[best_idx]["enabled"] = False
+                self.eq_changed.emit()
+                self.update()
+                return
             self._drag_band = best_idx
             self.eq_changed.emit()
             self.update()
@@ -1391,6 +1426,9 @@ class AudioInspectorWidget(QWidget):
         eq_l = QVBoxLayout(eq_tab)
         eq_l.setContentsMargins(4, 4, 4, 4)
         self.eq_widget = ParametricEQWidget()
+        self.eq_widget.setToolTip(
+            "Drag dots to adjust EQ/HPF/LPF | Double-click to toggle band | Scroll to adjust width | Right-click dot to reset to default"
+        )
         eq_l.addWidget(self.eq_widget, 1)
 
         band_row = QHBoxLayout()
@@ -1398,7 +1436,9 @@ class AudioInspectorWidget(QWidget):
         self.eq_width_slider = QSlider(Qt.Horizontal)
         self.eq_width_slider.setRange(15, 4000)
         self.eq_width_slider.setValue(60)
-        enable_right_click_reset(self.eq_width_slider, 200)
+        self.eq_width_slider.setToolTip("Right-click to reset width to the selected band's default")
+        self.eq_width_slider.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.eq_width_slider.customContextMenuRequested.connect(self._reset_eq_width_default)
         band_row.addWidget(self.eq_readout, 1)
         band_row.addWidget(QLabel("Width:"))
         band_row.addWidget(self.eq_width_slider, 1)
@@ -1411,11 +1451,21 @@ class AudioInspectorWidget(QWidget):
         self.hpf_freq_spin = QSpinBox()
         self.hpf_freq_spin.setRange(20, 2000)
         self.hpf_freq_spin.setSuffix(" Hz")
+        self.hpf_freq_spin.setToolTip("Right-click to reset HPF frequency to default (150 Hz)")
+        self.hpf_freq_spin.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.hpf_freq_spin.customContextMenuRequested.connect(
+            lambda _p: self.hpf_freq_spin.setValue(int(default_audio_fx()["hpf"]["freq_hz"]))
+        )
         self.lpf_chk = self._make_toggle_btn("LPF")
         self.lpf_freq_spin = QSpinBox()
         self.lpf_freq_spin.setRange(1000, 20000)
         self.lpf_freq_spin.setSingleStep(500)
         self.lpf_freq_spin.setSuffix(" Hz")
+        self.lpf_freq_spin.setToolTip("Right-click to reset LPF frequency to default (6000 Hz)")
+        self.lpf_freq_spin.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.lpf_freq_spin.customContextMenuRequested.connect(
+            lambda _p: self.lpf_freq_spin.setValue(int(default_audio_fx()["lpf"]["freq_hz"]))
+        )
         for w in (self.eq_enable_btn, self.hpf_chk, self.hpf_freq_spin, self.lpf_chk, self.lpf_freq_spin):
             filt_row.addWidget(w)
         filt_row.addStretch(1)
@@ -2134,6 +2184,12 @@ class AudioInspectorWidget(QWidget):
             self._sync_eq_readout()
             self.eq_widget.update()
             self._audio.update_live_dsp(self._cue.id)
+
+    def _reset_eq_width_default(self, _pos=None) -> None:
+        idx = self.eq_widget.selected_band
+        d_bands = default_audio_fx()["eq_bands"]
+        if 0 <= idx < len(d_bands):
+            self.eq_width_slider.setValue(int(d_bands[idx]["bandwidth_hz"]))
             self.cue_modified.emit()
 
     def _apply_settings(self) -> None:

@@ -1377,10 +1377,10 @@ class AudioEngine:
             child = eq.get_child_by_index(idx)
             if child is None:
                 continue
-            child.set_property("freq", float(band.get("freq_hz", 1000.0)))
-            child.set_property("bandwidth", float(band.get("bandwidth_hz", 200.0)))
+            child.set_property("freq", max(20.0, min(20000.0, float(band.get("freq_hz", 1000.0)))))
+            child.set_property("bandwidth", max(10.0, min(20000.0, float(band.get("bandwidth_hz", 200.0)))))
             gain = float(band.get("gain_db", 0.0)) if (eq_on and band.get("enabled")) else 0.0
-            child.set_property("gain", gain)
+            child.set_property("gain", max(-24.0, min(12.0, gain)))
 
     def _attach_limiter_probe(self, pipeline: Any, handle: _AudioPipelineHandle) -> None:
         """Attach smooth envelope-following True Peak Limiter probe on cue_limiter pad (zero clipping distortion)."""

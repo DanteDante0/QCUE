@@ -1,0 +1,851 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "x32_m32",
+      "name": "Behringer X32 / Midas M32",
+      "category": "Audio",
+      "default_port": 10023,
+      "note": "Native UDP OSC on port 10023. Ensure console IP is on the same subnet.",
+      "templates": [
+        {
+          "label": "Channel 1 Mute On",
+          "address": "/ch/01/mix/on",
+          "args": "0",
+          "tip": "Change '01' to your channel number (01–32). 0 = muted, 1 = unmuted.",
+          "arg_presets": [
+            [
+              "Mute (0)",
+              "0"
+            ],
+            [
+              "Unmute (1)",
+              "1"
+            ]
+          ]
+        },
+        {
+          "label": "Channel 1 Mute Off (Unmute)",
+          "address": "/ch/01/mix/on",
+          "args": "1",
+          "tip": "Change '01' to your channel number (01–32). 1 = unmuted, 0 = muted.",
+          "arg_presets": [
+            [
+              "Unmute (1)",
+              "1"
+            ],
+            [
+              "Mute (0)",
+              "0"
+            ]
+          ]
+        },
+        {
+          "label": "Channel 1 Fader",
+          "address": "/ch/01/mix/fader",
+          "args": "0.75",
+          "tip": "Change '01' to your channel (01–32). Use the slider below to set level in dB (0 dB = 0.75).",
+          "arg_slider": "x32_fader"
+        },
+        {
+          "label": "Main LR Fader",
+          "address": "/main/st/mix/fader",
+          "args": "0.75",
+          "tip": "Main stereo output fader. Use the slider below to set level in dB (0 dB = 0.75).",
+          "arg_slider": "x32_fader"
+        },
+        {
+          "label": "Mute Group 1 On",
+          "address": "/config/mute/1",
+          "args": "1",
+          "tip": "Change '1' to Mute Group 1–6. Argument: 1 = mute on, 0 = mute off."
+        },
+        {
+          "label": "Recall Scene #",
+          "address": "/-action/goscene",
+          "args": "1",
+          "tip": "Argument is the scene number (0–99), matching X32 Scene 000–099. Example: 0 = Scene 000, 1 = Scene 001."
+        }
+      ]
+    },
+    {
+      "id": "behringer_wing",
+      "name": "Behringer Wing",
+      "category": "Audio",
+      "default_port": 2223,
+      "note": "Native UDP OSC on port 2223.",
+      "templates": [
+        {
+          "label": "Channel 1 Mute On",
+          "address": "/ch/1/mute",
+          "args": "1",
+          "tip": "Change '1' to your channel (1–40). Argument: 1 = muted, 0 = unmuted."
+        },
+        {
+          "label": "Channel 1 Mute Off",
+          "address": "/ch/1/mute",
+          "args": "0",
+          "tip": "Change '1' to your channel (1–40). Argument: 0 = unmuted, 1 = muted."
+        },
+        {
+          "label": "Channel 1 Fader (dB)",
+          "address": "/ch/1/fdr",
+          "args": "0.0",
+          "tip": "Change '1' to your channel (1–40). Use the slider below to set level in dB.",
+          "arg_slider": "db"
+        },
+        {
+          "label": "Main 1 Fader (dB)",
+          "address": "/main/1/fdr",
+          "args": "0.0",
+          "tip": "Change '1' to your main bus (1–4). Use the slider below to set level in dB.",
+          "arg_slider": "db"
+        },
+        {
+          "label": "Go Next Snapshot",
+          "address": "/$ctl/lib/$action",
+          "args": "\"GO\"",
+          "tip": "Triggers the next snapshot in the Wing library."
+        }
+      ]
+    },
+    {
+      "id": "midas_pro",
+      "name": "Midas PRO Series",
+      "category": "Audio",
+      "default_port": 10002,
+      "note": "Remote Control Server UDP port 10002.",
+      "templates": [
+        {
+          "label": "Recall Scene #",
+          "address": "/scene/recall",
+          "args": "1",
+          "tip": "Argument is the scene number to recall."
+        },
+        {
+          "label": "Input 1 Mute On",
+          "address": "/input/1/mute",
+          "args": "1",
+          "tip": "Change '1' to your input channel. Argument: 1 = muted, 0 = unmuted."
+        },
+        {
+          "label": "Input 1 Mute Off",
+          "address": "/input/1/mute",
+          "args": "0",
+          "tip": "Change '1' to your input channel. Argument: 0 = unmuted, 1 = muted."
+        },
+        {
+          "label": "Input 1 Fader",
+          "address": "/input/1/fader",
+          "args": "0.75",
+          "tip": "Change \"1\" to your input channel. Argument: 0.0 (-∞) to 1.0 (full), ~0.75 is 0 dB."
+        }
+      ]
+    },
+    {
+      "id": "yamaha_rivage",
+      "name": "Yamaha Rivage PM",
+      "category": "Audio",
+      "default_port": 49900,
+      "note": "Native OSC server on UDP 49900 (enable in Setup > Control).",
+      "templates": [
+        {
+          "label": "Recall Scene #",
+          "address": "/yosc:req/set/MIXER:Current/Scene/Recall",
+          "args": "1",
+          "tip": "Argument is the scene number to recall (integer)."
+        },
+        {
+          "label": "Input 1 Mute On",
+          "address": "/yosc:req/set/MIXER:Current/InCh/Fader/On",
+          "args": "0, 0, 0",
+          "tip": "First 0 = Channel 1 (0-based), second 0 = slot, third 0 = muted."
+        },
+        {
+          "label": "Input 1 Mute Off",
+          "address": "/yosc:req/set/MIXER:Current/InCh/Fader/On",
+          "args": "0, 0, 1",
+          "tip": "First 0 = Channel 1 (0-based), second 0 = slot, third 1 = unmuted."
+        },
+        {
+          "label": "Input 1 Fader 0 dB",
+          "address": "/yosc:req/set/MIXER:Current/InCh/Fader/Level",
+          "args": "0, 0, 0",
+          "tip": "First 0 = Channel 1 (0-based), second 0 = slot, third = level in dB (0 = unity)."
+        }
+      ]
+    },
+    {
+      "id": "yamaha_cl_ql_tf",
+      "name": "Yamaha CL / QL / TF (via OSC bridge)",
+      "category": "Audio",
+      "default_port": 49280,
+      "note": "CL/QL/TF use RCP over TCP 49280 natively; use an OSC bridge (e.g. Companion/osc-yamaha) for UDP OSC.",
+      "templates": [
+        {
+          "label": "Recall Scene #",
+          "address": "/scene/recall",
+          "args": "1",
+          "tip": "Argument is the scene number to recall (integer). Requires an OSC bridge."
+        },
+        {
+          "label": "Channel 1 On",
+          "address": "/ch/1/on",
+          "args": "1",
+          "tip": "Change \"1\" to your channel number. Argument: 1 = unmuted/on, 0 = muted/off."
+        },
+        {
+          "label": "Channel 1 Mute",
+          "address": "/ch/1/on",
+          "args": "0",
+          "tip": "Change \"1\" to your channel number. Argument: 0 = muted/off, 1 = unmuted/on."
+        },
+        {
+          "label": "Channel 1 Fader 0 dB",
+          "address": "/ch/1/level",
+          "args": "0",
+          "tip": "Change \"1\" to your channel number. Argument is level in dB (0 = unity)."
+        }
+      ]
+    },
+    {
+      "id": "digico",
+      "name": "DiGiCo SD / Quantum",
+      "category": "Audio",
+      "default_port": 7000,
+      "note": "Configurable under External Control > Generic OSC (common receive port 7000 or 8000).",
+      "templates": [
+        {
+          "label": "Snapshots GO / Next",
+          "address": "/Snapshots/Fire_Next_Snapshot",
+          "args": "",
+          "tip": "Fires the next snapshot in the DiGiCo snapshot list (no argument needed)."
+        },
+        {
+          "label": "Snapshots Previous",
+          "address": "/Snapshots/Fire_Previous_Snapshot",
+          "args": "",
+          "tip": "Fires the previous snapshot in the DiGiCo snapshot list (no argument needed)."
+        },
+        {
+          "label": "Fire Snapshot #",
+          "address": "/Snapshots/Fire_Snapshot_number",
+          "args": "1",
+          "tip": "Argument is the snapshot number to fire (integer)."
+        },
+        {
+          "label": "Input 1 Mute On",
+          "address": "/Input_Channels/1/mute",
+          "args": "1",
+          "tip": "Change \"1\" to your input channel. Argument: 1 = muted, 0 = unmuted."
+        },
+        {
+          "label": "Input 1 Mute Off",
+          "address": "/Input_Channels/1/mute",
+          "args": "0",
+          "tip": "Change \"1\" to your input channel. Argument: 0 = unmuted, 1 = muted."
+        },
+        {
+          "label": "Input 1 Fader 0 dB",
+          "address": "/Input_Channels/1/fader",
+          "args": "0.0",
+          "tip": "Change \"1\" to your input channel. Argument is level in dB (0.0 = unity)."
+        }
+      ]
+    },
+    {
+      "id": "presonus_studiolive",
+      "name": "PreSonus StudioLive (via osclive bridge)",
+      "category": "Audio",
+      "default_port": 4301,
+      "note": "StudioLive uses UCNET natively; requires an OSC bridge such as osclive (default port 4301).",
+      "templates": [
+        {
+          "label": "Channel 1 Mute On",
+          "address": "/line/ch1/mute",
+          "args": "1",
+          "tip": "Change \"ch1\" to your channel (ch1–ch32). Argument: 1 = muted, 0 = unmuted."
+        },
+        {
+          "label": "Channel 1 Mute Off",
+          "address": "/line/ch1/mute",
+          "args": "0",
+          "tip": "Change \"ch1\" to your channel (ch1–ch32). Argument: 0 = unmuted, 1 = muted."
+        },
+        {
+          "label": "Channel 1 Volume",
+          "address": "/line/ch1/volume",
+          "args": "0.75",
+          "tip": "Change \"ch1\" to your channel. Argument: 0.0 (-∞) to 1.0 (full), ~0.75 is 0 dB."
+        },
+        {
+          "label": "Main Volume",
+          "address": "/main/st/volume",
+          "args": "0.75",
+          "tip": "Main stereo output level. Argument: 0.0 (-∞) to 1.0 (full), ~0.75 is 0 dB."
+        },
+        {
+          "label": "Recall Scene #",
+          "address": "/scene/recall",
+          "args": "1",
+          "tip": "Argument is the scene number to recall (integer)."
+        }
+      ]
+    },
+    {
+      "id": "allen_heath",
+      "name": "Allen & Heath SQ / dLive / Avantis (bridge)",
+      "category": "Audio",
+      "default_port": 51325,
+      "note": "Uses TCP/MIDI natively on port 51325; use an OSC bridge (e.g. Companion/A&H OSC) for UDP OSC.",
+      "templates": [
+        {
+          "label": "Recall Scene #",
+          "address": "/scene/recall",
+          "args": "1",
+          "tip": "Argument is the scene number to recall (integer). Requires an OSC bridge."
+        },
+        {
+          "label": "Input 1 Mute On",
+          "address": "/ch/1/mute",
+          "args": "1",
+          "tip": "Change \"1\" to your input channel. Argument: 1 = muted, 0 = unmuted."
+        },
+        {
+          "label": "Input 1 Mute Off",
+          "address": "/ch/1/mute",
+          "args": "0",
+          "tip": "Change \"1\" to your input channel. Argument: 0 = unmuted, 1 = muted."
+        },
+        {
+          "label": "Input 1 Fader",
+          "address": "/ch/1/fader",
+          "args": "0.75",
+          "tip": "Change \"1\" to your input channel. Argument: 0.0 (-∞) to 1.0 (full), ~0.75 is 0 dB."
+        }
+      ]
+    },
+    {
+      "id": "reaper",
+      "name": "REAPER",
+      "category": "Audio",
+      "default_port": 8000,
+      "note": "Enable in Preferences > Control/OSC/web (Default Pattern, UDP 8000).",
+      "templates": [
+        {
+          "label": "Play",
+          "address": "/play",
+          "args": "",
+          "tip": "Starts playback in REAPER (no argument needed)."
+        },
+        {
+          "label": "Stop",
+          "address": "/stop",
+          "args": "",
+          "tip": "Stops playback in REAPER (no argument needed)."
+        },
+        {
+          "label": "Pause",
+          "address": "/pause",
+          "args": "",
+          "tip": "Pauses playback in REAPER (no argument needed)."
+        },
+        {
+          "label": "Go to Marker #",
+          "address": "/marker",
+          "args": "1",
+          "tip": "Argument is the REAPER marker number to jump to (1, 2, 3…)."
+        },
+        {
+          "label": "Track 1 Mute Toggle",
+          "address": "/track/1/mute",
+          "args": "1",
+          "tip": "Change \"1\" to your track number. Argument: 1 = muted, 0 = unmuted."
+        },
+        {
+          "label": "Track 1 Volume",
+          "address": "/track/1/volume",
+          "args": "0.716",
+          "tip": "Change \"1\" to your track number. Argument: 0.0 (-∞) to 1.0 (full), ~0.716 is 0 dB."
+        }
+      ]
+    },
+    {
+      "id": "etc_eos",
+      "name": "ETC Eos",
+      "category": "Lighting",
+      "default_port": 3032,
+      "note": "Enable in Setup > System > Show Control > OSC (UDP 3032 / TCP SLIP 3037).",
+      "templates": [
+        {
+          "label": "GO (Main Cue List)",
+          "address": "/eos/key/go_0",
+          "args": "",
+          "tip": "Presses the GO key on the main cue list (no argument needed)."
+        },
+        {
+          "label": "Stop / Back",
+          "address": "/eos/key/stop",
+          "args": "",
+          "tip": "Presses the Stop/Back key on the main cue list (no argument needed)."
+        },
+        {
+          "label": "Fire Cue #",
+          "address": "/eos/cue/1/fire",
+          "args": "",
+          "tip": "Replace '1' with the cue number to fire (no argument needed)."
+        },
+        {
+          "label": "Blackout",
+          "address": "/eos/key/blackout",
+          "args": "",
+          "tip": "Presses the console's Blackout key (no argument needed)."
+        },
+        {
+          "label": "Fire Macro #",
+          "address": "/eos/macro/1/fire",
+          "args": "",
+          "tip": "Replace '1' with the macro number to fire (no argument needed)."
+        },
+        {
+          "label": "Submaster 1 Full",
+          "address": "/eos/sub/1",
+          "args": "1.0",
+          "tip": "Replace '1' with the submaster number. Argument: 0.0 (out) to 1.0 (full)."
+        },
+        {
+          "label": "Submaster 1 Out",
+          "address": "/eos/sub/1",
+          "args": "0.0",
+          "tip": "Replace '1' with the submaster number. Argument: 0.0 (out) to 1.0 (full)."
+        }
+      ]
+    },
+    {
+      "id": "grandma3",
+      "name": "grandMA3",
+      "category": "Lighting",
+      "default_port": 8000,
+      "note": "Configure Receive & Receive Command under Menu > In & Out > OSC (commonly UDP 8000).",
+      "templates": [
+        {
+          "label": "Go+ Sequence 1",
+          "address": "/gma3/cmd",
+          "args": "\"Go+ Sequence 1\"",
+          "tip": "Keep command in quotes. Replace \"1\" with your Sequence number."
+        },
+        {
+          "label": "Go+ Cue #",
+          "address": "/gma3/cmd",
+          "args": "\"Go+ Sequence 1 Cue 1\"",
+          "tip": "Keep command in quotes. Replace Sequence and Cue numbers as needed."
+        },
+        {
+          "label": "Off Sequence 1",
+          "address": "/gma3/cmd",
+          "args": "\"Off Sequence 1\"",
+          "tip": "Keep command in quotes. Turns off Sequence 1 (replace \"1\" as needed)."
+        },
+        {
+          "label": "Blackout On",
+          "address": "/gma3/cmd",
+          "args": "\"Blackout On\"",
+          "tip": "Turns grandMA3 blackout on (keep command in quotes)."
+        },
+        {
+          "label": "Blackout Off",
+          "address": "/gma3/cmd",
+          "args": "\"Blackout Off\"",
+          "tip": "Turns grandMA3 blackout off (keep command in quotes)."
+        },
+        {
+          "label": "Master Fader (0-100)",
+          "address": "/Page1/Fader201",
+          "args": "100",
+          "arg_slider": "pct100",
+          "tip": "Change Page/Fader number as needed. Use the slider below (0–100%)."
+        }
+      ]
+    },
+    {
+      "id": "chamsys_magicq",
+      "name": "ChamSys MagicQ",
+      "category": "Lighting",
+      "default_port": 8000,
+      "note": "Enable in Setup > View Settings > Network > OSC (UDP 8000).",
+      "templates": [
+        {
+          "label": "PB 1 GO",
+          "address": "/pb/1/go",
+          "args": "",
+          "tip": "Replace \"1\" with playback number (PB 1–10). Fires next cue (no argument needed)."
+        },
+        {
+          "label": "PB 1 Pause",
+          "address": "/pb/1/pause",
+          "args": "",
+          "tip": "Replace \"1\" with playback number (PB 1–10). Pauses fade (no argument needed)."
+        },
+        {
+          "label": "PB 1 Release",
+          "address": "/pb/1/release",
+          "args": "",
+          "tip": "Replace \"1\" with playback number (PB 1–10). Releases playback (no argument needed)."
+        },
+        {
+          "label": "PB 1 Level (0-1)",
+          "address": "/pb/1",
+          "args": "1.0",
+          "tip": "Replace \"1\" with playback number. Argument: 0.0 (out) to 1.0 (full)."
+        },
+        {
+          "label": "Jump to Cue # on PB 1",
+          "address": "/pb/1/jump/1",
+          "args": "",
+          "tip": "Replace first \"1\" with playback #, second \"1\" with cue # (no argument needed)."
+        },
+        {
+          "label": "DBO (Blackout)",
+          "address": "/dbo",
+          "args": "1",
+          "tip": "Dead Black Out. Argument: 1 = blackout on, 0 = blackout off."
+        }
+      ]
+    },
+    {
+      "id": "qlab5",
+      "name": "QLab 5",
+      "category": "Show Control / VJ / Media",
+      "default_port": 53000,
+      "note": "Enable in Workspace Settings > Network > OSC (default UDP 53000).",
+      "templates": [
+        {
+          "label": "GO",
+          "address": "/go",
+          "args": "",
+          "tip": "Triggers QLab GO on the active cue list (no argument needed)."
+        },
+        {
+          "label": "Panic (Fade & Stop All)",
+          "address": "/panic",
+          "args": "",
+          "tip": "Fades out and stops all running cues in QLab (no argument needed)."
+        },
+        {
+          "label": "Start Cue #",
+          "address": "/cue/1/start",
+          "args": "",
+          "tip": "Replace '1' with your QLab cue number (no argument needed)."
+        },
+        {
+          "label": "Stop Cue #",
+          "address": "/cue/1/stop",
+          "args": "",
+          "tip": "Replace '1' with your QLab cue number (no argument needed)."
+        },
+        {
+          "label": "Load Cue #",
+          "address": "/cue/1/load",
+          "args": "",
+          "tip": "Replace '1' with your QLab cue number (no argument needed)."
+        },
+        {
+          "label": "Pause Selected",
+          "address": "/cue/selected/pause",
+          "args": "",
+          "tip": "Pauses the currently selected cue in QLab (no argument needed)."
+        },
+        {
+          "label": "Resume Selected",
+          "address": "/cue/selected/resume",
+          "args": "",
+          "tip": "Resumes the currently selected paused cue in QLab (no argument needed)."
+        }
+      ]
+    },
+    {
+      "id": "resolume",
+      "name": "Resolume Arena / Avenue",
+      "category": "Show Control / VJ / Media",
+      "default_port": 7000,
+      "note": "Enable in Preferences > OSC > OSC Input (default UDP 7000).",
+      "templates": [
+        {
+          "label": "Connect Column 1",
+          "address": "/composition/columns/1/connect",
+          "args": "1",
+          "tip": "Replace '1' with the column number. Keep argument as 1 to trigger."
+        },
+        {
+          "label": "Connect Layer 1 Clip 1",
+          "address": "/composition/layers/1/clips/1/connect",
+          "args": "1",
+          "tip": "Replace layer '1' and clip '1' with your numbers. Keep argument as 1 to trigger."
+        },
+        {
+          "label": "Clear Layer 1",
+          "address": "/composition/layers/1/clear",
+          "args": "1",
+          "tip": "Replace '1' with the layer number to clear. Keep argument as 1."
+        },
+        {
+          "label": "Disconnect All Clips",
+          "address": "/composition/disconnectall",
+          "args": "1",
+          "tip": "Stops all playing clips across every layer. Keep argument as 1."
+        },
+        {
+          "label": "Layer 1 Opacity (0-1)",
+          "address": "/composition/layers/1/video/opacity",
+          "args": "1.0",
+          "arg_slider": "unit",
+          "tip": "Replace \"1\" with layer number. Use the slider below (0–100%)."
+        },
+        {
+          "label": "Composition Master (0-1)",
+          "address": "/composition/master",
+          "args": "1.0",
+          "arg_slider": "unit",
+          "tip": "Master output opacity for the whole composition. Use the slider below (0–100%)."
+        },
+        {
+          "label": "BPM Tap",
+          "address": "/composition/tempocontroller/tempotap",
+          "args": "1",
+          "tip": "Taps tempo in Resolume. Keep argument as 1."
+        }
+      ]
+    },
+    {
+      "id": "touchdesigner",
+      "name": "TouchDesigner",
+      "category": "Show Control / VJ / Media",
+      "default_port": 10000,
+      "note": "Default OSC In CHOP/DAT port is UDP 10000 (configurable per operator).",
+      "templates": [
+        {
+          "label": "Trigger Cue 1",
+          "address": "/cue/1",
+          "args": "1",
+          "tip": "Match this address to your OSC In CHOP/DAT in TouchDesigner. Argument: 1 = trigger."
+        },
+        {
+          "label": "Set Scene #",
+          "address": "/scene",
+          "args": "1",
+          "tip": "Match this address to your TouchDesigner patch. Argument is scene number."
+        },
+        {
+          "label": "Set Intensity (0-1)",
+          "address": "/intensity",
+          "args": "1.0",
+          "tip": "Match this address to your TouchDesigner patch. Argument: 0.0 (off) to 1.0 (full)."
+        },
+        {
+          "label": "Blackout On",
+          "address": "/blackout",
+          "args": "1",
+          "tip": "Sends blackout = 1 to your TouchDesigner patch."
+        },
+        {
+          "label": "Blackout Off",
+          "address": "/blackout",
+          "args": "0",
+          "tip": "Sends blackout = 0 to your TouchDesigner patch."
+        }
+      ]
+    },
+    {
+      "id": "madmapper",
+      "name": "MadMapper",
+      "category": "Show Control / VJ / Media",
+      "default_port": 8000,
+      "note": "Enable in Preferences > OSC (default UDP 8000).",
+      "templates": [
+        {
+          "label": "Start Cue Bank 1 Cue 1",
+          "address": "/cues/Bank-1/cues/1",
+          "args": "1",
+          "tip": "Replace \"Bank-1\" and final \"1\" with your cue bank and cue number. Keep argument as 1."
+        },
+        {
+          "label": "Master Opacity (0-1)",
+          "address": "/master/opacity",
+          "args": "1.0",
+          "tip": "Master output opacity. Argument: 0.0 (black) to 1.0 (full)."
+        },
+        {
+          "label": "Master Audio Level",
+          "address": "/master/audio_level",
+          "args": "1.0",
+          "tip": "Master audio level. Argument: 0.0 (muted) to 1.0 (full)."
+        },
+        {
+          "label": "Trigger Scene Next",
+          "address": "/cues/next",
+          "args": "1",
+          "tip": "Advances to the next MadMapper cue/scene. Keep argument as 1."
+        }
+      ]
+    },
+    {
+      "id": "millumin",
+      "name": "Millumin",
+      "category": "Show Control / VJ / Media",
+      "default_port": 5000,
+      "note": "Enable in Interactions > Manage Devices > OSC (default UDP 5000).",
+      "templates": [
+        {
+          "label": "Launch Column #",
+          "address": "/millumin/action/launchColumn",
+          "args": "1",
+          "tip": "Argument is the column number to launch (1, 2, 3…)."
+        },
+        {
+          "label": "Launch Next Column",
+          "address": "/millumin/action/launchNextColumn",
+          "args": "",
+          "tip": "Advances to the next column in Millumin (no argument needed)."
+        },
+        {
+          "label": "Launch Previous Column",
+          "address": "/millumin/action/launchPreviousColumn",
+          "args": "",
+          "tip": "Goes back to the previous column in Millumin (no argument needed)."
+        },
+        {
+          "label": "Stop All Columns",
+          "address": "/millumin/action/stopColumn",
+          "args": "",
+          "tip": "Stops the currently playing column in Millumin (no argument needed)."
+        },
+        {
+          "label": "Master Intensity (0-1)",
+          "address": "/millumin/layer/opacity",
+          "args": "1.0",
+          "tip": "Sets layer opacity. Argument: 0.0 (off) to 1.0 (full)."
+        }
+      ]
+    },
+    {
+      "id": "vdmx",
+      "name": "VDMX",
+      "category": "Show Control / VJ / Media",
+      "default_port": 1234,
+      "note": "Configurable under Workspace Inspector > Plugins > OSC (default UDP 1234).",
+      "templates": [
+        {
+          "label": "Layer 1 Opacity (0-1)",
+          "address": "/vdmx/layer1/opacity",
+          "args": "1.0",
+          "tip": "Match this address to your VDMX receiver. Argument: 0.0 (off) to 1.0 (full)."
+        },
+        {
+          "label": "Layer 1 Trigger Clip 1",
+          "address": "/vdmx/layer1/clip1",
+          "args": "1",
+          "tip": "Match this address to your VDMX receiver. Argument: 1 = trigger."
+        },
+        {
+          "label": "Layer 1 Eject",
+          "address": "/vdmx/layer1/eject",
+          "args": "1",
+          "tip": "Stops/ejects Layer 1 clip. Argument: 1 = trigger."
+        },
+        {
+          "label": "Master Fade (0-1)",
+          "address": "/vdmx/master",
+          "args": "1.0",
+          "tip": "Master output fade. Argument: 0.0 (black) to 1.0 (full)."
+        }
+      ]
+    },
+    {
+      "id": "isadora",
+      "name": "Isadora",
+      "category": "Show Control / VJ / Media",
+      "default_port": 1234,
+      "note": "Enable in Preferences > MIDI/Net > Open Sound Control (default UDP 1234).",
+      "templates": [
+        {
+          "label": "Trigger Value 1",
+          "address": "/isadora/1",
+          "args": "1.0",
+          "tip": "Match the OSC channel number in Isadora (1, 2, 3…). Argument: 1.0."
+        },
+        {
+          "label": "Trigger Value 0",
+          "address": "/isadora/1",
+          "args": "0.0",
+          "tip": "Match the OSC channel number in Isadora (1, 2, 3…). Argument: 0.0."
+        },
+        {
+          "label": "Next Scene",
+          "address": "/isadora/next",
+          "args": "1",
+          "tip": "Jumps to the next scene in Isadora. Argument: 1."
+        },
+        {
+          "label": "Previous Scene",
+          "address": "/isadora/prev",
+          "args": "1",
+          "tip": "Jumps to the previous scene in Isadora. Argument: 1."
+        }
+      ]
+    },
+    {
+      "id": "arkaos_grandvj",
+      "name": "ArKaos GrandVJ",
+      "category": "Show Control / VJ / Media",
+      "default_port": 7000,
+      "note": "Configure under Preferences > OSC (commonly UDP 7000 or 8000).",
+      "templates": [
+        {
+          "label": "Trigger Layer 1 Cell 1",
+          "address": "/grandvj/layer/1/cell/1",
+          "args": "1",
+          "tip": "Replace layer \"1\" and cell \"1\" with your numbers. Argument: 1 = trigger."
+        },
+        {
+          "label": "Layer 1 Opacity (0-1)",
+          "address": "/grandvj/layer/1/opacity",
+          "args": "1.0",
+          "tip": "Replace \"1\" with your layer number. Argument: 0.0 (off) to 1.0 (full)."
+        },
+        {
+          "label": "Master Intensity (0-1)",
+          "address": "/grandvj/master/intensity",
+          "args": "1.0",
+          "tip": "Master output intensity. Argument: 0.0 (off) to 1.0 (full)."
+        }
+      ]
+    },
+    {
+      "id": "generic",
+      "name": "Custom / Generic OSC",
+      "category": "Show Control / VJ / Media",
+      "default_port": 8000,
+      "note": "Generic UDP OSC target. Enter any custom address and arguments.",
+      "templates": [
+        {
+          "label": "Go",
+          "address": "/go",
+          "args": "",
+          "tip": "Generic GO message. Adjust address to match your target device."
+        },
+        {
+          "label": "Stop",
+          "address": "/stop",
+          "args": "",
+          "tip": "Generic Stop message. Adjust address to match your target device."
+        },
+        {
+          "label": "Trigger Cue 1",
+          "address": "/cue/1/go",
+          "args": "",
+          "tip": "Replace \"1\" with your cue number, or edit to any custom OSC address."
+        }
+      ]
+    }
+  ]
+}

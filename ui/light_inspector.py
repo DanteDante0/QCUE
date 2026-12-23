@@ -11,7 +11,7 @@ import re
 from typing import Any
 import uuid
 
-from PySide6.QtCore import QItemSelectionModel, QPointF, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QPointF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -501,6 +501,37 @@ class LightInspectorWidget(QWidget):
         patch_row2.addWidget(self.label_edit, 1)
         patch_layout.addLayout(patch_row1)
         patch_layout.addLayout(patch_row2)
+
+        # Proactive banner shown only when the current show has no patched fixtures
+        self.import_show_bar = QWidget()
+        self.import_show_bar.setStyleSheet(
+            "background-color: #1f242c; border: 1px solid #3c4452; border-radius: 5px;"
+        )
+        imp_l = QHBoxLayout(self.import_show_bar)
+        imp_l.setContentsMargins(8, 5, 8, 5)
+        imp_l.setSpacing(6)
+        imp_lbl = QLabel("Load patch from show:")
+        imp_lbl.setStyleSheet("color: #c7d4ea; border: none; background: transparent; font-size: 11px;")
+        self.import_show_combo = QComboBox()
+        self.import_show_combo.setMinimumWidth(140)
+        self.import_show_combo.setStyleSheet("border: 1px solid #454f5e; background: #14171c;")
+        self.load_show_patch_btn = QPushButton("Load Patch")
+        self.load_show_patch_btn.setStyleSheet(
+            "QPushButton { background-color: #2f5fb8; color: #ffffff; border: 1px solid #4c7ee0; "
+            "border-radius: 4px; padding: 3px 10px; font-weight: 600; }"
+            "QPushButton:hover { background-color: #3b71d6; }"
+            "QPushButton:disabled { background-color: #23272e; color: #6c7582; border-color: #323842; }"
+        )
+        self.load_show_patch_btn.clicked.connect(self._load_patch_from_selected_show)
+        self.refresh_show_patch_btn = QPushButton("↻")
+        self.refresh_show_patch_btn.setFixedWidth(26)
+        self.refresh_show_patch_btn.setToolTip("Rescan shows with lighting patches")
+        self.refresh_show_patch_btn.clicked.connect(self._refresh_available_show_patches)
+        imp_l.addWidget(imp_lbl)
+        imp_l.addWidget(self.import_show_combo, 1)
+        imp_l.addWidget(self.load_show_patch_btn)
+        imp_l.addWidget(self.refresh_show_patch_btn)
+        patch_layout.addWidget(self.import_show_bar)
 
         self.patch_table = QTableWidget(0, 6)
         self.patch_table.setHorizontalHeaderLabels(["Ch", "Label", "Profile", "Univ", "DMX", "Groups"])
@@ -1077,6 +1108,7 @@ class LightInspectorWidget(QWidget):
         self._refresh_favorite_colors()
         self._compute_next_free_address()
         self.refresh_chase_targets()
+        self._refresh_available_show_patches()
 
     def bind_cue(self, cue: LightCue | ChaseCue | None) -> None:
         self._cue = cue if isinstance(cue, LightCue) else None
@@ -1607,7 +1639,59 @@ class LightInspectorWidget(QWidget):
         names = [g.name for g in self._show.fixture_groups if channel_num in g.channel_nums]
         return ", ".join(names)
 
+    def _refresh_available_show_patches(self) -> None:
+        if not hasattr(self, "import_show_bar"):
+            return
+        has_patch = bool(self._show and self._show.patch)
+        self.import_show_bar.setVisible(not has_patch)
+        if has_patch:
+            return
+        candidates: list[Path] = []
+        seen: set[str] = set()
+        raw_recent = QSettings("QCue", "ShowCue").value("recent_shows", []) or []
+        if isinstance(raw_recent, str):
+            raw_recent = [raw_recent]
+        for p_str in raw_recent:
+            p = Path(str(p_str))
+            if p.is_file() and str(p.resolve()) not in seen:
+                seen.add(str(p.resolve()))
+                candidates.append(p)
+        for folder in (Path.cwd(), Path(__file__).resolve().parent.parent):
+            if folder.is_dir():
+                for p in sorted(folder.glob("*.cueshow")):
+                    if p.is_file() and str(p.resolve()) not in seen:
+                        seen.add(str(p.resolve()))
+                        candidates.append(p)
+
+        self.import_show_combo.clear()
+        for p in candidates:
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                patch = data.get("patch") or []
+                if not patch:
+                    continue
+                sname = str(data.get("show_name") or p.stem).strip()
+                self.import_show_combo.addItem(f"{sname} ({len(patch)} fixtures) — {p.name}", str(p))
+            except (OSError, ValueError, TypeError):
+                continue
+        has_any = self.import_show_combo.count() > 0
+        self.load_show_patch_btn.setEnabled(has_any)
+        if not has_any:
+            self.import_show_combo.addItem("No saved shows with patches found", "")
+
+    def _load_patch_from_selected_show(self) -> None:
+        path = str(self.import_show_combo.currentData() or "").strip()
+        if not path:
+            return
+        try:
+            if self.import_patch_and_groups(path):
+                self._refresh_available_show_patches()
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Patch Failed", f"Could not load patch:\n{exc}")
+
     def _refresh_patch_table(self) -> None:
+        if hasattr(self, "import_show_bar"):
+            self.import_show_bar.setVisible(not bool(self._show and self._show.patch))
         if self._show is None:
             return
         self.patch_table.blockSignals(True)

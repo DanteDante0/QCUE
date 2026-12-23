@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from core.engine import CueEngine
-from core.show_model import CueState
+from core.show_model import CueState, GroupCue, effective_cue_duration_ms
 
 
 def get_local_ip() -> str:
@@ -190,7 +190,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   }
   .cue-row {
     display: grid;
-    grid-template-columns: 56px 1fr auto;
+    grid-template-columns: 56px 1fr auto auto;
     align-items: center;
     gap: 8px;
     padding: 11px 12px;
@@ -201,8 +201,38 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   .cue-row.standby { background: var(--standby); border-left: 4px solid var(--accent); padding-left: 8px; }
   .cue-row.running { background: var(--running); }
   .cue-row.paused { background: var(--paused); }
+  .cue-row.child { padding-left: 26px; border-left: 3px solid #3b5b6e; }
+  .cue-row.child.standby { border-left: 4px solid var(--accent); padding-left: 25px; }
+  .cue-row.group { background: #212732; }
+  .group-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    margin-right: 4px;
+    border: 1px solid #3c4656;
+    border-radius: 4px;
+    background: #181c24;
+    color: #c7d4ea;
+    font-size: 12px;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+  }
+  .group-toggle:hover { background: #2b3444; border-color: var(--accent); }
+  .cue-name-wrap { display: flex; align-items: center; min-width: 0; }
   .cue-num { font-weight: 700; font-size: 14px; color: #c7d4ea; }
   .cue-name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cue-time {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .cue-row.running .cue-time { color: #9be9a8; }
+  .cue-row.paused .cue-time { color: #f2cc60; }
   .cue-badge {
     font-size: 11px;
     padding: 2px 7px;
@@ -286,9 +316,9 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   </header>
 
   <div class="transport">
-    <button class="btn btn-go" id="goBtn">GO</button>
-    <button class="btn btn-pause" id="pauseBtn">Pause</button>
-    <button class="btn btn-stop" id="stopBtn">Stop</button>
+    <button class="btn btn-go" id="goBtn">GO [Space]</button>
+    <button class="btn btn-pause" id="pauseBtn">Pause [P]</button>
+    <button class="btn btn-stop" id="stopBtn">Stop [Esc]</button>
   </div>
 
   <main>
@@ -411,6 +441,44 @@ $('stopBtn').addEventListener('click', () => post('/api/stop'));
 $('pauseBtn').addEventListener('click', () => post('/api/pause_resume'));
 $('reconnectBtn').addEventListener('click', () => refresh());
 
+document.addEventListener('keydown', (e) => {
+  if (!isConnected || e.repeat) return;
+  const tag = (e.target && e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
+  if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    post('/api/go');
+  } else if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    post('/api/pause_resume');
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    post('/api/stop');
+  }
+});
+
+function fmtTime(ms) {
+  const sec = Math.max(0, Math.floor((ms || 0) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function cueTimeText(c, extraMs = 0) {
+  const dur = Math.max(0, Number(c.duration_ms || 0));
+  const active = c.state === 'running' || c.state === 'paused' || c.state === 'pre_wait' || c.state === 'post_wait';
+  if (active) {
+    const el = Math.max(0, Number(c.elapsed_ms || 0) + (c.state === 'running' ? extraMs : 0));
+    const rem = dur > 0 ? `-${fmtTime(Math.max(0, dur - el))}` : '-∞';
+    return `${fmtTime(el)} / ${rem}`;
+  }
+  return dur > 0 ? fmtTime(dur) : '';
+}
+
+let lastState = null;
+let lastStateAt = 0;
+const collapsedGroups = new Set();
+
 function isLightHex(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
   if (!m) return false;
@@ -432,8 +500,10 @@ function fitCardText(btn, label) {
 }
 
 function render(state) {
+  lastState = state;
+  lastStateAt = performance.now();
   $('showName').textContent = state.show_name || 'QCue Web Remote';
-  $('pauseBtn').textContent = state.paused ? 'Resume' : 'Pause';
+  $('pauseBtn').textContent = state.paused ? 'Resume [P]' : 'Pause [P]';
 
   // Cue list
   const cueList = $('cueList');
@@ -442,8 +512,11 @@ function render(state) {
     cueList.innerHTML = '<div class="empty-msg">No cues in show.</div>';
   } else {
     for (const c of state.cues) {
+      if (c.parent_id && collapsedGroups.has(c.parent_id)) continue;
       const row = document.createElement('div');
       row.className = 'cue-row';
+      if (c.is_group) row.classList.add('group');
+      if (c.parent_id) row.classList.add('child');
       if (c.state === 'running') row.classList.add('running');
       else if (c.state === 'paused') row.classList.add('paused');
       else if (c.is_standby) row.classList.add('standby');
@@ -452,9 +525,34 @@ function render(state) {
       num.className = 'cue-num';
       num.textContent = c.number ? `Q${c.number}` : '—';
 
+      const nameWrap = document.createElement('div');
+      nameWrap.className = 'cue-name-wrap';
+      if (c.is_group) {
+        const isCollapsed = collapsedGroups.has(c.id);
+        const tog = document.createElement('button');
+        tog.type = 'button';
+        tog.className = 'group-toggle';
+        tog.textContent = isCollapsed ? '▸' : '▾';
+        tog.title = isCollapsed ? 'Expand group' : 'Collapse group';
+        tog.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (collapsedGroups.has(c.id)) collapsedGroups.delete(c.id);
+          else collapsedGroups.add(c.id);
+          if (lastState) render(lastState);
+        });
+        nameWrap.appendChild(tog);
+      }
+
       const name = document.createElement('div');
       name.className = 'cue-name';
-      name.textContent = c.name || c.type;
+      const countSuffix = (c.is_group && collapsedGroups.has(c.id) && c.child_count > 0) ? ` (${c.child_count})` : '';
+      name.textContent = (c.name || c.type) + countSuffix;
+      nameWrap.appendChild(name);
+
+      const timeEl = document.createElement('div');
+      timeEl.className = 'cue-time';
+      timeEl.dataset.cueId = c.id;
+      timeEl.textContent = cueTimeText(c, 0);
 
       const badge = document.createElement('div');
       badge.className = 'cue-badge';
@@ -463,7 +561,7 @@ function render(state) {
       else if (c.is_standby) badge.textContent = 'Next';
       else badge.textContent = c.type;
 
-      row.append(num, name, badge);
+      row.append(num, nameWrap, timeEl, badge);
       row.addEventListener('click', () => post('/api/standby', { cue_id: c.id }));
       cueList.appendChild(row);
     }
@@ -543,6 +641,15 @@ async function refresh() {
 setWeakSignal('Connecting…');
 refresh();
 setInterval(refresh, 1000);
+setInterval(() => {
+  if (!isConnected || !lastState || !lastState.cues) return;
+  const extra = performance.now() - lastStateAt;
+  for (const c of lastState.cues) {
+    if (c.state !== 'running') continue;
+    const el = document.querySelector(`.cue-time[data-cue-id="${CSS.escape(c.id)}"]`);
+    if (el) el.textContent = cueTimeText(c, extra);
+  }
+}, 250);
 </script>
 </body>
 </html>
@@ -570,13 +677,34 @@ class WebRemoteServer:
     def _build_state(self) -> dict[str, Any]:
         show = self._engine.show
         standby_id = self._engine.standby_cue_id
+        now = self._engine._clock_ns()
         by_number: dict[str, Any] = {}
         cues_out: list[dict[str, Any]] = []
         any_paused = False
         any_running = False
 
+        grouped_child_ids: set[str] = set()
         for cue in show.cues:
-            state = self._engine.get_state(cue.id)
+            if isinstance(cue, GroupCue):
+                grouped_child_ids.update(cue.children)
+
+        ordered: list[tuple[Any, str | None]] = []
+        seen_ids: set[str] = set()
+        for cue in show.cues:
+            if cue.id in seen_ids or cue.id in grouped_child_ids:
+                continue
+            seen_ids.add(cue.id)
+            ordered.append((cue, None))
+            if isinstance(cue, GroupCue):
+                for child_id in cue.children:
+                    child = show.get_cue(child_id)
+                    if child is not None and child.id not in seen_ids:
+                        seen_ids.add(child.id)
+                        ordered.append((child, cue.id))
+
+        for cue, parent_id in ordered:
+            rt = self._engine.get_runtime(cue.id)
+            state = rt.state
             if state == CueState.PAUSED:
                 any_paused = True
             elif state == CueState.RUNNING:
@@ -584,6 +712,7 @@ class WebRemoteServer:
             num = str(cue.number or "").strip()
             if num and num not in by_number:
                 by_number[num] = (cue, state)
+            is_active = state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT)
             cues_out.append(
                 {
                     "id": cue.id,
@@ -592,6 +721,11 @@ class WebRemoteServer:
                     "type": str(getattr(cue, "type", "cue")),
                     "state": state.value.lower(),
                     "is_standby": cue.id == standby_id,
+                    "elapsed_ms": int(rt.elapsed_ms(now)) if is_active else 0,
+                    "duration_ms": int(effective_cue_duration_ms(cue)),
+                    "is_group": isinstance(cue, GroupCue),
+                    "parent_id": parent_id,
+                    "child_count": len(cue.children) if isinstance(cue, GroupCue) else 0,
                 }
             )
 

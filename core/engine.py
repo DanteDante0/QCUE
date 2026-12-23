@@ -326,6 +326,9 @@ class CueEngine:
         cue = self._show.get_cue(cue_id)
         if cue is None:
             return None
+        rt = self.get_runtime(cue_id)
+        if rt.state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT):
+            self.stop_cue(cue_id, auto_load=False)
         return self._trigger_cue(cue, source="preview", audition=True, now_ns=self._clock_ns())
 
     def stop_cue(self, cue_id: str, auto_load: bool = True) -> None:

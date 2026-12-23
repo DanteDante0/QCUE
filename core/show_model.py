@@ -81,8 +81,8 @@ def default_audio_fx() -> dict[str, Any]:
     return {
         "pitch_semitones": 0.0,
         "eq_enabled": True,
-        "hpf": {"enabled": False, "freq_hz": 35.0, "slope_db": 12.0},
-        "lpf": {"enabled": False, "freq_hz": 20000.0, "slope_db": 12.0},
+        "hpf": {"enabled": False, "freq_hz": 150.0, "slope_db": 12.0},
+        "lpf": {"enabled": False, "freq_hz": 6000.0, "slope_db": 12.0},
         "eq_bands": [
             {"enabled": False, "freq_hz": 100.0, "bandwidth_hz": 60.0, "gain_db": 0.0},
             {"enabled": False, "freq_hz": 350.0, "bandwidth_hz": 120.0, "gain_db": 0.0},
@@ -821,15 +821,9 @@ def load_show(path: str | Path) -> Show:
 
 
 def create_default_show() -> Show:
-    """Build a ready-to-test default show with patched fixtures and starter cues."""
+    """Build a clean empty default show (no placeholder fixtures or cues)."""
     show = Show(show_name="New ShowCue Production")
-    show.patch = [
-        PatchedFixture(channel_num=1, label="House Lights", profile_id="dimmer_1ch", universe=0, dmx_address=1),
-        PatchedFixture(channel_num=2, label="Back Scrim Wash", profile_id="rgb_par_3ch", universe=0, dmx_address=2),
-        PatchedFixture(channel_num=3, label="Overhead Mover 1", profile_id="mover_8ch", universe=0, dmx_address=10),
-    ]
-    show.fixture_groups = [
-        FixtureGroup(id="grp-stage", name="Stage Wash", channel_nums=[2, 3]),
-    ]
+    show.patch = []
+    show.fixture_groups = []
     show.cues = []
     return show

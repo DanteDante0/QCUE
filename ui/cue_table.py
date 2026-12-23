@@ -10,6 +10,7 @@ from PySide6.QtCore import (
     QMimeData,
     QModelIndex,
     QRect,
+    QSettings,
     Qt,
     Signal,
 )
@@ -543,6 +544,7 @@ class CueTableView(QTableView):
         self._drop_into_group_id: str | None = None
         self._retarget_cue_id: str | None = None
         self._dragging_row: int | None = None
+        self._restoring_col_widths = False
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -553,6 +555,7 @@ class CueTableView(QTableView):
         self.horizontalHeader().setStretchLastSection(True)
         self.horizontalHeader().setMinimumSectionSize(24)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.horizontalHeader().sectionResized.connect(self._save_column_widths)
         self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.setItemDelegate(CueRowDelegate(engine, self))
         self.setColumnWidth(COL_ARMED, 32)
@@ -568,8 +571,35 @@ class CueTableView(QTableView):
 
     def setModel(self, model) -> None:
         super().setModel(model)
-        self.setColumnWidth(COL_ARMED, 32)
-        self.setColumnWidth(COL_NUMBER, 64)
+        self._restoring_col_widths = True
+        try:
+            self.setColumnWidth(COL_ARMED, 32)
+            self.setColumnWidth(COL_NUMBER, 64)
+            self._restore_column_widths()
+        finally:
+            self._restoring_col_widths = False
+
+    def _save_column_widths(self, *_a) -> None:
+        if self._restoring_col_widths or self.model() is None:
+            return
+        widths = [self.columnWidth(i) for i in range(self.model().columnCount())]
+        QSettings("QCue", "ShowCue").setValue("cue_table_column_widths", widths)
+
+    def _restore_column_widths(self) -> None:
+        if self.model() is None:
+            return
+        raw = QSettings("QCue", "ShowCue").value("cue_table_column_widths")
+        if not raw or not isinstance(raw, (list, tuple)):
+            return
+        for i, val in enumerate(raw):
+            if i >= self.model().columnCount():
+                break
+            try:
+                w = int(val)
+            except (TypeError, ValueError):
+                continue
+            if w >= 24:
+                self.setColumnWidth(i, w)
 
     def selectionChanged(self, selected, deselected) -> None:
         super().selectionChanged(selected, deselected)
@@ -810,14 +840,23 @@ class CueTableView(QTableView):
         return accepted
 
     def mousePressEvent(self, event) -> None:
-        idx = self.indexAt(event.position().toPoint())
-        if idx.isValid() and idx.column() == COL_NAME and event.button() == Qt.LeftButton:
-            cue = idx.data(Qt.UserRole)
-            if isinstance(cue, GroupCue):
-                cell_rect = self.visualRect(idx)
-                if event.position().x() <= cell_rect.left() + 24:
-                    self.toggle_group_expanded_requested.emit(cue.id)
+        if event.button() == Qt.LeftButton:
+            idx = self.indexAt(event.position().toPoint())
+            if idx.isValid():
+                if idx.column() == COL_ARMED:
+                    cur = idx.data(Qt.CheckStateRole)
+                    nxt = Qt.Unchecked if cur == Qt.Checked else Qt.Checked
+                    self.model().setData(idx, nxt.value, Qt.CheckStateRole)
+                    event.accept()
                     return
+                if idx.column() == COL_NAME:
+                    cue = idx.data(Qt.UserRole)
+                    if isinstance(cue, GroupCue):
+                        cell_rect = self.visualRect(idx)
+                        if event.position().x() <= cell_rect.left() + 28:
+                            self.toggle_group_expanded_requested.emit(cue.id)
+                            event.accept()
+                            return
         super().mousePressEvent(event)
 
     def _open_context_menu(self, pos) -> None:
@@ -842,17 +881,6 @@ class CueTableView(QTableView):
             act_rem = menu.addAction("Remove from Group")
             act_rem.triggered.connect(self.remove_from_group_requested.emit)
         menu.exec(self.viewport().mapToGlobal(pos))
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            idx = self.indexAt(event.position().toPoint())
-            if idx.isValid() and idx.column() == COL_ARMED:
-                cur = idx.data(Qt.CheckStateRole)
-                nxt = Qt.Unchecked if cur == Qt.Checked else Qt.Checked
-                self.model().setData(idx, nxt.value, Qt.CheckStateRole)
-                event.accept()
-                return
-        super().mousePressEvent(event)
 
     def edit(self, index: QModelIndex, trigger: QAbstractItemView.EditTrigger, event) -> bool:
         started = super().edit(index, trigger, event)
