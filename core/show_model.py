@@ -126,6 +126,7 @@ class BaseCue:
     name: str = "Untitled Cue"
     notes: str = ""
     color: str = "#3A3A3C"
+    row_color: str | None = None
     file_path: str | None = None
     target_cue_id: str | None = None
     hotkey: str | None = None

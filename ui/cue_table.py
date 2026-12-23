@@ -470,17 +470,38 @@ class CueRowDelegate(QStyledItemDelegate):
         self.initStyleOption(opt, index)
         is_selected = bool(opt.state & QStyle.State_Selected)
 
-        # Uniform full-row background fill across ALL columns (prevents partial column highlight glitches)
+        # Uniform full-row background fill across ALL columns (supports per-cue row_color)
+        row_hex = str(getattr(cue, "row_color", None) or "").strip() if cue is not None else ""
+        base_qc = QColor(row_hex) if row_hex else None
+        has_row_col = base_qc is not None and base_qc.isValid()
+
         if is_selected:
             fill = QColor("#1E466E")
             if rt is not None and rt.state == CueState.RUNNING:
                 fill = QColor("#1D5C34")
             elif rt is not None and rt.state == CueState.PAUSED:
                 fill = QColor("#57400A")
+            elif has_row_col:
+                a = 0.48
+                fill = QColor(
+                    int(round(fill.red() * (1 - a) + base_qc.red() * a)),
+                    int(round(fill.green() * (1 - a) + base_qc.green() * a)),
+                    int(round(fill.blue() * (1 - a) + base_qc.blue() * a)),
+                )
             painter.fillRect(opt.rect, fill)
             opt.backgroundBrush = QBrush(fill) if hasattr(opt, "backgroundBrush") else opt.backgroundBrush
             opt.state &= ~QStyle.State_Selected
             opt.state &= ~QStyle.State_HasFocus
+        elif has_row_col:
+            bg = QColor("#0d110e")
+            a = 0.34
+            fill = QColor(
+                int(round(bg.red() * (1 - a) + base_qc.red() * a)),
+                int(round(bg.green() * (1 - a) + base_qc.green() * a)),
+                int(round(bg.blue() * (1 - a) + base_qc.blue() * a)),
+            )
+            painter.fillRect(opt.rect, fill)
+            opt.backgroundBrush = QBrush(fill) if hasattr(opt, "backgroundBrush") else opt.backgroundBrush
 
         super().paint(painter, opt, index)
         if cue is None or rt is None:

@@ -286,9 +286,9 @@ class CardsInspectorWidget(QWidget):
         self.rows_spin.valueChanged.connect(self._on_grid_size_changed)
         bar.addWidget(self.rows_spin)
 
-        bar.addWidget(QLabel("Cols:"))
+        bar.addWidget(QLabel("Columns:"))
         self.cols_spin = QSpinBox()
-        self.cols_spin.setRange(1, 10)
+        self.cols_spin.setRange(1, 6)
         self.cols_spin.setValue(4)
         self.cols_spin.valueChanged.connect(self._on_grid_size_changed)
         bar.addWidget(self.cols_spin)
@@ -338,15 +338,30 @@ class CardsInspectorWidget(QWidget):
             self._update_button_display(btn, r, c)
 
     def _slot_map(self) -> dict[tuple[int, int], dict]:
+        """Map displayed (row, col) to slot dicts; reflow overflow slots into empty visible cells
+        without mutating their saved (row, col) so expanding the grid restores original placement."""
         if not self._show or not isinstance(self._show.cards_grid, dict):
             return {}
+        rows = self.rows_spin.value()
+        cols = self.cols_spin.value()
         out: dict[tuple[int, int], dict] = {}
+        overflow: list[tuple[int, int, dict]] = []
         for slot in self._show.cards_grid.get("slots", []):
             try:
-                key = (int(slot["row"]), int(slot["col"]))
-                out[key] = slot
+                r, c = int(slot["row"]), int(slot["col"])
             except (KeyError, TypeError, ValueError):
                 continue
+            if 0 <= r < rows and 0 <= c < cols and (r, c) not in out:
+                out[(r, c)] = slot
+            elif slot.get("cue_number"):
+                overflow.append((r, c, slot))
+        if overflow:
+            overflow.sort(key=lambda t: (t[0], t[1]))
+            empty_cells = [
+                (r, c) for r in range(rows) for c in range(cols) if (r, c) not in out
+            ]
+            for (_, _, slot), cell in zip(overflow, empty_cells):
+                out[cell] = slot
         return out
 
     def _set_slot(
@@ -408,10 +423,12 @@ class CardsInspectorWidget(QWidget):
         rows = self.rows_spin.value()
         cols = self.cols_spin.value()
         for r in range(rows):
+            self.grid_layout.setRowStretch(r, 1)
             for c in range(cols):
+                self.grid_layout.setColumnStretch(c, 1)
                 btn = _CardButton(self, r, c)
                 btn.setMinimumSize(32, 32)
-                btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
                 btn.setContextMenuPolicy(Qt.CustomContextMenu)
                 btn.clicked.connect(lambda _checked=False, rr=r, cc=c: self._on_card_clicked(rr, cc))
                 btn.customContextMenuRequested.connect(
@@ -434,13 +451,13 @@ class CardsInspectorWidget(QWidget):
         cols = self.cols_spin.value()
         if rows <= 0 or cols <= 0 or not self._buttons:
             return
-        m = self.grid_layout.contentsMargins()
-        sp = self.grid_layout.spacing()
-        avail_w = self.grid_container.width() - m.left() - m.right() - sp * (cols - 1)
-        avail_h = self.grid_container.height() - m.top() - m.bottom() - sp * (rows - 1)
-        side = max(32, min(avail_w // cols, avail_h // rows))
+        for r in range(rows):
+            self.grid_layout.setRowStretch(r, 1)
+        for c in range(cols):
+            self.grid_layout.setColumnStretch(c, 1)
         for btn in self._buttons.values():
-            btn.setFixedSize(side, side)
+            btn.setMinimumSize(32, 32)
+            btn.setMaximumSize(16777215, 16777215)
 
     def refresh_cards(self) -> None:
         for (r, c), btn in self._buttons.items():

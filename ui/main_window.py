@@ -11,10 +11,11 @@ from typing import Any
 import zipfile
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut, QUndoCommand, QUndoStack
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -743,7 +744,7 @@ class ShowSettingsDialog(QDialog):
         self.panic_spin.setSuffix(" ms")
         self.panic_spin.setValue(show.settings.panic_fade_ms)
         self.debounce_spin = QSpinBox()
-        self.debounce_spin.setRange(0, 2000)
+        self.debounce_spin.setRange(0, 9999)
         self.debounce_spin.setSuffix(" ms")
         self.debounce_spin.setToolTip("Prevents accidental double-taps of Spacebar/GO (set to 0 ms to disable)")
         self.debounce_spin.setValue(show.settings.go_debounce_ms)
@@ -1013,10 +1014,12 @@ class ShowCueMainWindow(QMainWindow):
         tb_row2 = QHBoxLayout()
         tb_row2.setSpacing(6)
 
-        self.go_btn = QPushButton("GO  [Space]")
+        self.go_btn = QPushButton("GO\n[Space]")
         self.go_btn.setObjectName("GoButton")
-        self.panic_btn = QPushButton("STOP  [Esc]")
+        self.go_btn.setFixedSize(112, 62)
+        self.panic_btn = QPushButton("STOP\n[Esc]")
         self.panic_btn.setObjectName("PanicButton")
+        self.panic_btn.setFixedSize(112, 62)
         self.load_btn = QPushButton("Load [L]")
         self.pause_btn = QPushButton("Pause [P]")
         self.preview_btn = QPushButton("Preview [V]")
@@ -1076,33 +1079,36 @@ class ShowCueMainWindow(QMainWindow):
         self.toggle_inspector_btn.setCheckable(True)
         self.toggle_inspector_btn.setToolTip("Quick hide/show bottom inspector panel")
         self.toggle_inspector_btn.toggled.connect(self._toggle_inspector_panel)
+        bar_h = self.toggle_inspector_btn.sizeHint().height()
+        self.spacebar_led.setFixedHeight(bar_h)
+        self.spacebar_led.setAlignment(Qt.AlignCenter)
+        self.artnet_led.setFixedHeight(bar_h)
+        self.artnet_led.setAlignment(Qt.AlignCenter)
 
+        tb_row1.setAlignment(Qt.AlignBottom)
         for w in (
             self.go_btn,
             self.panic_btn,
-            self.load_btn,
-            self.pause_btn,
-            self.preview_btn,
-            self.audition_btn,
         ):
-            tb_row1.addWidget(w)
-        tb_row1.addStretch(1)
-        tb_row1.addWidget(self.toggle_inspector_btn)
-        tb_row1.addWidget(self.spacebar_led)
-        tb_row1.addWidget(self.artnet_led)
-
+            tb_row1.addWidget(w, 0, Qt.AlignVCenter)
         for w in (
             self.add_cue_btn,
             self.group_sel_btn,
             self.auto_num_chk,
+            self.load_btn,
+            self.pause_btn,
+            self.preview_btn,
+            self.audition_btn,
             self.blackout_btn,
             self.lock_btn,
         ):
-            tb_row2.addWidget(w)
-        tb_row2.addStretch(1)
+            tb_row1.addWidget(w, 0, Qt.AlignBottom)
+        tb_row1.addStretch(1)
+        tb_row1.addWidget(self.toggle_inspector_btn, 0, Qt.AlignBottom)
+        tb_row1.addWidget(self.spacebar_led, 0, Qt.AlignBottom)
+        tb_row1.addWidget(self.artnet_led, 0, Qt.AlignBottom)
 
         tb_outer.addLayout(tb_row1)
-        tb_outer.addLayout(tb_row2)
         outer.addWidget(toolbar)
 
         # --- Center: Cue Table + Collapsible Active/Running Cues Sidebar ---
@@ -1972,7 +1978,53 @@ class ShowCueMainWindow(QMainWindow):
 
     def _build_basics_tab(self) -> QWidget:
         w = QWidget()
-        layout = QFormLayout(w)
+        outer_l = QVBoxLayout(w)
+        outer_l.setContentsMargins(12, 12, 12, 12)
+        outer_l.setSpacing(0)
+
+        card_row = QHBoxLayout()
+        card_row.setSpacing(14)
+        card_style = (
+            "QFrame#basicsCard {"
+            "  background-color: #1c1e21;"
+            "  border: 1px solid #35383d;"
+            "  border-radius: 8px;"
+            "}"
+            "QLabel#basicsCardTitle {"
+            "  color: #f1f3f4;"
+            "  font-weight: 700;"
+            "  font-size: 14px;"
+            "  border: none;"
+            "  border-bottom: 1px solid #2f3237;"
+            "  padding-bottom: 6px;"
+            "  background: transparent;"
+            "}"
+            "QLabel#basicsFieldLabel {"
+            "  color: #b0b7c0;"
+            "  font-size: 13px;"
+            "  font-weight: 500;"
+            "  border: none;"
+            "  background: transparent;"
+            "}"
+            "QLineEdit, QComboBox, QSpinBox {"
+            "  background-color: #121417;"
+            "  border: 1px solid #3a3e44;"
+            "  border-radius: 5px;"
+            "  color: #f1f3f4;"
+            "  font-size: 13px;"
+            "  padding: 4px 8px;"
+            "  min-height: 22px;"
+            "}"
+            "QLineEdit:focus, QComboBox:focus, QSpinBox:focus {"
+            "  border: 1px solid #4da3ff;"
+            "}"
+        )
+
+        def _lbl(text: str) -> QLabel:
+            lb = QLabel(text)
+            lb.setObjectName("basicsFieldLabel")
+            return lb
+
         self._syncing_basics = False
         self.b_armed = make_toggle_button("Armed (Enable cue playback)")
         self.b_armed.toggled.connect(self._on_basics_armed_toggled)
@@ -1999,32 +2051,125 @@ class ShowCueMainWindow(QMainWindow):
         self.b_stop_target_btn = make_toggle_button("Stop Target When Fade Completes")
         self.b_stop_target_btn.setVisible(False)
 
-        layout.addRow("Status:", self.b_armed)
-        layout.addRow("Cue #:", self.b_number)
-        layout.addRow("Cue Name:", self.b_name)
-        layout.addRow("SM Notes:", self.b_notes)
-        layout.addRow("Pre-Wait:", self.b_pre_wait)
-        layout.addRow("Duration (MM:SS:MS):", self.b_dur)
-        layout.addRow("Post-Wait:", self.b_post_wait)
-        layout.addRow("Follow Mode:", self.b_follow)
-        layout.addRow("Hotkey:", self.b_hotkey)
-        layout.addRow("OSC Trigger:", self.b_osc)
-        layout.addRow("Target Cue:", self.b_target)
-        layout.addRow("", self.b_skip)
-        layout.addRow("", self.b_stop_target_btn)
+        self.b_multi_lbl = QLabel("")
+        self.b_multi_lbl.setStyleSheet("color: #8ab4f8; font-size: 12px; font-weight: 600; border: none; background: transparent;")
+        self.b_multi_lbl.setVisible(False)
 
-        for le in (self.b_number, self.b_name, self.b_notes, self.b_dur, self.b_hotkey, self.b_osc):
-            le.editingFinished.connect(lambda: self._apply_basics_to_selected(keep_focus=True))
-        for sp in (self.b_pre_wait, self.b_post_wait):
-            sp.valueChanged.connect(lambda _v: self._apply_basics_to_selected(keep_focus=True))
-        self.b_follow.currentTextChanged.connect(lambda _t: self._apply_basics_to_selected(keep_focus=True))
-        self.b_target.currentIndexChanged.connect(lambda _i: self._apply_basics_to_selected(keep_focus=True))
-        self.b_skip.toggled.connect(lambda _c: self._apply_basics_to_selected(keep_focus=True))
-        self.b_stop_target_btn.toggled.connect(lambda _c: self._apply_basics_to_selected(keep_focus=True))
+        # Row background color swatches + Custom + Clear (applies to all selected cues)
+        row_col_bar = QWidget()
+        row_col_bar.setStyleSheet("background: transparent; border: none;")
+        row_col_l = QHBoxLayout(row_col_bar)
+        row_col_l.setContentsMargins(0, 0, 0, 0)
+        row_col_l.setSpacing(4)
+        for cname, chex in (
+            ("Red", "#9e2a2b"),
+            ("Orange", "#c86d1f"),
+            ("Yellow", "#b59410"),
+            ("Green", "#2a7b4c"),
+            ("Teal", "#1d7a85"),
+            ("Blue", "#28589c"),
+            ("Purple", "#6a3d9a"),
+            ("Pink", "#9c3b6e"),
+        ):
+            sw = QPushButton()
+            sw.setFixedSize(22, 22)
+            sw.setToolTip(f"Set row color: {cname} (applies to all selected cues)")
+            sw.setCursor(Qt.PointingHandCursor)
+            sw.setStyleSheet(
+                f"QPushButton {{ background-color: {chex}; border: 1px solid #555; border-radius: 4px; padding: 0; }}"
+                f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
+            )
+            sw.clicked.connect(lambda _c=False, hx=chex: self._apply_row_color_to_selected(hx))
+            row_col_l.addWidget(sw)
+        custom_col_btn = QPushButton("Custom…")
+        custom_col_btn.setToolTip("Pick a custom row background color for all selected cues")
+        custom_col_btn.clicked.connect(self._pick_custom_row_color)
+        clear_col_btn = QPushButton("Clear")
+        clear_col_btn.setToolTip("Clear row background color on all selected cues")
+        clear_col_btn.clicked.connect(lambda: self._apply_row_color_to_selected(None))
+        row_col_l.addWidget(custom_col_btn)
+        row_col_l.addWidget(clear_col_btn)
+        row_col_l.addStretch(1)
+
+        # Left Card: Single-cue identity & triggers
+        left_box = QFrame()
+        left_box.setObjectName("basicsCard")
+        left_box.setStyleSheet(card_style)
+        left_outer = QVBoxLayout(left_box)
+        left_outer.setContentsMargins(16, 14, 16, 14)
+        left_outer.setSpacing(10)
+        left_title = QLabel("Cue Details")
+        left_title.setObjectName("basicsCardTitle")
+        left_outer.addWidget(left_title)
+        left_form = QFormLayout()
+        left_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        left_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        left_form.setHorizontalSpacing(12)
+        left_form.setVerticalSpacing(8)
+        left_form.addRow(_lbl("Cue #:"), self.b_number)
+        left_form.addRow(_lbl("Cue Name:"), self.b_name)
+        left_form.addRow(_lbl("SM Notes:"), self.b_notes)
+        left_form.addRow(_lbl("Hotkey:"), self.b_hotkey)
+        left_form.addRow(_lbl("OSC Trigger:"), self.b_osc)
+        left_form.addRow(_lbl("Target Cue:"), self.b_target)
+        left_outer.addLayout(left_form)
+        left_outer.addStretch(1)
+
+        # Right Card: Multi-select editable timing, status & row coloring
+        right_box = QFrame()
+        right_box.setObjectName("basicsCard")
+        right_box.setStyleSheet(card_style)
+        right_outer = QVBoxLayout(right_box)
+        right_outer.setContentsMargins(16, 14, 16, 14)
+        right_outer.setSpacing(10)
+        right_title = QLabel("Timing, Playback & Color  (Multi-Select)")
+        right_title.setObjectName("basicsCardTitle")
+        right_outer.addWidget(right_title)
+        right_outer.addWidget(self.b_multi_lbl)
+        right_form = QFormLayout()
+        right_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        right_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        right_form.setHorizontalSpacing(12)
+        right_form.setVerticalSpacing(8)
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(6)
+        status_row.addWidget(self.b_armed)
+        status_row.addWidget(self.b_skip)
+        status_row.addStretch(1)
+        right_form.addRow(_lbl("Status:"), status_row)
+        right_form.addRow(_lbl("Row Color:"), row_col_bar)
+        right_form.addRow(_lbl("Pre-Wait:"), self.b_pre_wait)
+        right_form.addRow(_lbl("Duration:"), self.b_dur)
+        right_form.addRow(_lbl("Post-Wait:"), self.b_post_wait)
+        right_form.addRow(_lbl("Follow Mode:"), self.b_follow)
+        right_form.addRow("", self.b_stop_target_btn)
+        right_outer.addLayout(right_form)
 
         apply_btn = QPushButton("Apply Basics")
-        apply_btn.clicked.connect(self._apply_basics_to_selected)
-        layout.addRow("", apply_btn)
+        apply_btn.clicked.connect(lambda: self._apply_basics_to_selected(keep_focus=False, field=None))
+        right_outer.addWidget(apply_btn)
+        right_outer.addStretch(1)
+
+        card_row.addWidget(left_box, 1)
+        card_row.addWidget(right_box, 1)
+        outer_l.addLayout(card_row, 1)
+
+        for le, fld in (
+            (self.b_number, "number"),
+            (self.b_name, "name"),
+            (self.b_notes, "notes"),
+            (self.b_dur, "duration_ms"),
+            (self.b_hotkey, "hotkey"),
+            (self.b_osc, "osc_trigger"),
+        ):
+            le.editingFinished.connect(lambda f=fld: self._apply_basics_to_selected(keep_focus=True, field=f))
+        self.b_pre_wait.valueChanged.connect(lambda _v: self._apply_basics_to_selected(keep_focus=True, field="pre_wait_ms"))
+        self.b_post_wait.valueChanged.connect(lambda _v: self._apply_basics_to_selected(keep_focus=True, field="post_wait_ms"))
+        self.b_follow.currentTextChanged.connect(lambda _t: self._apply_basics_to_selected(keep_focus=True, field="follow_mode"))
+        self.b_target.currentIndexChanged.connect(lambda _i: self._apply_basics_to_selected(keep_focus=True, field="target_cue_id"))
+        self.b_skip.toggled.connect(lambda _c: self._apply_basics_to_selected(keep_focus=True, field="skip_if_disarmed"))
+        self.b_stop_target_btn.toggled.connect(lambda _c: self._apply_basics_to_selected(keep_focus=True, field="stop_target_when_done"))
         return w
 
     def _setup_shortcuts(self) -> None:
@@ -2103,6 +2248,42 @@ class ShowCueMainWindow(QMainWindow):
         self._schedule_preflight()
         self.cue_table.setFocus(Qt.OtherFocusReason)
 
+    def _selected_cues(self) -> list[BaseCue]:
+        sm = self.cue_table.selectionModel()
+        out: list[BaseCue] = []
+        if sm is not None:
+            for idx in sorted(sm.selectedRows(), key=lambda i: i.row()):
+                c = self.cue_model.cue_at(idx.row())
+                if c is not None:
+                    out.append(c)
+        if not out:
+            cur = self._selected_cue()
+            if cur is not None:
+                out.append(cur)
+        return out
+
+    def _apply_row_color_to_selected(self, hex_color: str | None) -> None:
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        targets = self._selected_cues()
+        if not targets:
+            return
+        for c in targets:
+            c.row_color = hex_color
+            self.cue_model.refresh_cue(c.id)
+        self.cue_table.viewport().update()
+        self._schedule_preflight()
+
+    def _pick_custom_row_color(self) -> None:
+        targets = self._selected_cues()
+        if not targets:
+            return
+        cur = str(getattr(targets[0], "row_color", None) or "#28589c")
+        col = QColorDialog.getColor(QColor(cur), self, "Select Row Background Color")
+        if col.isValid():
+            self._apply_row_color_to_selected(col.name())
+
     def _selected_cue(self) -> BaseCue | None:
         idx = self.cue_table.currentIndex()
         if idx.isValid():
@@ -2147,9 +2328,22 @@ class ShowCueMainWindow(QMainWindow):
                     self.b_target.addItem(f"{c.number}: {c.name}", c.id)
             t_idx = self.b_target.findData(cue.target_cue_id)
             self.b_target.setCurrentIndex(max(0, t_idx))
-            self.b_stop_target_btn.setVisible(isinstance(cue, FadeCue))
+            sel_cues = self._selected_cues()
+            has_fade = any(isinstance(c, FadeCue) for c in sel_cues)
+            self.b_stop_target_btn.setVisible(has_fade)
             if isinstance(cue, FadeCue):
                 self.b_stop_target_btn.setChecked(bool(cue.stop_target_when_done))
+            elif has_fade:
+                first_fade = next(c for c in sel_cues if isinstance(c, FadeCue))
+                self.b_stop_target_btn.setChecked(bool(first_fade.stop_target_when_done))
+            if hasattr(self, "b_multi_lbl"):
+                if len(sel_cues) > 1:
+                    self.b_multi_lbl.setText(
+                        f"Editing {len(sel_cues)} selected cues (Row Color, Armed, Skip, Pre/Dur/Post, Follow, Stop Target)"
+                    )
+                    self.b_multi_lbl.setVisible(True)
+                else:
+                    self.b_multi_lbl.setVisible(False)
         finally:
             self._syncing_basics = False
 
@@ -2201,28 +2395,63 @@ class ShowCueMainWindow(QMainWindow):
             return None
 
     def _on_basics_armed_toggled(self, checked: bool) -> None:
-        cue = self._selected_cue()
-        if cue is None:
+        if getattr(self, "_syncing_basics", False):
+            return
+        targets = self._selected_cues()
+        if not targets:
             return
         if self.engine.show.settings.show_locked:
             self.b_armed.blockSignals(True)
-            self.b_armed.setChecked(bool(cue.armed))
+            self.b_armed.setChecked(bool(targets[0].armed))
             self.b_armed.blockSignals(False)
             self.show_lock_toast()
             return
-        cue.armed = bool(checked)
-        self.cue_model.refresh_cue(cue.id)
+        for c in targets:
+            c.armed = bool(checked)
+            self.cue_model.refresh_cue(c.id)
 
-    def _apply_basics_to_selected(self, keep_focus: bool = False) -> None:
+    def _apply_basics_to_selected(self, keep_focus: bool = False, field: str | None = None) -> None:
         if getattr(self, "_syncing_basics", False):
             return
+        targets = self._selected_cues()
         cue = self._selected_cue()
-        if cue is None:
+        if cue is None or not targets:
             return
         if self.engine.show.settings.show_locked:
             self.show_lock_toast()
             self._sync_inspector_to_cue(cue)
             return
+
+        # Multi-select editing: apply shared fields only (never overwrite unique fields like # / name / hotkey)
+        if len(targets) > 1:
+            parsed_dur = self._parse_mm_ss_ms(self.b_dur.text()) if field in (None, "duration_ms") else None
+            for c in targets:
+                if field in (None, "armed"):
+                    c.armed = self.b_armed.isChecked()
+                if field in (None, "skip_if_disarmed"):
+                    c.skip_if_disarmed = self.b_skip.isChecked()
+                if field in (None, "pre_wait_ms"):
+                    c.pre_wait_ms = self.b_pre_wait.value()
+                if field in (None, "duration_ms") and parsed_dur is not None:
+                    c.duration_ms = parsed_dur
+                    if isinstance(c, FadeCue):
+                        c.fade_duration_ms = parsed_dur
+                if field in (None, "post_wait_ms"):
+                    c.post_wait_ms = self.b_post_wait.value()
+                if field in (None, "follow_mode"):
+                    c.follow_mode = self.b_follow.currentText()
+                if field in (None, "stop_target_when_done") and isinstance(c, FadeCue):
+                    c.stop_target_when_done = self.b_stop_target_btn.isChecked()
+                self.cue_model.refresh_cue(c.id)
+            if field in (None, "duration_ms") and parsed_dur is not None:
+                self._syncing_basics = True
+                self.b_dur.setText(format_mm_ss_ms(parsed_dur))
+                self._syncing_basics = False
+            self._schedule_preflight()
+            if not keep_focus:
+                self.cue_table.setFocus(Qt.OtherFocusReason)
+            return
+
         new_num = self.b_number.text().strip()
         if new_num and self.engine.show.is_number_taken(new_num, exclude_id=cue.id):
             self.statusBar().showMessage(f"Cue number '{new_num}' is already in use.", 4000)
@@ -3838,7 +4067,7 @@ class ShowCueMainWindow(QMainWindow):
                     "border-radius: 3px; font-weight: 700; font-size: 13px; padding: 0px; }"
                     "QPushButton:hover { background: #6b2424; color: #ffffff; }"
                 )
-                stop_x.clicked.connect(lambda _c=False, c=cid: self.engine.stop_cue(c))
+                stop_x.clicked.connect(lambda _c=False, c=cid: self.engine.fade_stop_cue(c))
                 row_l.addWidget(lbl, 1)
                 row_l.addWidget(stop_x, 0)
                 item.setSizeHint(row_w.sizeHint())
@@ -3879,6 +4108,24 @@ class ShowCueMainWindow(QMainWindow):
             self.sb_pause_btn.setText("Resume All")
         else:
             self.sb_pause_btn.setText("Pause / Resume All")
+
+        debounce_ms = max(0, int(getattr(self.engine.show.settings, "go_debounce_ms", 0) or 0))
+        deb_rem_ms = 0.0
+        if debounce_ms > 0 and getattr(self.engine, "_last_go_ns", 0):
+            el = (now - self.engine._last_go_ns) / 1_000_000.0
+            if 0.0 <= el < debounce_ms:
+                deb_rem_ms = debounce_ms - el
+        if deb_rem_ms > 0.0:
+            if not getattr(self, "_go_safety_shown", False):
+                self._go_safety_shown = True
+                self.go_btn.setStyleSheet(
+                    "background-color: #5c4a1e; border: 1px solid #e3b341; color: #ffe082; font-weight: 700;"
+                )
+            self.go_btn.setText(f"Safety On\n({deb_rem_ms / 1000.0:.1f}s)")
+        elif getattr(self, "_go_safety_shown", False):
+            self._go_safety_shown = False
+            self.go_btn.setStyleSheet("")
+            self.go_btn.setText("GO\n[Space]")
 
     def _show_notice(self, message: str) -> None:
         self.statusBar().showMessage(message, 4000)

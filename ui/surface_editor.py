@@ -98,8 +98,9 @@ class MeshCanvas(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(200, 120)
+        self.setMinimumSize(140, 85)
         self._surface: ProjectionSurface | None = None
+        self._aspect: float = 16.0 / 9.0
         self._drag_rc: tuple[int, int] | None = None
         self._zoom: float = 1.0
         self._pan_x: float = 0.0
@@ -127,18 +128,33 @@ class MeshCanvas(QWidget):
         self.zoom_changed.emit(self._zoom)
         self.update()
 
+    def set_aspect_ratio(self, aspect: float) -> None:
+        self._aspect = max(0.25, min(5.0, float(aspect)))
+        self.update()
+
+    def _stage_base_rect(self) -> tuple[float, float, float, float]:
+        avail = self.rect().adjusted(10, 10, -10, -10)
+        aw = max(1.0, float(avail.width()))
+        ah = max(1.0, float(avail.height()))
+        ar = self._aspect
+        if aw / ah > ar:
+            h = ah
+            w = h * ar
+        else:
+            w = aw
+            h = w / ar
+        return avail.center().x(), avail.center().y(), w, h
+
     def _norm_to_px(self, nx: float, ny: float) -> tuple[float, float]:
-        base = self.rect().adjusted(10, 10, -10, -10)
-        cx, cy = base.center().x(), base.center().y()
-        px = cx + (nx - 0.5 - self._pan_x) * max(1.0, float(base.width())) * self._zoom
-        py = cy + (ny - 0.5 - self._pan_y) * max(1.0, float(base.height())) * self._zoom
+        cx, cy, w, h = self._stage_base_rect()
+        px = cx + (nx - 0.5 - self._pan_x) * w * self._zoom
+        py = cy + (ny - 0.5 - self._pan_y) * h * self._zoom
         return px, py
 
     def _px_to_norm(self, px: float, py: float) -> tuple[float, float]:
-        base = self.rect().adjusted(10, 10, -10, -10)
-        cx, cy = base.center().x(), base.center().y()
-        nx = 0.5 + self._pan_x + (px - cx) / max(1.0, float(base.width()) * self._zoom)
-        ny = 0.5 + self._pan_y + (py - cy) / max(1.0, float(base.height()) * self._zoom)
+        cx, cy, w, h = self._stage_base_rect()
+        nx = 0.5 + self._pan_x + (px - cx) / max(1.0, w * self._zoom)
+        ny = 0.5 + self._pan_y + (py - cy) / max(1.0, h * self._zoom)
         return nx, ny
 
     def paintEvent(self, event) -> None:
@@ -524,7 +540,7 @@ class SurfaceEditorWidget(QWidget):
         g_fx_scroll.setWidget(g_fx_panel)
         left_tabs.addTab(g_fx_scroll, "🌐 Global Filters")
 
-        root.addWidget(left_tabs, 3)
+        root.addWidget(left_tabs, 2)
 
         # Middle: Live Stage Preview Thumbnail + Preview Scrub Slider
         prev_box = QGroupBox("Stage Output Preview")
@@ -543,7 +559,7 @@ class SurfaceEditorWidget(QWidget):
         scrub_row.addWidget(self.preview_scrub_sl, 1)
         scrub_row.addWidget(self.preview_scrub_lbl)
         prev_layout.addLayout(scrub_row)
-        root.addWidget(prev_box, 2)
+        root.addWidget(prev_box, 3)
 
         # Right: Tabbed Video / Image / Text Cue Properties (Cue & Opacity | Transform & Crop)
         cue_tabs = QTabWidget()
@@ -590,19 +606,52 @@ class SurfaceEditorWidget(QWidget):
         self.align_combo = QComboBox()
         self.align_combo.addItems(["center", "left", "right"])
 
-        cue_layout.addRow(self.browse_video_btn)
-        cue_layout.addRow(self.reencode_btn)
-        cue_layout.addRow("Opacity:", opacity_row)
-        cue_layout.addRow("Fade In (s):", self.fade_in_edit)
-        cue_layout.addRow("Fade Out (s):", self.fade_out_edit)
+        cue_layout.setRowWrapPolicy(QFormLayout.DontWrapRows)
+        cue_layout.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        cue_layout.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.browse_video_btn.setText("Select / Drop Video…")
+        self.reencode_btn.setText("Re-encode (H.264)…")
+        self.fade_in_edit.setFixedWidth(64)
+        self.fade_out_edit.setFixedWidth(64)
+        self.font_size_spin.setFixedWidth(64)
+        self.text_color_edit.setFixedWidth(88)
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(6)
+        btn_row.addWidget(self.browse_video_btn, 1)
+        btn_row.addWidget(self.reencode_btn, 1)
+        cue_layout.addRow(btn_row)
+
+        op_l = QHBoxLayout()
+        op_l.setContentsMargins(0, 0, 0, 0)
+        op_l.setSpacing(6)
+        op_l.addWidget(self.opacity_slider, 1)
+        op_l.addWidget(self.opacity_lbl)
+        cue_layout.addRow("Opacity:", op_l)
+
+        fade_row = QHBoxLayout()
+        fade_row.setContentsMargins(0, 0, 0, 0)
+        fade_row.setSpacing(6)
+        fade_row.addWidget(self.fade_in_edit)
+        fade_row.addWidget(QLabel("Out:"))
+        fade_row.addWidget(self.fade_out_edit)
+        fade_row.addStretch(1)
+        cue_layout.addRow("Fade In (s):", fade_row)
         cue_layout.addRow("Blend Mode:", self.blend_combo)
         cue_layout.addRow("Layer Order:", self.z_order_spin)
         cue_layout.addRow("Output Mode:", self.display_mode_combo)
         cue_layout.addRow("Text:", self.text_edit)
-        cue_layout.addRow("Font / Color:", self._hbox(self.font_size_spin, self.text_color_edit))
-        cue_layout.addRow("Alignment:", self.align_combo)
+
+        font_row = QHBoxLayout()
+        font_row.setContentsMargins(0, 0, 0, 0)
+        font_row.setSpacing(6)
+        font_row.addWidget(self.font_size_spin)
+        font_row.addWidget(self.text_color_edit)
+        font_row.addWidget(self.align_combo)
+        font_row.addStretch(1)
+        cue_layout.addRow("Font / Color:", font_row)
         cue_scroll.setWidget(cue_panel)
-        cue_tabs.addTab(cue_scroll, "Cue & Opacity")
+        cue_tabs.addTab(cue_scroll, "Cue")
 
         # Sub-tab B: Transform (Translate X/Y, Scale W/H + Lock Ratio, Rotate, Flip) & 4-Way Crop
         xform_scroll = QScrollArea()
@@ -658,7 +707,7 @@ class SurfaceEditorWidget(QWidget):
         xform_layout.addRow("Crop Left:", crop_l_row)
         xform_layout.addRow("Crop Right:", crop_r_row)
         xform_scroll.setWidget(xform_panel)
-        cue_tabs.addTab(xform_scroll, "Transform & Crop")
+        cue_tabs.addTab(xform_scroll, "Transform")
 
         # Sub-tab C: Color & Tone Filters (B&W, Sepia, Colorize, Invert, Brightness, Contrast, Gamma, Gain)
         fx_scroll = QScrollArea()
@@ -708,7 +757,7 @@ class SurfaceEditorWidget(QWidget):
         fx_scroll.setWidget(fx_panel)
         cue_tabs.addTab(fx_scroll, "Filters")
 
-        root.addWidget(cue_tabs, 3)
+        root.addWidget(cue_tabs, 4)
 
         # Signals
         self.surface_combo.currentIndexChanged.connect(self._on_surface_selected)
@@ -1045,6 +1094,11 @@ class SurfaceEditorWidget(QWidget):
         surf = self._current_surface()
         idx = self.current_display_index()
         self.preview_widget.set_display_index(idx)
+        screens = QGuiApplication.screens()
+        if 0 <= idx < len(screens):
+            g = screens[idx].geometry()
+            if g.height() > 0:
+                self.mesh_canvas.set_aspect_ratio(g.width() / g.height())
         if surf is not None:
             surf.display_index = idx
             self.show_modified.emit()

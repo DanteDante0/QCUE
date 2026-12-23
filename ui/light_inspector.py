@@ -755,35 +755,26 @@ class LightInspectorWidget(QWidget):
         self.hsv_wheel.setMaximumSize(130, 130)
         wheel_col.addWidget(self.hsv_wheel, alignment=Qt.AlignCenter)
 
-        # Favorite Colors under the wheel (6 columns x 3 rows = 18 slots + Fav button)
+        # Favorite Colors under the wheel (7 columns x 3 rows = 21 slots; click empty slot to save)
         fav_col = QVBoxLayout()
         fav_col.setSpacing(4)
-        self.add_fav_btn = QPushButton("+ Fav")
-        self.add_fav_btn.setToolTip("Save current RGB color into Favorites (right-click a swatch to clear)")
-        self.add_fav_btn.setMaximumWidth(78)
-        fav_col.addWidget(self.add_fav_btn, alignment=Qt.AlignHCenter)
         fav_grid = QGridLayout()
         fav_grid.setSpacing(3)
         self._fav_buttons: list[QPushButton] = []
-        for idx in range(18):
+        for idx in range(21):
             fb = QPushButton()
             fb.setFixedSize(22, 22)
             fb.setContextMenuPolicy(Qt.CustomContextMenu)
             fb.clicked.connect(lambda _c=False, i=idx: self._apply_favorite_color(i))
             fb.customContextMenuRequested.connect(lambda pos, i=idx, b=fb: self._fav_context_menu(i, b.mapToGlobal(pos)))
             self._fav_buttons.append(fb)
-            fav_grid.addWidget(fb, idx // 6, idx % 6)
+            fav_grid.addWidget(fb, idx // 7, idx % 7)
         fav_col.addLayout(fav_grid)
         wheel_col.addLayout(fav_col)
 
         fade_form = QFormLayout()
-        self.fade_ms_spin = QSpinBox()
-        self.fade_ms_spin.setRange(0, 60000)
-        self.fade_ms_spin.setSingleStep(250)
-        self.fade_ms_spin.setSuffix(" ms")
         self.curve_combo = QComboBox()
         self.curve_combo.addItems(["linear", "s_curve"])
-        fade_form.addRow("Fade:", self.fade_ms_spin)
         fade_form.addRow("Curve:", self.curve_combo)
         wheel_col.addLayout(fade_form)
 
@@ -937,7 +928,6 @@ class LightInspectorWidget(QWidget):
 
         self.locate_btn.toggled.connect(self._on_locate_toggled)
         self.gm_slider.valueChanged.connect(self._on_grand_master_changed)
-        self.fade_ms_spin.valueChanged.connect(self._on_fade_changed)
         self.curve_combo.currentTextChanged.connect(self._on_fade_changed)
         self.hsv_wheel.color_picked.connect(self._on_hsv_picked)
         self._dimmer_slider.valueChanged.connect(self._on_slider_edited)
@@ -946,7 +936,6 @@ class LightInspectorWidget(QWidget):
         self.stage_pad.position_changed.connect(self._on_stage_pad_moved)
         self.record_cue_btn.clicked.connect(self._on_record_cue_clicked)
         self.update_cue_btn.clicked.connect(self._on_update_cue_clicked)
-        self.add_fav_btn.clicked.connect(self._add_favorite_color)
         self.label_edit.returnPressed.connect(self._add_patched_fixture)
         self.addr_spin.editingFinished.connect(self._on_addr_editing_finished)
 
@@ -1005,8 +994,8 @@ class LightInspectorWidget(QWidget):
                 btn.setEnabled(True)
             else:
                 btn.setStyleSheet("background-color: #0D110E; border: 1px dashed #2A382F; border-radius: 3px;")
-                btn.setToolTip("Empty favorite slot")
-                btn.setEnabled(False)
+                btn.setToolTip("Empty slot — click to save current color")
+                btn.setEnabled(True)
 
     def _add_favorite_color(self) -> None:
         if self._show is None or self._locked:
@@ -1027,7 +1016,19 @@ class LightInspectorWidget(QWidget):
         if self._show is None:
             return
         favs = list(getattr(self._show.settings, "favorite_colors", []) or [])
-        if not (0 <= idx < len(favs)) or len(favs[idx]) < 3:
+        is_empty = not (0 <= idx < len(favs)) or not isinstance(favs[idx], list) or len(favs[idx]) < 3
+        if is_empty:
+            if self._locked:
+                return
+            r = self._rgbwauv_sliders[0].value()
+            g = self._rgbwauv_sliders[1].value()
+            b = self._rgbwauv_sliders[2].value()
+            while len(favs) <= idx:
+                favs.append([])
+            favs[idx] = [r, g, b]
+            self._show.settings.favorite_colors = favs[:21]
+            self._refresh_favorite_colors()
+            self.show_modified.emit()
             return
         r, g, b = int(favs[idx][0]), int(favs[idx][1]), int(favs[idx][2])
         self._updating_ui = True
@@ -1050,7 +1051,7 @@ class LightInspectorWidget(QWidget):
         act_clear_all = menu.addAction("Clear All")
         chosen = menu.exec(global_pos)
         if chosen == act_clear:
-            favs.pop(idx)
+            favs[idx] = []
             self._show.settings.favorite_colors = favs
             self._refresh_favorite_colors()
             self.show_modified.emit()
@@ -1085,7 +1086,6 @@ class LightInspectorWidget(QWidget):
             self.new_group_btn,
             self.rename_group_btn,
             self.del_group_btn,
-            self.fade_ms_spin,
             self.curve_combo,
             self.add_chase_step_btn,
         ):
@@ -1120,7 +1120,6 @@ class LightInspectorWidget(QWidget):
         self._updating_ui = True
         try:
             if isinstance(cue, LightCue):
-                self.fade_ms_spin.setValue(cue.fade_time_ms)
                 idx = self.curve_combo.findText(cue.fade_curve)
                 if idx >= 0:
                     self.curve_combo.setCurrentIndex(idx)
@@ -2399,15 +2398,13 @@ class LightInspectorWidget(QWidget):
             return
         states = self._snapshot_active_fixture_states()
         custom_name = self.record_name_edit.text().strip()
-        self.record_cue_requested.emit(states, self.fade_ms_spin.value(), self.curve_combo.currentText(), custom_name)
+        self.record_cue_requested.emit(states, 0, self.curve_combo.currentText(), custom_name)
         self.record_name_edit.clear()
 
     def _on_update_cue_clicked(self) -> None:
         if self._cue is None or self._locked:
             return
         self.update_current_cue_from_controls()
-        self._cue.fade_time_ms = self.fade_ms_spin.value()
-        self._cue.duration_ms = max(self._cue.duration_ms, self._cue.fade_time_ms)
         self._cue.fade_curve = self.curve_combo.currentText()
         self._cue_dirty = False
         self.update_cue_btn.setEnabled(False)

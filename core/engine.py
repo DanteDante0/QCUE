@@ -331,6 +331,50 @@ class CueEngine:
             self.stop_cue(cue_id, auto_load=False)
         return self._trigger_cue(cue, source="preview", audition=True, now_ns=self._clock_ns())
 
+    def fade_stop_cue(self, cue_id: str, duration_ms: int | None = None) -> None:
+        """Fade out a single active cue using the show's panic_fade_ms, then stop it."""
+        dur = int(self._show.settings.panic_fade_ms if duration_ms is None else duration_ms)
+        if dur <= 0:
+            self.stop_cue(cue_id)
+            return
+        cue = self._show.get_cue(cue_id)
+        if cue is None:
+            self.stop_cue(cue_id)
+            return
+        if isinstance(cue, GroupCue):
+            any_faded = False
+            for child_id in cue.children:
+                c_rt = self.get_runtime(child_id)
+                if c_rt.state in (CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT):
+                    self.fade_stop_cue(child_id, duration_ms=dur)
+                    any_faded = True
+            if not any_faded:
+                self.stop_cue(cue_id)
+            return
+        faded = False
+        if isinstance(cue, (AudioCue, VideoCue)) and self._audio is not None:
+            faded = bool(
+                self._audio.start_fade(
+                    cue_id,
+                    target_db=-80.0,
+                    duration_ms=dur,
+                    curve=FadeCurve.S_CURVE.value,
+                    stop_when_done=True,
+                )
+            ) or faded
+        if isinstance(cue, (VideoCue, ImageCue, TextCue)) and self._video is not None:
+            faded = bool(
+                self._video.start_fade(
+                    cue_id,
+                    target_opacity=0.0,
+                    duration_ms=dur,
+                    curve=FadeCurve.S_CURVE.value,
+                    stop_when_done=True,
+                )
+            ) or faded
+        if not faded:
+            self.stop_cue(cue_id)
+
     def stop_cue(self, cue_id: str, auto_load: bool = True) -> None:
         rt = self.get_runtime(cue_id)
         rt.state = CueState.STOPPED
@@ -580,10 +624,11 @@ class CueEngine:
 
         if isinstance(cue, LightCue):
             if self._artnet is not None and not self._audition_mode:
+                eff_fade = int(cue.duration_ms) if int(getattr(cue, "duration_ms", 0) or 0) > 0 else int(getattr(cue, "fade_time_ms", 0) or 0)
                 self._artnet.trigger_light_cue(
                     cue.id,
                     cue.fixture_states,
-                    fade_time_ms=cue.fade_time_ms,
+                    fade_time_ms=eff_fade,
                     fade_curve=cue.fade_curve,
                     now_ns=now_ns,
                 )

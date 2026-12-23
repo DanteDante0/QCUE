@@ -124,6 +124,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     border: 1px solid var(--border);
     border-radius: 8px;
     overflow: hidden;
+    flex-shrink: 0;
   }
   .section-header {
     display: flex;
@@ -148,10 +149,11 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     padding: 10px;
   }
   .card-btn {
-    aspect-ratio: 1 / 1;
     width: 100%;
-    min-height: 32px;
-    padding: 3px 4px;
+    min-height: 58px;
+    max-height: 110px;
+    aspect-ratio: 4 / 3;
+    padding: 6px 8px;
     border-radius: 6px;
     border: 1px solid #4c6ea8;
     background: #2c3545;
@@ -190,13 +192,31 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   }
   .cue-row {
     display: grid;
-    grid-template-columns: 56px 1fr auto auto;
+    grid-template-columns: 56px 1fr auto auto 28px;
     align-items: center;
     gap: 8px;
     padding: 11px 12px;
     border-bottom: 1px solid #262c36;
     cursor: pointer;
   }
+  .cue-stop-x {
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: #b8c2d0;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  .cue-stop-x:hover { background: #b83232; color: #fff; }
+  .cue-stop-spacer { width: 24px; height: 24px; }
   .cue-row:last-child { border-bottom: none; }
   .cue-row.standby { background: var(--standby); border-left: 4px solid var(--accent); padding-left: 8px; }
   .cue-row.running { background: var(--running); }
@@ -502,6 +522,8 @@ function fitCardText(btn, label) {
 function render(state) {
   lastState = state;
   lastStateAt = performance.now();
+  const mainEl = document.querySelector('main');
+  const savedScrollTop = mainEl ? mainEl.scrollTop : 0;
   $('showName').textContent = state.show_name || 'QCue Web Remote';
   $('pauseBtn').textContent = state.paused ? 'Resume [P]' : 'Pause [P]';
 
@@ -520,6 +542,11 @@ function render(state) {
       if (c.state === 'running') row.classList.add('running');
       else if (c.state === 'paused') row.classList.add('paused');
       else if (c.is_standby) row.classList.add('standby');
+      if (c.row_color && /^#[0-9a-f]{6}$/i.test(c.row_color) && c.state !== 'running' && c.state !== 'paused') {
+        const pct = c.is_standby ? 48 : 34;
+        const base = c.is_standby ? '#263b5e' : '#1d222a';
+        row.style.background = `color-mix(in srgb, ${c.row_color} ${pct}%, ${base})`;
+      }
 
       const num = document.createElement('div');
       num.className = 'cue-num';
@@ -561,7 +588,24 @@ function render(state) {
       else if (c.is_standby) badge.textContent = 'Next';
       else badge.textContent = c.type;
 
-      row.append(num, nameWrap, timeEl, badge);
+      const isActive = c.state === 'running' || c.state === 'paused' || c.state === 'pre_wait' || c.state === 'post_wait';
+      let stopEl;
+      if (isActive) {
+        stopEl = document.createElement('button');
+        stopEl.type = 'button';
+        stopEl.className = 'cue-stop-x';
+        stopEl.textContent = '×';
+        stopEl.title = `Stop ${c.name || c.type}`;
+        stopEl.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          post('/api/stop_cue', { cue_id: c.id });
+        });
+      } else {
+        stopEl = document.createElement('span');
+        stopEl.className = 'cue-stop-spacer';
+      }
+
+      row.append(num, nameWrap, timeEl, badge, stopEl);
       row.addEventListener('click', () => post('/api/standby', { cue_id: c.id }));
       cueList.appendChild(row);
     }
@@ -618,6 +662,7 @@ function render(state) {
       fitCardText(btn, lbl);
     }
   }
+  if (mainEl) mainEl.scrollTop = savedScrollTop;
 }
 
 async function refresh() {
@@ -721,6 +766,7 @@ class WebRemoteServer:
                     "type": str(getattr(cue, "type", "cue")),
                     "state": state.value.lower(),
                     "is_standby": cue.id == standby_id,
+                    "row_color": str(getattr(cue, "row_color", None) or ""),
                     "elapsed_ms": int(rt.elapsed_ms(now)) if is_active else 0,
                     "duration_ms": int(effective_cue_duration_ms(cue)),
                     "is_group": isinstance(cue, GroupCue),
@@ -756,8 +802,8 @@ class WebRemoteServer:
             "paused": any_paused and not any_running,
             "cues": cues_out,
             "cards": {
-                "rows": int(cfg.get("rows", 3)),
-                "cols": int(cfg.get("cols", 4)),
+                "rows": max(1, min(8, int(cfg.get("rows", 3)))),
+                "cols": max(1, min(6, int(cfg.get("cols", 4)))),
                 "slots": slots_out,
             },
         }
@@ -828,6 +874,11 @@ class WebRemoteServer:
                     self._send_json({"ok": True})
                 elif path == "/api/stop":
                     server._engine.panic()
+                    self._send_json({"ok": True})
+                elif path == "/api/stop_cue":
+                    cue_id = str(body.get("cue_id", "")).strip()
+                    if cue_id:
+                        server._engine.fade_stop_cue(cue_id)
                     self._send_json({"ok": True})
                 elif path == "/api/pause_resume":
                     server._toggle_pause_resume()
