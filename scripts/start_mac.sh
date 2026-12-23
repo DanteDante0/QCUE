@@ -27,4 +27,4 @@ fi
 
 export GST_DEBUG=1
 export PYTHONUNBUFFERED=1
-exec python3 main.py "$@"
+exec python3 main.py "$@" 2> >(grep -vE '^objc\[[0-9]+\]: Class .* implemented in both .*/lib(gtk|gdk)-3\.0\.dylib .*libgtk-4\.1\.dylib' >&2)
