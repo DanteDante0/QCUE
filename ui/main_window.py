@@ -915,6 +915,8 @@ class ShowCueMainWindow(QMainWindow):
 
     _transcode_finished = Signal(bool, str, str, object)  # ok, out_path, msg, target_cue
     _visual_cue_triggered = Signal(str)  # cue_id (thread-safe stage window open)
+    _remote_test_pattern = Signal(bool)
+    _remote_mapping_changed = Signal()
 
     def __init__(
         self,
@@ -1277,6 +1279,14 @@ class ShowCueMainWindow(QMainWindow):
 
         default_port = int(getattr(self.engine.show.settings, "web_remote_port", 7777) or 7777)
         self.web_remote = WebRemoteServer(self.engine, port=default_port)
+        self._remote_test_pattern.connect(
+            lambda en: self.surface_editor.test_grid_chk.setChecked(bool(en))
+        )
+        self._remote_mapping_changed.connect(self._on_remote_mapping_changed)
+        self.web_remote.set_mapping_callbacks(
+            on_test_pattern=self._remote_test_pattern.emit,
+            on_mapping_changed=self._remote_mapping_changed.emit,
+        )
         self.web_remote_url_label = QLabel()
         self.web_remote_url_label.setTextFormat(Qt.RichText)
         self.web_remote_url_label.setOpenExternalLinks(False)
@@ -3007,6 +3017,13 @@ class ShowCueMainWindow(QMainWindow):
             self.audition_stage_window.raise_()
         elif self.audition_stage_window is not None:
             self.audition_stage_window.hide()
+
+    def _on_remote_mapping_changed(self) -> None:
+        if hasattr(self, "surface_editor"):
+            self.surface_editor.mesh_canvas.update()
+            self.surface_editor.preview_widget.update()
+        if self.stage_window is not None:
+            self.stage_window.update()
 
     def _on_test_pattern_toggled(self, enabled: bool) -> None:
         if enabled:
