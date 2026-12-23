@@ -323,8 +323,7 @@ class CueTableModel(QAbstractTableModel):
                 if role == Qt.EditRole:
                     return cue.name
                 if isinstance(cue, GroupCue):
-                    arrow = "▾" if cue.expanded else "▸"
-                    return f"{arrow} {cue.name}"
+                    return f"     {cue.name}"
                 if indent > 0:
                     return f"    └─ {cue.name}"
                 return cue.name
@@ -515,7 +514,23 @@ class CueRowDelegate(QStyledItemDelegate):
             painter.drawLine(opt.rect.left(), opt.rect.bottom(), opt.rect.right(), opt.rect.bottom())
             painter.restore()
 
-        if col == COL_ARMED:
+        if col == COL_NAME and isinstance(cue, GroupCue):
+            from PySide6.QtCore import QPointF
+            from PySide6.QtGui import QPolygonF
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setBrush(QBrush(QColor("#C7D4EA")))
+            painter.setPen(Qt.NoPen)
+            cx = float(opt.rect.left() + 13)
+            cy = float(opt.rect.center().y())
+            if cue.expanded:
+                tri = QPolygonF([QPointF(cx - 5.5, cy - 3.5), QPointF(cx + 5.5, cy - 3.5), QPointF(cx, cy + 4.5)])
+            else:
+                tri = QPolygonF([QPointF(cx - 3.5, cy - 5.5), QPointF(cx + 4.5, cy), QPointF(cx - 3.5, cy + 5.5)])
+            painter.drawPolygon(tri)
+            painter.restore()
+
+        elif col == COL_ARMED:
             bar_color = "#50C878" if rt.state == CueState.RUNNING else (cue.color or "#3A3A3C")
             bar_rect = QRect(opt.rect.left(), opt.rect.top() + 1, 4, opt.rect.height() - 2)
             painter.fillRect(bar_rect, QColor(bar_color))

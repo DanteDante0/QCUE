@@ -130,8 +130,8 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 12px;
-    font-size: 13px;
+    padding: 6px 14px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--muted);
     text-transform: uppercase;
@@ -139,8 +139,16 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     cursor: pointer;
     user-select: none;
     border-bottom: 1px solid var(--border);
+    min-height: 36px;
   }
   .section-header.collapsed { border-bottom: none; }
+  .section-arrow {
+    font-size: 26px;
+    line-height: 1;
+    color: #c7d4ea;
+    padding: 0 4px;
+    flex-shrink: 0;
+  }
   .section-body.hidden { display: none; }
 
   .cards-grid {
@@ -195,7 +203,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     grid-template-columns: 56px 1fr auto auto 28px;
     align-items: center;
     gap: 8px;
-    padding: 11px 12px;
+    padding: 5px 12px;
     border-bottom: 1px solid #262c36;
     cursor: pointer;
   }
@@ -228,17 +236,18 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
-    margin-right: 4px;
+    width: 28px;
+    height: 28px;
+    margin-right: 6px;
     border: 1px solid #3c4656;
-    border-radius: 4px;
+    border-radius: 6px;
     background: #181c24;
     color: #c7d4ea;
-    font-size: 12px;
+    font-size: 16px;
     cursor: pointer;
     flex-shrink: 0;
     padding: 0;
+    touch-action: manipulation;
   }
   .group-toggle:hover { background: #2b3444; border-color: var(--accent); }
   .cue-name-wrap { display: flex; align-items: center; min-width: 0; }
@@ -365,12 +374,58 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     cursor: grab;
   }
   .map-hint {
-    padding: 4px 10px 8px;
+    padding: 6px 10px 8px;
     font-size: 11px;
     color: var(--muted);
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .map-dot-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px 8px;
+    font-size: 12px;
+  }
+  .map-dot-lbl { color: #9be9a8; font-weight: 700; white-space: nowrap; }
+  .map-axis-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .map-step-btn {
+    width: 38px;
+    height: 36px;
+    border-radius: 6px;
+    border: 1px solid #3c4656;
+    background: #262c36;
+    color: var(--text);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    touch-action: manipulation;
+  }
+  .map-step-btn:active { background: #3b4658; }
+  .map-dot-input {
+    width: 72px;
+    height: 36px;
+    background: #14171c;
+    color: var(--text);
+    border: 1px solid #3c4656;
+    border-radius: 6px;
+    padding: 4px 5px;
+    text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
   }
 </style>
 </head>
@@ -400,7 +455,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <section class="section">
       <div class="section-header" id="cueToggle">
         <span>Cue List</span>
-        <span id="cueArrow">▾</span>
+        <span class="section-arrow" id="cueArrow">▾</span>
       </div>
       <div class="section-body" id="cueBody">
         <div id="cueList" class="cue-list">
@@ -413,7 +468,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <section class="section">
       <div class="section-header collapsed" id="cardsToggle">
         <span>Cards</span>
-        <span id="cardsArrow">▸</span>
+        <span class="section-arrow" id="cardsArrow">▸</span>
       </div>
       <div class="section-body hidden" id="cardsBody">
         <div id="cardsGrid" class="cards-grid"></div>
@@ -424,7 +479,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <section class="section">
       <div class="section-header collapsed" id="mapToggle">
         <span>Mapping</span>
-        <span id="mapArrow">▸</span>
+        <span class="section-arrow" id="mapArrow">▸</span>
       </div>
       <div class="section-body hidden" id="mapBody">
         <div class="map-toolbar">
@@ -437,6 +492,22 @@ _INDEX_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="map-canvas-wrap">
           <canvas id="mapCanvas"></canvas>
+        </div>
+        <div class="map-dot-controls">
+          <span class="map-dot-lbl" id="mapDotLbl">Dot (0,0):</span>
+          <div class="map-axis-group">
+            <span>X</span>
+            <button type="button" class="map-step-btn" id="mapXDec" title="Decrease X">−</button>
+            <input type="number" step="0.001" min="-3" max="4" id="mapDotX" class="map-dot-input">
+            <button type="button" class="map-step-btn" id="mapXInc" title="Increase X">+</button>
+          </div>
+          <div class="map-axis-group">
+            <span>Y</span>
+            <button type="button" class="map-step-btn" id="mapYDec" title="Decrease Y">−</button>
+            <input type="number" step="0.001" min="-3" max="4" id="mapDotY" class="map-dot-input">
+            <button type="button" class="map-step-btn" id="mapYInc" title="Increase Y">+</button>
+          </div>
+          <button type="button" class="map-step-btn" id="mapDotResetBtn" title="Reset selected dot to default position" style="font-size:16px;width:auto;padding:0 10px;">↺ Reset</button>
         </div>
         <div class="map-hint">
           <span>Drag dots anywhere (even outside frame) · Drag empty space to pan · Wheel/pinch to zoom</span>
@@ -754,6 +825,7 @@ let mapState = { test_pattern: false, surfaces: [] };
 let mapSurfaceId = null;
 let mapZoom = 1.0, mapPanX = 0.0, mapPanY = 0.0;
 let mapDragPt = null;        // { r, c, pointerId }
+let mapSelectedPt = { r: 0, c: 0 };
 let mapPanning = null;       // { x, y, panX, panY, pointerId }
 let mapPinch = null;         // { dist, zoom }
 const mapPointers = new Map();
@@ -785,7 +857,20 @@ function syncMappingState(mapping) {
   }
   if (mapSurfaceId && sel.value !== mapSurfaceId) sel.value = mapSurfaceId;
   $('mapTestBtn').classList.toggle('active', !!mapping.test_pattern);
+  syncMapDotInputs();
   if (!mapDragPt && !mapPanning) drawMap();
+}
+
+function syncMapDotInputs() {
+  const surf = currentMapSurface();
+  if (!surf || !Array.isArray(surf.control_points) || !surf.control_points.length) return;
+  const r = Math.max(0, Math.min(mapSelectedPt.r, surf.control_points.length - 1));
+  const c = Math.max(0, Math.min(mapSelectedPt.c, surf.control_points[r].length - 1));
+  mapSelectedPt = { r, c };
+  const pt = surf.control_points[r][c];
+  $('mapDotLbl').textContent = `Dot (${r},${c}):`;
+  if (document.activeElement !== $('mapDotX')) $('mapDotX').value = Number(pt.x).toFixed(4);
+  if (document.activeElement !== $('mapDotY')) $('mapDotY').value = Number(pt.y).toFixed(4);
 }
 
 function mapBaseRect() {
@@ -881,18 +966,28 @@ function drawMap() {
   }
   ctx.stroke();
 
-  // Vertex dots
+  // Vertex dots with glow halo on selected / active dot
   for (let r = 0; r < grid.length; r++) {
     for (let c = 0; c < grid[r].length; c++) {
       const p = grid[r][c];
       const [px, py] = mapNormToPx(p.x, p.y);
-      const active = mapDragPt && mapDragPt.r === r && mapDragPt.c === c;
+      const dragged = mapDragPt && mapDragPt.r === r && mapDragPt.c === c;
+      const selected = mapSelectedPt && mapSelectedPt.r === r && mapSelectedPt.c === c;
+      if (selected || dragged) {
+        const grad = ctx.createRadialGradient(px, py, 3, px, py, 18);
+        grad.addColorStop(0, dragged ? 'rgba(255, 209, 102, 0.75)' : 'rgba(127, 255, 158, 0.75)');
+        grad.addColorStop(1, 'rgba(80, 200, 120, 0)');
+        ctx.beginPath();
+        ctx.arc(px, py, 18, 0, Math.PI * 2);
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
       ctx.beginPath();
-      ctx.arc(px, py, active ? 9 : 7, 0, Math.PI * 2);
-      ctx.fillStyle = active ? '#7fff9e' : '#50c878';
+      ctx.arc(px, py, (dragged || selected) ? 8 : 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = dragged ? '#ffd166' : (selected ? '#7fff9e' : '#50c878');
       ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = active ? '#ffffff' : '#0b140d';
+      ctx.lineWidth = (dragged || selected) ? 2.2 : 1.5;
+      ctx.strokeStyle = (dragged || selected) ? '#ffffff' : '#0b140d';
       ctx.stroke();
     }
   }
@@ -928,6 +1023,54 @@ function sendMapPoint(surfId, r, c, x, y, force = false) {
     const s = currentMapSurface();
     if (s) post('/api/mapping/reset', { surface_id: s.id });
   });
+  function onDotInput() {
+    const surf = currentMapSurface();
+    if (!surf) return;
+    const x = parseFloat($('mapDotX').value);
+    const y = parseFloat($('mapDotY').value);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const { r, c } = mapSelectedPt;
+    if (!surf.control_points[r] || !surf.control_points[r][c]) return;
+    surf.control_points[r][c].x = x;
+    surf.control_points[r][c].y = y;
+    $('mapCoordReadout').textContent = `(${x.toFixed(2)}, ${y.toFixed(2)})`;
+    sendMapPoint(surf.id, r, c, x, y, true);
+    drawMap();
+  }
+  function nudgeDot(axis, delta) {
+    const surf = currentMapSurface();
+    if (!surf) return;
+    const { r, c } = mapSelectedPt;
+    if (!surf.control_points[r] || !surf.control_points[r][c]) return;
+    const pt = surf.control_points[r][c];
+    pt[axis] = Math.round(Math.max(-3, Math.min(4, Number(pt[axis]) + delta)) * 10000) / 10000;
+    syncMapDotInputs();
+    $('mapCoordReadout').textContent = `(${pt.x.toFixed(3)}, ${pt.y.toFixed(3)})`;
+    sendMapPoint(surf.id, r, c, pt.x, pt.y, true);
+    drawMap();
+  }
+  $('mapXDec').addEventListener('click', () => nudgeDot('x', -0.001));
+  $('mapXInc').addEventListener('click', () => nudgeDot('x', 0.001));
+  $('mapYDec').addEventListener('click', () => nudgeDot('y', -0.001));
+  $('mapYInc').addEventListener('click', () => nudgeDot('y', 0.001));
+  $('mapDotResetBtn').addEventListener('click', () => {
+    const surf = currentMapSurface();
+    if (!surf || !Array.isArray(surf.control_points)) return;
+    const rows = surf.control_points.length;
+    const { r, c } = mapSelectedPt;
+    if (!surf.control_points[r] || !surf.control_points[r][c]) return;
+    const cols = surf.control_points[r].length;
+    const dx = Math.round((c / Math.max(1, cols - 1)) * 10000) / 10000;
+    const dy = Math.round((r / Math.max(1, rows - 1)) * 10000) / 10000;
+    surf.control_points[r][c].x = dx;
+    surf.control_points[r][c].y = dy;
+    syncMapDotInputs();
+    $('mapCoordReadout').textContent = `(${dx.toFixed(3)}, ${dy.toFixed(3)})`;
+    sendMapPoint(surf.id, r, c, dx, dy, true);
+    drawMap();
+  });
+  $('mapDotX').addEventListener('input', onDotInput);
+  $('mapDotY').addEventListener('input', onDotInput);
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -966,8 +1109,10 @@ function sendMapPoint(surfId, r, c, x, y, force = false) {
         }
       }
       if (best) {
+        mapSelectedPt = { r: best.r, c: best.c };
         mapDragPt = { r: best.r, c: best.c, pointerId: e.pointerId };
         canvas.style.cursor = 'grabbing';
+        syncMapDotInputs();
         drawMap();
         return;
       }
@@ -996,6 +1141,7 @@ function sendMapPoint(surfId, r, c, x, y, force = false) {
       pt.x = Math.round(nx * 10000) / 10000;
       pt.y = Math.round(ny * 10000) / 10000;
       $('mapCoordReadout').textContent = `(${pt.x.toFixed(2)}, ${pt.y.toFixed(2)})`;
+      syncMapDotInputs();
       sendMapPoint(surf.id, mapDragPt.r, mapDragPt.c, pt.x, pt.y, false);
       drawMap();
       return;
