@@ -4,13 +4,13 @@ QCue is a cross-platform live show control application built with Python, PySide
 
 ## Features
 
-- **Audio Cues**: Waveform viewer, start/end trimming, pitch/speed control, looping & devamp slices, EQ/compressor/delay/filter DSP, per-cue main and aux bus sends, real-time routing, and per-output latency delay compensation.
-- **Video, Image & Text Cues**: Multi-point projection mapping (with zoom/pan outside the canvas perimeter), global transform/crop & color filters (sepia, colorize with live preview, invert, B&W, brightness, contrast, gamma, gain), per-cue bypass toggle, and vignette masking.
+- **Audio Cues**: Waveform viewer, start/end trimming, pitch/speed control, looping & devamp slices, EQ/compressor/delay/filter DSP (with right-click reset to defaults on EQ bands, width, and HPF/LPF at `150 Hz` / `6000 Hz`, clamped to GStreamer's `[-24, +12]` dB range), per-cue main and aux bus sends in the **`Routing`** tab, and per-output latency delay compensation (adjusting delay time auto-enables the toggle).
+- **Video, Image & Text Cues**: Multi-point projection mapping (inline surface renaming, integrated output display & Fullscreen/Windowed mode, zoom/pan outside the canvas perimeter, automatic Stage Output window for **Test Pattern**), global transform/crop & color filters (with individual `0–100%` blend sliders for B&W, Sepia, Invert, and Colorize both globally and per-cue), per-cue bypass toggle, and vignette masking.
 - **Lighting & Art-Net DMX (40 Hz)**:
-  - Fixture patching with custom fixture profiles, universe/DMX addressing, and CSV/JSON patch export/import.
+  - Clean empty patch on new shows with a proactive **`Load patch from show:`** bar to import fixtures, groups, and custom profiles from existing `.cueshow` files; plus CSV/JSON patch export/import.
   - Fixture Groups with 1-click checkable membership and individual fixture selection directly from the Groups tab.
-  - HSV color wheel, 24-slot favorite colors (`+ Fav`, right-click to clear), dimmer/RGBWAUV/extra channel sliders with numeric `%` or `0–255` entry, and 16-bit pan/tilt 2D Stage Pad with editable moving head presets.
-  - **Record Cue** & **Update Cue** directly from the Lighting panel.
+  - HSV color wheel with **18-slot (3×6) favorite colors** underneath (`+ Fav`, right-click to clear), expanded dimmer/RGBWAUV/extra channel sliders with numeric `%` or `0–255` entry, and 16-bit pan/tilt 2D Stage Pad with editable moving head presets.
+  - **Record Cue** & **Update Cue** directly from the Lighting panel (edits stage live without autosaving until **Update Cue** is clicked).
 - **Chase Library & Effects**:
   - Persistent `ChasePreset` library saved with the show (`+ New`, `- Del`, `Target:` selector, and `Default` pin toggle).
   - Step builder with per-step channel editor (`Step Channels:`), `0 ms`–`60000 ms` step duration (set `0 ms` for nonstop crossfading), configurable crossfade time, live **`▶ Preview Chase`** / **`■ Stop Chase`**, and live slider feedback.
@@ -24,14 +24,20 @@ QCue is a cross-platform live show control application built with Python, PySide
   - Customizable square card grid (adjustable rows/columns) with auto-shrinking, word-wrapped labels and per-card color picking (saved in `.cueshow`).
   - Click a card to trigger its linked cue immediately (including opening Stage Output for Video/Image/Text cues).
   - Toggle **Edit Mode** to assign cues, edit labels/colors, or drag-and-drop cards to rearrange them. Full undo/redo support.
+- **OSC Inspector & Console Library**:
+  - Two-card **OSC** tab (**OSC Cue** + **OSC Patches**) with **`New Patch` / `Add` / `Update` / `Remove`** workflow and `Esc` cancel support (overrides Panic shortcut while typing).
+  - Bundled offline library (`core/osc_profiles.json`) with **21 mainstream console & VJ presets**: Behringer X32/M32 & Wing, Midas PRO, Yamaha Rivage & CL/QL/TF, DiGiCo SD/Quantum, PreSonus StudioLive, Allen & Heath SQ/dLive/Avantis, REAPER, ETC Eos, grandMA3, ChamSys MagicQ, QLab 5, Resolume Arena/Avenue, TouchDesigner, MadMapper, Millumin, VDMX, Isadora, ArKaos GrandVJ, and Generic OSC.
+  - Console-filtered command templates (auto-recalled on reload, including wildcard matching like `/ch/05/mix/fader`), live **dB / % → OSC argument slider**, discrete preset dropdown (e.g. Mute/Unmute), and plain-English inline helper tips on every template.
 - **Local-Network Web Remote**:
-  - Built-in browser remote (`http://<local-ip>:7777`) with an inline-editable port selector in the status bar (default `7777`, saved per show).
-  - Features **GO**, **Pause / Resume**, and **Stop** controls, a default **Cue List** view, and a collapsible square **Cards** view matching desktop card colors.
+  - Built-in browser remote (`http://<local-ip>:7777`) with a **click-to-copy** address and inline-editable port selector in the status bar (default `7777`, saved per show).
+  - Features **GO `[Space]`**, **Pause / Resume `[P]`**, and **Stop `[Esc]`** controls, live **elapsed / remaining** cue timers, collapsible/expandable **Group Cues**, and a collapsible square **Cards** view matching desktop card colors.
   - Debounced disconnect detection (1-second polls, 3 failed attempts) with a full-screen offline warning overlay and no queued/replayed triggers on reconnect.
 - **Show Management & Safety**:
   - Saved Shows manager on launch with root-folder autoscanning.
   - Unsaved-changes exit confirmation prompt (**Save & Exit**, **Exit Without Saving**, **Cancel**).
-  - Timeline & Playlist Group cues, OSC cues, Start/Stop/Load/Goto/Wait/Memo cues, undo/redo stack, preflight checker, Show Lock, Audition mode, and smooth/hard **Stop** blackout (`Esc`).
+  - Collapsible/expandable **Timeline & Playlist Group cues** with flexible drag-and-drop anywhere inside or outside a group (full undo/redo).
+  - Active / Running Cues sidebar with per-cue **`×`** stop buttons and **`Pause / Resume All`**.
+  - Persistent cue-table column widths (`QSettings`), live **`All Systems OK`** / preflight checker (including broken Card link validation), Show Lock, Audition mode, `V` preview restart, and smooth/hard **Stop** blackout (`Esc`).
 
 ## OS Compatibility & Build Files
 
@@ -104,7 +110,7 @@ To build a standalone binary, double-click **`Build QCue Linux.sh`** (or run `./
 ## Project Structure
 
 - `main.py` — Application entry point
-- `core/` — Show data model (`show_model.py`), Cue Engine (`engine.py`), Art-Net DMX engine (`artnet.py`), OSC/MIDI, preflight checker
+- `core/` — Show data model (`show_model.py`), Cue Engine (`engine.py`), Art-Net DMX engine (`artnet.py`), OSC/MIDI, OSC console library (`osc_profiles.json`), Web Remote (`web_remote.py`), preflight checker (`preflight.py`)
 - `media/` — GStreamer audio engine (`audio_engine.py`), OpenGL/Qt video stage & mapping (`video_gl.py`), waveform generator
 - `ui/` — Main booth window (`main_window.py`), Lighting & Chase inspector (`light_inspector.py`), Audio inspector (`waveform_widget.py`), Video/Surface editor (`surface_editor.py`), Cue table, Group inspector, theme
 - `fixtures/` — Built-in and custom DMX fixture profiles (`profiles.json`)
