@@ -1528,6 +1528,7 @@ class ShowCueMainWindow(QMainWindow):
         self.o_arg_slider_lbl.setObjectName("oscFieldLabel")
         self.o_arg_slider_lbl.setMinimumWidth(96)
         self.o_arg_slider.valueChanged.connect(self._on_o_arg_slider_changed)
+        self.o_arg_slider.sliderReleased.connect(self._on_o_arg_slider_released)
         sl_l.addWidget(self.o_arg_slider, 1)
         sl_l.addWidget(self.o_arg_slider_lbl)
         self.o_arg_slider_row.setVisible(False)
@@ -1549,6 +1550,16 @@ class ShowCueMainWindow(QMainWindow):
         self.o_args_edit.editingFinished.connect(self._apply_osc_inspector)
         cue_outer.addLayout(layout)
         cue_outer.addStretch(1)
+        self.osc_record_cue_btn = QPushButton("● Record New Cue")
+        self.osc_record_cue_btn.setToolTip("Create a new OSC cue in the cue list using the current patch, address, and arguments")
+        self.osc_record_cue_btn.setStyleSheet(
+            "QPushButton { background-color: #B91C1C; color: #FFFFFF; border: 1px solid #FF3B30; "
+            "border-radius: 5px; padding: 6px 12px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #DC2626; border-color: #FF6961; }"
+            "QPushButton:pressed { background-color: #991B1B; }"
+        )
+        self.osc_record_cue_btn.clicked.connect(self._record_osc_cue)
+        cue_outer.addWidget(self.osc_record_cue_btn)
         card_row.addWidget(cue_box, 2)
 
         # Card 2: Show-wide OSC destination patches (60% width, full matching height)
@@ -1732,6 +1743,26 @@ class ShowCueMainWindow(QMainWindow):
         self._sync_osc_template_from_address()
         self._apply_osc_inspector()
 
+    def _record_osc_cue(self) -> None:
+        if self.engine.show.settings.show_locked:
+            self.show_lock_toast()
+            return
+        patch = self.o_patch_combo.currentText() or "Main"
+        addr = self.o_addr_edit.text().strip() or "/"
+        args = self.o_args_edit.text().strip()
+        tpl = self.o_template_combo.currentData()
+        tpl_label = str(tpl.get("label") or "").strip() if isinstance(tpl, dict) else ""
+        self._add_cue("osc")
+        new_cue = self._selected_cue()
+        if isinstance(new_cue, OscCue):
+            new_cue.osc_patch = patch
+            new_cue.osc_address = addr
+            new_cue.osc_args = args
+            if tpl_label:
+                new_cue.name = self.engine.show.unique_cue_name(tpl_label)
+            self.cue_model.refresh_cue(new_cue.id)
+            self._sync_inspector_to_cue(new_cue)
+
     def _on_o_template_picked(self, idx: int) -> None:
         tpl = self.o_template_combo.itemData(idx)
         if not isinstance(tpl, dict):
@@ -1836,6 +1867,16 @@ class ShowCueMainWindow(QMainWindow):
         if not out_str:
             return
         self.o_args_edit.setText(out_str)
+        if self.o_arg_slider.isSliderDown():
+            # Live preview on the cue while dragging; push a single undo step on release
+            cue = self._selected_cue()
+            if isinstance(cue, OscCue) and not self.engine.show.settings.show_locked:
+                cue.osc_args = out_str
+                self.cue_model.refresh_cue(cue.id)
+            return
+        self._apply_osc_inspector()
+
+    def _on_o_arg_slider_released(self) -> None:
         self._apply_osc_inspector()
 
     def _populate_arg_presets(self, presets: Any) -> None:
@@ -1968,6 +2009,8 @@ class ShowCueMainWindow(QMainWindow):
             return
         self._syncing_osc = True
         try:
+            if cue.id not in self._cue_snapshots:
+                self._cue_snapshots[cue.id] = copy.deepcopy(cue)
             cue.osc_patch = self.o_patch_combo.currentText() or "Main"
             cue.osc_address = self.o_addr_edit.text().strip() or "/"
             cue.osc_args = self.o_args_edit.text().strip()
@@ -2262,6 +2305,52 @@ class ShowCueMainWindow(QMainWindow):
                 out.append(cur)
         return out
 
+    def _commit_multi_cue_undo(
+        self,
+        before_map: dict[str, BaseCue],
+        after_map: dict[str, BaseCue],
+        label: str = "Edit Selected Cues",
+    ) -> None:
+        if self._restoring_undo or before_map == after_map:
+            return
+        win = self
+
+        class _MultiCueSnapshotCommand(QUndoCommand):
+            def __init__(self) -> None:
+                super().__init__(label)
+                self._skip_first = True
+
+            def _apply(self, snap_map: dict[str, BaseCue]) -> None:
+                win._restoring_undo = True
+                try:
+                    show = win.engine.show
+                    for cid, snap in snap_map.items():
+                        idx = show.cue_index(cid)
+                        if idx >= 0:
+                            show.cues[idx] = copy.deepcopy(snap)
+                            win._cue_snapshots[cid] = copy.deepcopy(snap)
+                            win.cue_model.refresh_cue(cid)
+                    win.cue_table.viewport().update()
+                    sel = win._selected_cue()
+                    if sel is not None:
+                        win._sync_inspector_to_cue(sel)
+                    win._schedule_preflight()
+                finally:
+                    win._restoring_undo = False
+
+            def undo(self) -> None:
+                self._apply(before_map)
+
+            def redo(self) -> None:
+                if self._skip_first:
+                    self._skip_first = False
+                    return
+                self._apply(after_map)
+
+        for cid, snap in after_map.items():
+            self._cue_snapshots[cid] = copy.deepcopy(snap)
+        self.undo_stack.push(_MultiCueSnapshotCommand())
+
     def _apply_row_color_to_selected(self, hex_color: str | None) -> None:
         if self.engine.show.settings.show_locked:
             self.show_lock_toast()
@@ -2269,9 +2358,12 @@ class ShowCueMainWindow(QMainWindow):
         targets = self._selected_cues()
         if not targets:
             return
+        before_map = {c.id: copy.deepcopy(c) for c in targets}
         for c in targets:
             c.row_color = hex_color
             self.cue_model.refresh_cue(c.id)
+        after_map = {c.id: copy.deepcopy(c) for c in targets}
+        self._commit_multi_cue_undo(before_map, after_map, "Change Row Color")
         self.cue_table.viewport().update()
         self._schedule_preflight()
 
@@ -2406,9 +2498,12 @@ class ShowCueMainWindow(QMainWindow):
             self.b_armed.blockSignals(False)
             self.show_lock_toast()
             return
+        before_map = {c.id: copy.deepcopy(c) for c in targets}
         for c in targets:
             c.armed = bool(checked)
             self.cue_model.refresh_cue(c.id)
+        after_map = {c.id: copy.deepcopy(c) for c in targets}
+        self._commit_multi_cue_undo(before_map, after_map, "Toggle Armed")
 
     def _apply_basics_to_selected(self, keep_focus: bool = False, field: str | None = None) -> None:
         if getattr(self, "_syncing_basics", False):
@@ -2424,6 +2519,7 @@ class ShowCueMainWindow(QMainWindow):
 
         # Multi-select editing: apply shared fields only (never overwrite unique fields like # / name / hotkey)
         if len(targets) > 1:
+            before_map = {c.id: copy.deepcopy(c) for c in targets}
             parsed_dur = self._parse_mm_ss_ms(self.b_dur.text()) if field in (None, "duration_ms") else None
             for c in targets:
                 if field in (None, "armed"):
@@ -2443,6 +2539,8 @@ class ShowCueMainWindow(QMainWindow):
                 if field in (None, "stop_target_when_done") and isinstance(c, FadeCue):
                     c.stop_target_when_done = self.b_stop_target_btn.isChecked()
                 self.cue_model.refresh_cue(c.id)
+            after_map = {c.id: copy.deepcopy(c) for c in targets}
+            self._commit_multi_cue_undo(before_map, after_map, "Edit Selected Cues")
             if field in (None, "duration_ms") and parsed_dur is not None:
                 self._syncing_basics = True
                 self.b_dur.setText(format_mm_ss_ms(parsed_dur))
