@@ -5,12 +5,12 @@ QCue is a cross-platform live show control application built with Python, PySide
 ## Features
 
 - **Audio Cues**: Waveform viewer, start/end trimming, pitch/speed control, looping & devamp slices, EQ/compressor/delay/filter DSP (with right-click reset to defaults on EQ bands, width, and HPF/LPF at `150 Hz` / `6000 Hz`, clamped to GStreamer's `[-24, +12]` dB range), per-cue main and aux bus sends in the **`Routing`** tab, and per-output latency delay compensation (adjusting delay time auto-enables the toggle).
-- **Video, Image & Text Cues**: Multi-point projection mapping (inline surface renaming, integrated output display & Fullscreen/Windowed mode, zoom/pan outside the canvas perimeter, automatic Stage Output window for **Test Pattern**), global transform/crop & color filters (with individual `0–100%` blend sliders for B&W, Sepia, Invert, and Colorize both globally and per-cue), per-cue bypass toggle, and vignette masking.
+- **Video, Image & Text Cues**: Multi-point projection mapping (inline surface renaming, integrated output display & Fullscreen/Windowed mode, aspect-locked `16:9`/display-matched mesh canvas with zoom/pan outside the perimeter, automatic Stage Output window for **Test Pattern**), compacted **Cue** / **Transform** / **Filters** sub-tabs, global transform/crop & color filters (with individual `0–100%` blend sliders for B&W, Sepia, Invert, and Colorize both globally and per-cue), per-cue bypass toggle, and vignette masking.
 - **Lighting & Art-Net DMX (40 Hz)**:
   - Clean empty patch on new shows with a proactive **`Load patch from show:`** bar to import fixtures, groups, and custom profiles from existing `.cueshow` files; plus CSV/JSON patch export/import.
   - Fixture Groups with 1-click checkable membership and individual fixture selection directly from the Groups tab.
-  - HSV color wheel with **18-slot (3×6) favorite colors** underneath (`+ Fav`, right-click to clear), expanded dimmer/RGBWAUV/extra channel sliders with numeric `%` or `0–255` entry, and 16-bit pan/tilt 2D Stage Pad with editable moving head presets.
-  - **Record Cue** & **Update Cue** directly from the Lighting panel (edits stage live without autosaving until **Update Cue** is clicked).
+  - HSV color wheel with **21-slot (3×7) persistent favorite colors** underneath (click any empty slot to save the current color; right-click to clear in place without shifting other slots), expanded dimmer/RGBWAUV/extra channel sliders with numeric `%` or `0–255` entry, and 16-bit pan/tilt 2D Stage Pad with editable moving head presets.
+  - **Record Cue** & **Update Cue** directly from the Lighting panel (`Duration` drives the transition fade time; edits stage live without autosaving until **Update Cue** is clicked).
 - **Chase Library & Effects**:
   - Persistent `ChasePreset` library saved with the show (`+ New`, `- Del`, `Target:` selector, and `Default` pin toggle).
   - Step builder with per-step channel editor (`Step Channels:`), `0 ms`–`60000 ms` step duration (set `0 ms` for nonstop crossfading), configurable crossfade time, live **`▶ Preview Chase`** / **`■ Stop Chase`**, and live slider feedback.
@@ -21,7 +21,7 @@ QCue is a cross-platform live show control application built with Python, PySide
   - **`Stop Target When Fade Completes`** toggle lives in the **`Basics`** tab.
   - `0 ms` duration fades execute and complete instantly; faded image/text opacity and transforms persist after the fade finishes.
 - **Cards Inspector Tab**:
-  - Customizable square card grid (adjustable rows/columns) with auto-shrinking, word-wrapped labels and per-card color picking (saved in `.cueshow`).
+  - Customizable responsive card grid (up to **8 rows × 6 columns**) that expands to fill available space, with auto-shrinking, word-wrapped labels, per-card color picking (saved in `.cueshow`), and **smart reflow** when shrinking rows/columns (original placement restores automatically when expanding back).
   - Click a card to trigger its linked cue immediately (including opening Stage Output for Video/Image/Text cues).
   - Toggle **Edit Mode** to assign cues, edit labels/colors, or drag-and-drop cards to rearrange them. Full undo/redo support.
 - **OSC Inspector & Console Library**:
@@ -30,13 +30,15 @@ QCue is a cross-platform live show control application built with Python, PySide
   - Console-filtered command templates (auto-recalled on reload, including wildcard matching like `/ch/05/mix/fader`), live **dB / % → OSC argument slider**, discrete preset dropdown (e.g. Mute/Unmute), and plain-English inline helper tips on every template.
 - **Local-Network Web Remote**:
   - Built-in browser remote (`http://<local-ip>:7777`) with a **click-to-copy** address and inline-editable port selector in the status bar (default `7777`, saved per show).
-  - Features **GO `[Space]`**, **Pause / Resume `[P]`**, and **Stop `[Esc]`** controls, live **elapsed / remaining** cue timers, collapsible/expandable **Group Cues**, and a collapsible square **Cards** view matching desktop card colors.
+  - Features **GO `[Space]`**, **Pause / Resume `[P]`**, and **Stop `[Esc]`** controls, live **elapsed / remaining** cue timers, per-cue **`×`** fade-out stop buttons (using `Stop Fade Duration`), **row coloring** synced from QCue, collapsible/expandable **Group Cues**, scroll-position preservation across refreshes, and a collapsible responsive **Cards** view matching desktop card colors (up to `8×6`).
   - Debounced disconnect detection (1-second polls, 3 failed attempts) with a full-screen offline warning overlay and no queued/replayed triggers on reconnect.
 - **Show Management & Safety**:
+  - Unified single-row transport bar with tall **`GO` / `STOP`** buttons (live amber **`Safety On (Xs)`** countdown during double-tap debounce, up to `9999 ms`).
+  - Two-card **Basics** inspector tab with **per-row background coloring** (8 swatches + `Custom…` + `Clear`) and **multi-select batch editing** for Armed, Skip when disarmed, Row Color, Pre-Wait, Duration, Post-Wait, Follow Mode, and Fade Stop Target.
   - Saved Shows manager on launch with root-folder autoscanning.
   - Unsaved-changes exit confirmation prompt (**Save & Exit**, **Exit Without Saving**, **Cancel**).
   - Collapsible/expandable **Timeline & Playlist Group cues** with flexible drag-and-drop anywhere inside or outside a group (full undo/redo).
-  - Active / Running Cues sidebar with per-cue **`×`** stop buttons and **`Pause / Resume All`**.
+  - Active / Running Cues sidebar with per-cue **`×`** fade-out stop buttons (using `Stop Fade Duration`) and **`Pause / Resume All`**.
   - Persistent cue-table column widths (`QSettings`), live **`All Systems OK`** / preflight checker (including broken Card link validation), Show Lock, Audition mode, `V` preview restart, and smooth/hard **Stop** blackout (`Esc`).
 
 ## OS Compatibility & Build Files
