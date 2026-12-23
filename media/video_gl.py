@@ -743,20 +743,10 @@ class VideoStageManager:
         target_opacity: float,
         now_ns: int,
     ) -> tuple[float, _VideoFade | None]:
-        """Configure crossfade-in for cue and fade-out for any existing layers on the same surface."""
+        """Configure fade-in for cue on top of any existing layers without killing them."""
         fade_ms = max(0, int(getattr(cue, "fade_in_ms", 0) or 0))
         if fade_ms <= 0:
             return target_opacity, None
-        for other_id, other in self._layers.items():
-            if other_id != cue.id and other.surface_id == cue.surface_id:
-                other.active_fade = _VideoFade(
-                    start_ns=now_ns,
-                    duration_ms=fade_ms,
-                    curve=FadeCurve.S_CURVE.value,
-                    start_opacity=other.current_opacity,
-                    target_opacity=0.0,
-                    stop_when_done=True,
-                )
         fade_in = _VideoFade(
             start_ns=now_ns,
             duration_ms=fade_ms,
@@ -1141,7 +1131,12 @@ class VideoStageManager:
             if bus is not None:
                 msg = bus.pop_filtered(Gst.MessageType.EOS | Gst.MessageType.ERROR)
                 if msg is not None:
-                    eos_cues.append(cid)
+                    if msg.type == Gst.MessageType.EOS:
+                        eos_cues.append(cid)
+                    elif msg.type == Gst.MessageType.ERROR:
+                        err, dbg = msg.parse_error()
+                        print(f"[VideoStageManager] GStreamer error on cue {cid}: {err} ({dbg})")
+                        eos_cues.append(cid)
 
         for cid in eos_cues:
             self.stop_cue(cid)
@@ -1260,20 +1255,20 @@ def apply_color_filters(img: QImage, fx: dict[str, Any] | None) -> QImage:
     """Apply fast LUT + NumPy color filters (B&W, Sepia, Colorize, Invert, Brightness, Contrast, Gamma, Gain)."""
     if not fx or img.isNull():
         return img
-    bw = bool(fx.get("bw", False))
-    sepia = bool(fx.get("sepia", False))
-    invert = bool(fx.get("invert", False))
-    colorize = bool(fx.get("colorize", False))
+    bw_mix = max(0.0, min(1.0, float(fx.get("bw_blend", 1.0)))) if bool(fx.get("bw", False)) else 0.0
+    sepia_mix = max(0.0, min(1.0, float(fx.get("sepia_blend", 1.0)))) if bool(fx.get("sepia", False)) else 0.0
+    invert_mix = max(0.0, min(1.0, float(fx.get("invert_blend", 1.0)))) if bool(fx.get("invert", False)) else 0.0
+    colorize_mix = max(0.0, min(1.0, float(fx.get("colorize_blend", 1.0)))) if bool(fx.get("colorize", False)) else 0.0
     brightness = float(fx.get("brightness", 0.0))
     contrast = float(fx.get("contrast", 1.0))
     gamma = float(fx.get("gamma", 1.0))
     gain = float(fx.get("gain", 1.0))
 
     if (
-        not bw
-        and not sepia
-        and not invert
-        and not colorize
+        bw_mix <= 1e-3
+        and sepia_mix <= 1e-3
+        and invert_mix <= 1e-3
+        and colorize_mix <= 1e-3
         and abs(brightness) < 1e-3
         and abs(contrast - 1.0) < 1e-3
         and abs(gamma - 1.0) < 1e-3
@@ -1290,39 +1285,54 @@ def apply_color_filters(img: QImage, fx: dict[str, Any] | None) -> QImage:
     out = arr.copy()
     rgb = out[..., :3]
 
-    # 1. Color mode transform (B&W / Sepia / Colorize)
-    if bw or sepia or colorize:
+    # 1. Per-effect blended color mode transforms (B&W / Sepia / Colorize)
+    if bw_mix > 1e-3 or sepia_mix > 1e-3 or colorize_mix > 1e-3:
         r = rgb[..., 0].astype(np.float32)
         g = rgb[..., 1].astype(np.float32)
         b = rgb[..., 2].astype(np.float32)
-        if sepia:
-            nr = 0.393 * r + 0.769 * g + 0.189 * b
-            ng = 0.349 * r + 0.686 * g + 0.168 * b
-            nb = 0.272 * r + 0.534 * g + 0.131 * b
-            rgb[..., 0] = np.clip(nr, 0.0, 255.0).astype(np.uint8)
-            rgb[..., 1] = np.clip(ng, 0.0, 255.0).astype(np.uint8)
-            rgb[..., 2] = np.clip(nb, 0.0, 255.0).astype(np.uint8)
-        else:
+        if bw_mix > 1e-3:
             lum = 0.299 * r + 0.587 * g + 0.114 * b
-            if colorize:
-                qc = QColor(str(fx.get("colorize_color") or "#FF9900"))
-                rgb[..., 0] = np.clip(lum * (qc.red() / 255.0), 0.0, 255.0).astype(np.uint8)
-                rgb[..., 1] = np.clip(lum * (qc.green() / 255.0), 0.0, 255.0).astype(np.uint8)
-                rgb[..., 2] = np.clip(lum * (qc.blue() / 255.0), 0.0, 255.0).astype(np.uint8)
-            else:
-                lum_u8 = np.clip(lum, 0.0, 255.0).astype(np.uint8)
-                rgb[..., 0] = lum_u8
-                rgb[..., 1] = lum_u8
-                rgb[..., 2] = lum_u8
+            inv = 1.0 - bw_mix
+            r = r * inv + lum * bw_mix
+            g = g * inv + lum * bw_mix
+            b = b * inv + lum * bw_mix
+        if sepia_mix > 1e-3:
+            sr = 0.393 * r + 0.769 * g + 0.189 * b
+            sg = 0.349 * r + 0.686 * g + 0.168 * b
+            sb = 0.272 * r + 0.534 * g + 0.131 * b
+            inv = 1.0 - sepia_mix
+            r = r * inv + sr * sepia_mix
+            g = g * inv + sg * sepia_mix
+            b = b * inv + sb * sepia_mix
+        if colorize_mix > 1e-3:
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            qc = QColor(str(fx.get("colorize_color") or "#FF9900"))
+            cr = lum * (qc.red() / 255.0)
+            cg = lum * (qc.green() / 255.0)
+            cb = lum * (qc.blue() / 255.0)
+            inv = 1.0 - colorize_mix
+            r = r * inv + cr * colorize_mix
+            g = g * inv + cg * colorize_mix
+            b = b * inv + cb * colorize_mix
+        rgb[..., 0] = np.clip(r, 0.0, 255.0).astype(np.uint8)
+        rgb[..., 1] = np.clip(g, 0.0, 255.0).astype(np.uint8)
+        rgb[..., 2] = np.clip(b, 0.0, 255.0).astype(np.uint8)
 
-    # 2. Combined 256-entry LUT (Gain/Exposure, Brightness, Contrast, Gamma, Invert)
+    # 2. Combined 256-entry LUT (Gain/Exposure, Brightness, Contrast, Gamma) + blended Invert
     gain_q = int(round(gain * 100.0))
     bright_q = int(round(brightness * 100.0))
     contrast_q = int(round(contrast * 100.0))
     gamma_q = int(round(gamma * 100.0))
-    if invert or gain_q != 100 or bright_q != 0 or contrast_q != 100 or gamma_q != 100:
-        lut = _build_color_lut(gain_q, bright_q, contrast_q, gamma_q, invert)
+    if gain_q != 100 or bright_q != 0 or contrast_q != 100 or gamma_q != 100:
+        lut = _build_color_lut(gain_q, bright_q, contrast_q, gamma_q, False)
         out[..., :3] = lut[rgb]
+
+    if invert_mix > 1e-3:
+        if invert_mix >= 1.0 - 1e-3:
+            out[..., :3] = 255 - out[..., :3]
+        else:
+            f = out[..., :3].astype(np.float32)
+            out[..., :3] = np.clip(f * (1.0 - invert_mix) + (255.0 - f) * invert_mix, 0.0, 255.0).astype(np.uint8)
 
     return QImage(out.data, w, h, w * 4, QImage.Format_RGBA8888).copy()
 

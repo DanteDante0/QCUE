@@ -960,24 +960,12 @@ class ShowCueMainWindow(QMainWindow):
         self.panic_btn.setObjectName("PanicButton")
         self.load_btn = QPushButton("Load [L]")
         self.pause_btn = QPushButton("Pause [P]")
-        self.stop_btn = QPushButton("Stop [S]")
         self.preview_btn = QPushButton("Preview [V]")
         self.audition_btn = QPushButton("Audition")
         self.audition_btn.setCheckable(True)
         mod = "Cmd" if sys.platform == "darwin" else "Ctrl"
         self.blackout_btn = QPushButton(f"Blackout [{mod}+B]")
         self.blackout_btn.setCheckable(True)
-        self.stage_btn = QPushButton(f"Stage Output [{mod}+O]")
-        self.stage_btn.setCheckable(True)
-        self.stage_display_combo = QComboBox()
-        self.stage_display_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.stage_display_combo.setMinimumContentsLength(14)
-        self.stage_display_combo.setMaximumWidth(220)
-        self.stage_display_combo.setToolTip("Select physical output monitor / projector")
-        self.stage_mode_combo = QComboBox()
-        self.stage_mode_combo.addItems(["Fullscreen", "Windowed"])
-        self.stage_mode_combo.setToolTip("Fullscreen for projectors, Windowed for 1-display testing")
-        self._populate_toolbar_displays(set_default_mode=True)
         self.lock_btn = QPushButton(f"Show Lock [{mod}+L]")
         self.lock_btn.setCheckable(True)
 
@@ -1035,7 +1023,6 @@ class ShowCueMainWindow(QMainWindow):
             self.panic_btn,
             self.load_btn,
             self.pause_btn,
-            self.stop_btn,
             self.preview_btn,
             self.audition_btn,
         ):
@@ -1051,9 +1038,6 @@ class ShowCueMainWindow(QMainWindow):
             self.auto_num_chk,
             self.blackout_btn,
             self.lock_btn,
-            self.stage_btn,
-            self.stage_display_combo,
-            self.stage_mode_combo,
         ):
             tb_row2.addWidget(w)
         tb_row2.addStretch(1)
@@ -1126,6 +1110,9 @@ class ShowCueMainWindow(QMainWindow):
         self.basics_tab = self._build_basics_tab()
         self.audio_inspector = AudioInspectorWidget(self.audio, self)
         self.surface_editor = SurfaceEditorWidget(self.video, self)
+        self.stage_display_combo = self.surface_editor.display_combo
+        self.stage_mode_combo = self.surface_editor.stage_mode_combo
+        self._populate_toolbar_displays(set_default_mode=True)
         self.light_inspector = LightInspectorWidget(self.artnet, self)
         self.group_inspector = GroupInspectorWidget(self)
         self.cards_inspector = CardsInspectorWidget(
@@ -1172,11 +1159,9 @@ class ShowCueMainWindow(QMainWindow):
         self.panic_btn.clicked.connect(self.engine.panic)
         self.load_btn.clicked.connect(self._load_selected)
         self.pause_btn.clicked.connect(self._pause_selected)
-        self.stop_btn.clicked.connect(self._stop_selected)
         self.preview_btn.clicked.connect(self._preview_selected)
         self.audition_btn.toggled.connect(self.engine.set_audition_mode)
         self.blackout_btn.clicked.connect(self._toggle_blackout)
-        self.stage_btn.toggled.connect(self._toggle_stage_output)
         self.stage_display_combo.currentIndexChanged.connect(self._on_toolbar_display_changed)
         self.stage_mode_combo.currentIndexChanged.connect(self._on_toolbar_display_changed)
         self.lock_btn.toggled.connect(self._set_show_locked)
@@ -1191,25 +1176,34 @@ class ShowCueMainWindow(QMainWindow):
         self.light_inspector.update_cue_requested.connect(self._on_update_light_cue)
         self.light_inspector.record_chase_requested.connect(self._on_record_chase_cue)
         self.light_inspector.update_chase_requested.connect(self._on_update_chase_cue)
-        self.cue_model.rowsInserted.connect(lambda *_a: self.light_inspector.refresh_chase_targets())
-        self.cue_model.rowsRemoved.connect(lambda *_a: self.light_inspector.refresh_chase_targets())
-        self.cue_model.modelReset.connect(lambda: self.light_inspector.refresh_chase_targets())
-        self.cue_model.dataChanged.connect(lambda *_a: self.light_inspector.refresh_chase_targets())
+        def _on_cues_changed(*_a) -> None:
+            self.light_inspector.refresh_chase_targets()
+            self.cards_inspector.refresh_cards()
+            self._schedule_preflight()
+
+        self.cue_model.rowsInserted.connect(_on_cues_changed)
+        self.cue_model.rowsRemoved.connect(_on_cues_changed)
+        self.cue_model.modelReset.connect(_on_cues_changed)
+        self.cue_model.dataChanged.connect(_on_cues_changed)
         self.group_inspector.group_modified.connect(self._on_group_modified)
         self.group_inspector.ungroup_requested.connect(self._ungroup_group_id)
         self._visual_cue_triggered.connect(self._ensure_stage_window_for_cue_id)
         self.cards_inspector.modified.connect(self._on_cards_modified)
+        self.cards_inspector.missing_cue_clicked.connect(
+            lambda num: self.statusBar().showMessage(f"Broken card: cue '{num}' not found", 3500)
+        )
         self.surface_editor.reencode_requested.connect(self._reencode_video_cue)
         self.surface_editor.video_file_chosen.connect(self._on_video_file_chosen)
+        self.surface_editor.test_grid_chk.toggled.connect(self._on_test_pattern_toggled)
         self.surface_editor.image_file_chosen.connect(self._on_image_file_chosen)
         self.surface_editor.output_display_changed.connect(self._on_surface_display_changed)
         self.surface_editor.blackout_display_toggled.connect(self._toggle_display_blackout)
 
         self._preflight_timer = QTimer(self)
         self._preflight_timer.setSingleShot(True)
-        self._preflight_timer.setInterval(450)
+        self._preflight_timer.setInterval(150)
         self._preflight_timer.timeout.connect(self._run_passive_preflight)
-        self.preflight_status_btn = QPushButton("✓ Preflight OK")
+        self.preflight_status_btn = QPushButton("✓ All Systems OK")
         self.preflight_status_btn.setCursor(Qt.PointingHandCursor)
         self.preflight_status_btn.setToolTip("Click for full pre-show preflight report (including codec check)")
         self.preflight_status_btn.setStyleSheet(
@@ -1238,6 +1232,7 @@ class ShowCueMainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.web_remote_url_label)
         self.statusBar().addPermanentWidget(self.web_remote_port_spin)
         self._restart_web_remote(default_port)
+        self._run_passive_preflight()
         self.statusBar().showMessage("QCue ready")
 
     def _build_fade_tab(self) -> QWidget:
@@ -1322,111 +1317,200 @@ class ShowCueMainWindow(QMainWindow):
     def _build_osc_tab(self) -> QWidget:
         w = QWidget()
         outer_l = QVBoxLayout(w)
-        outer_l.setContentsMargins(8, 8, 8, 8)
+        outer_l.setContentsMargins(12, 12, 12, 12)
+        outer_l.setSpacing(0)
+
         card_row = QHBoxLayout()
-        card_row.setSpacing(12)
+        card_row.setSpacing(14)
         card_style = (
             "QFrame#oscCard {"
-            "  background-color: #202124;"
-            "  border: 1px solid #3c4043;"
-            "  border-radius: 6px;"
+            "  background-color: #1c1e21;"
+            "  border: 1px solid #35383d;"
+            "  border-radius: 8px;"
             "}"
             "QLabel#oscCardTitle {"
-            "  color: #e8eaed;"
-            "  font-weight: 600;"
-            "  font-size: 12px;"
+            "  color: #f1f3f4;"
+            "  font-weight: 700;"
+            "  font-size: 14px;"
+            "  border: none;"
+            "  border-bottom: 1px solid #2f3237;"
+            "  padding-bottom: 6px;"
+            "  background: transparent;"
+            "}"
+            "QLabel#oscFieldLabel {"
+            "  color: #b0b7c0;"
+            "  font-size: 13px;"
+            "  font-weight: 500;"
             "  border: none;"
             "  background: transparent;"
             "}"
+            "QLineEdit, QComboBox, QSpinBox {"
+            "  background-color: #121417;"
+            "  border: 1px solid #3a3e44;"
+            "  border-radius: 5px;"
+            "  color: #f1f3f4;"
+            "  font-size: 13px;"
+            "  padding: 5px 10px;"
+            "  min-height: 22px;"
+            "}"
+            "QLineEdit:focus, QComboBox:focus, QSpinBox:focus {"
+            "  border: 1px solid #bf715c;"
+            "}"
+            "QListWidget {"
+            "  background-color: #121417;"
+            "  border: 1px solid #3a3e44;"
+            "  border-radius: 6px;"
+            "  color: #e8eaed;"
+            "  font-size: 13px;"
+            "  padding: 4px;"
+            "  outline: none;"
+            "}"
+            "QListWidget::item {"
+            "  padding: 7px 10px;"
+            "  border-radius: 4px;"
+            "}"
+            "QListWidget::item:selected {"
+            "  background-color: #54332a;"
+            "  color: #ffffff;"
+            "}"
+            "QListWidget::item:hover:!selected {"
+            "  background-color: #26292e;"
+            "}"
+            "QPushButton {"
+            "  background-color: #2a2d32;"
+            "  border: 1px solid #3f434a;"
+            "  border-radius: 5px;"
+            "  color: #e8eaed;"
+            "  font-size: 13px;"
+            "  font-weight: 600;"
+            "  padding: 6px 12px;"
+            "  min-height: 22px;"
+            "}"
+            "QPushButton:hover:enabled {"
+            "  background-color: #353940;"
+            "  border-color: #555a63;"
+            "}"
+            "QPushButton:disabled {"
+            "  color: #636870;"
+            "  background-color: #1f2125;"
+            "  border-color: #2d3035;"
+            "}"
+            "QPushButton#oscPrimaryBtn {"
+            "  background-color: #6d3d30;"
+            "  border-color: #bf715c;"
+            "  color: #ffffff;"
+            "}"
+            "QPushButton#oscPrimaryBtn:hover:enabled {"
+            "  background-color: #844a3a;"
+            "}"
+            "QPushButton#oscDangerBtn:hover:enabled {"
+            "  background-color: #5a2626;"
+            "  border-color: #c75b5b;"
+            "  color: #ffffff;"
+            "}"
         )
 
-        # Card 1: Per-cue OSC settings
+        def _lbl(text: str) -> QLabel:
+            lb = QLabel(text)
+            lb.setObjectName("oscFieldLabel")
+            return lb
+
+        # Card 1: Per-cue OSC settings (40% width, full matching height)
         cue_box = QFrame()
         cue_box.setObjectName("oscCard")
         cue_box.setStyleSheet(card_style)
-        cue_box.setMaximumWidth(420)
+        cue_box.setMaximumHeight(280)
         cue_outer = QVBoxLayout(cue_box)
-        cue_outer.setContentsMargins(12, 10, 12, 10)
-        cue_outer.setSpacing(8)
+        cue_outer.setContentsMargins(16, 14, 16, 16)
+        cue_outer.setSpacing(12)
         cue_title = QLabel("OSC Cue")
         cue_title.setObjectName("oscCardTitle")
         cue_outer.addWidget(cue_title)
+
         layout = QFormLayout()
-        layout.setSpacing(8)
+        layout.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        layout.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        layout.setHorizontalSpacing(12)
+        layout.setVerticalSpacing(12)
         self._syncing_osc = False
         self.o_patch_combo = QComboBox()
         self.o_addr_edit = QLineEdit("/cue/1/go")
         self.o_args_edit = QLineEdit()
         self.o_args_edit.setPlaceholderText('Optional args, e.g. 1, 0.5, "hello"')
-        layout.addRow("OSC Patch:", self.o_patch_combo)
-        layout.addRow("OSC Address:", self.o_addr_edit)
-        layout.addRow("Arguments:", self.o_args_edit)
+        layout.addRow(_lbl("OSC Patch:"), self.o_patch_combo)
+        layout.addRow(_lbl("OSC Address:"), self.o_addr_edit)
+        layout.addRow(_lbl("Arguments:"), self.o_args_edit)
         self.o_patch_combo.currentTextChanged.connect(lambda _t: self._apply_osc_inspector())
         self.o_addr_edit.editingFinished.connect(self._apply_osc_inspector)
         self.o_args_edit.editingFinished.connect(self._apply_osc_inspector)
         cue_outer.addLayout(layout)
-        card_row.addWidget(cue_box, 2, Qt.AlignTop)
+        cue_outer.addStretch(1)
+        card_row.addWidget(cue_box, 2)
 
-        # Card 2: Show-wide OSC destination patches
+        # Card 2: Show-wide OSC destination patches (60% width, full matching height)
         patches_box = QFrame()
         patches_box.setObjectName("oscCard")
         patches_box.setStyleSheet(card_style)
-        patches_box.setMaximumWidth(620)
+        patches_box.setMaximumHeight(280)
         patches_outer = QVBoxLayout(patches_box)
-        patches_outer.setContentsMargins(12, 10, 12, 10)
-        patches_outer.setSpacing(8)
+        patches_outer.setContentsMargins(16, 14, 16, 16)
+        patches_outer.setSpacing(12)
         patches_title = QLabel("OSC Patches")
         patches_title.setObjectName("oscCardTitle")
         patches_outer.addWidget(patches_title)
+
         osc_l = QHBoxLayout()
-        osc_l.setSpacing(12)
+        osc_l.setSpacing(16)
 
         self.osc_patch_list = QListWidget()
-        self.osc_patch_list.setMinimumWidth(180)
-        self.osc_patch_list.setMaximumHeight(135)
+        self.osc_patch_list.setMinimumWidth(220)
         self.osc_patch_list.currentItemChanged.connect(self._on_osc_patch_selected)
-        osc_l.addWidget(self.osc_patch_list, 1)
+        osc_l.addWidget(self.osc_patch_list, 5)
 
         editor_col = QVBoxLayout()
-        editor_col.setSpacing(8)
+        editor_col.setSpacing(12)
         osc_form = QFormLayout()
-        osc_form.setSpacing(6)
+        osc_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        osc_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        osc_form.setHorizontalSpacing(12)
+        osc_form.setVerticalSpacing(12)
         self.osc_p_name = QLineEdit("Main")
         self.osc_p_name.setPlaceholderText("Enter patch name…")
         self.osc_p_host = QLineEdit("127.0.0.1")
         self.osc_p_port = QSpinBox()
         self.osc_p_port.setRange(1, 65535)
         self.osc_p_port.setValue(53000)
-        osc_form.addRow("Patch Name:", self.osc_p_name)
-        osc_form.addRow("Host IP:", self.osc_p_host)
-        osc_form.addRow("UDP Port:", self.osc_p_port)
+        osc_form.addRow(_lbl("Patch Name:"), self.osc_p_name)
+        osc_form.addRow(_lbl("Host IP:"), self.osc_p_host)
+        osc_form.addRow(_lbl("UDP Port:"), self.osc_p_port)
         editor_col.addLayout(osc_form)
+        editor_col.addStretch(1)
 
         osc_btns = QHBoxLayout()
-        osc_btns.setSpacing(6)
+        osc_btns.setSpacing(8)
         self.osc_new_btn = QPushButton("New Patch")
         self.osc_new_btn.setToolTip("Clear fields to create a new OSC destination patch")
         self.osc_save_btn = QPushButton("Add Patch")
+        self.osc_save_btn.setObjectName("oscPrimaryBtn")
         self.osc_rem_btn = QPushButton("Remove")
+        self.osc_rem_btn.setObjectName("oscDangerBtn")
         self.osc_new_btn.clicked.connect(self._start_new_osc_patch)
         self.osc_save_btn.clicked.connect(self._add_osc_patch)
         self.osc_rem_btn.clicked.connect(self._remove_osc_patch)
         self.osc_p_name.textChanged.connect(self._update_osc_patch_buttons)
-        osc_btns.addWidget(self.osc_new_btn)
-        osc_btns.addWidget(self.osc_save_btn)
-        osc_btns.addWidget(self.osc_rem_btn)
+        osc_btns.addWidget(self.osc_new_btn, 1)
+        osc_btns.addWidget(self.osc_save_btn, 1)
+        osc_btns.addWidget(self.osc_rem_btn, 1)
         editor_col.addLayout(osc_btns)
-        editor_col.addStretch(1)
-        osc_l.addLayout(editor_col, 1)
-        patches_outer.addLayout(osc_l)
+        osc_l.addLayout(editor_col, 4)
+        patches_outer.addLayout(osc_l, 1)
 
         for fw in (self.o_addr_edit, self.o_args_edit, self.osc_p_name, self.osc_p_host, self.osc_p_port, self.osc_p_port.lineEdit()):
             fw.installEventFilter(self)
 
-        card_row.addWidget(patches_box, 3, Qt.AlignTop)
-        card_row.addStretch(1)
-        outer_l.addLayout(card_row)
-        outer_l.addStretch(1)
+        card_row.addWidget(patches_box, 3)
+        outer_l.addLayout(card_row, 1)
+        outer_l.addStretch(0)
         self._refresh_osc_patch_list()
         return w
 
@@ -1609,9 +1693,9 @@ class ShowCueMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+V"), self, activated=self._paste_copied_cues)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._jump_to_cue_dialog)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_blackout)
-        stage_sc = QShortcut(QKeySequence("Ctrl+O"), self, activated=lambda: self.stage_btn.toggle())
+        stage_sc = QShortcut(QKeySequence("Ctrl+O"), self, activated=lambda: self._toggle_stage_output(not (self.stage_window is not None and self.stage_window.isVisible())))
         stage_sc.setContext(Qt.ApplicationShortcut)
-        f11_sc = QShortcut(QKeySequence(Qt.Key_F11), self, activated=lambda: self.stage_btn.toggle())
+        f11_sc = QShortcut(QKeySequence(Qt.Key_F11), self, activated=lambda: self._toggle_stage_output(not (self.stage_window is not None and self.stage_window.isVisible())))
         f11_sc.setContext(Qt.ApplicationShortcut)
         cancel_panic_sc = QShortcut(QKeySequence("`"), self, activated=self._cancel_panic)
         cancel_panic_sc.setContext(Qt.ApplicationShortcut)
@@ -1807,8 +1891,13 @@ class ShowCueMainWindow(QMainWindow):
             self.b_name.setText(cue.name)
             self._syncing_basics = False
             return
+        old_num = cue.number
         cue.armed = self.b_armed.isChecked()
         cue.number = new_num
+        if new_num != old_num:
+            if hasattr(self, "cards_inspector"):
+                self.cards_inspector.refresh_cards()
+            self._schedule_preflight()
         cue.name = new_name
         cue.notes = self.b_notes.text().strip()
         cue.pre_wait_ms = self.b_pre_wait.value()
@@ -2238,25 +2327,32 @@ class ShowCueMainWindow(QMainWindow):
         elif self.audition_stage_window is not None:
             self.audition_stage_window.hide()
 
+    def _on_test_pattern_toggled(self, enabled: bool) -> None:
+        if enabled:
+            self._toggle_stage_output(True)
+        elif not self._display_blackout_active and not self.video.snapshot_layers(include_audition=True):
+            self._toggle_stage_output(False)
+
     def _on_visual_layers_idle(self) -> None:
         if self._display_blackout_active or self.video.test_pattern:
             return
         if not self.video.snapshot_layers(include_audition=True):
-            if self.stage_btn.isChecked():
-                self.stage_btn.setChecked(False)
+            if self.stage_window is not None and self.stage_window.isVisible():
+                self._toggle_stage_output(False)
 
     def _toggle_display_blackout(self, enabled: bool) -> None:
         self._display_blackout_active = bool(enabled)
         if enabled:
             self.stage_mode_combo.setCurrentText("Fullscreen")
-            if not self.stage_btn.isChecked():
-                self.stage_btn.setChecked(True)
-            elif self.stage_window is not None:
+            if self.stage_window is None or not self.stage_window.isVisible():
+                self._toggle_stage_output(True)
+            else:
                 self.stage_window.showFullScreen()
                 self.stage_window.raise_()
         else:
-            if not self.video.snapshot_layers(include_audition=True) and self.stage_btn.isChecked():
-                self.stage_btn.setChecked(False)
+            if not self.video.snapshot_layers(include_audition=True) and not self.video.test_pattern:
+                if self.stage_window is not None and self.stage_window.isVisible():
+                    self._toggle_stage_output(False)
 
     def _preview_selected(self) -> None:
         cue = self._selected_cue()
@@ -2433,6 +2529,7 @@ class ShowCueMainWindow(QMainWindow):
                 self._apply(after)
 
         self._cards_snapshot = copy.deepcopy(after)
+        self._schedule_preflight()
         self.undo_stack.push(_CardsGridCommand())
 
     def _ensure_stage_window_for_cue_id(self, cue_id: str) -> None:
@@ -2446,8 +2543,8 @@ class ShowCueMainWindow(QMainWindow):
             self.stage_mode_combo.setCurrentText("Windowed")
         elif dm == "fullscreen":
             self.stage_mode_combo.setCurrentText("Fullscreen")
-        if not self.stage_btn.isChecked():
-            self.stage_btn.setChecked(True)
+        if self.stage_window is None or not self.stage_window.isVisible():
+            self._toggle_stage_output(True)
 
     def _trigger_card_cue(self, cue_id: str) -> None:
         fired_id = self.engine.trigger_out_of_band(cue_id, source="card")
@@ -2973,7 +3070,7 @@ class ShowCueMainWindow(QMainWindow):
         self._settings_dlg.activateWindow()
 
     def _schedule_preflight(self) -> None:
-        if hasattr(self, "_preflight_timer"):
+        if hasattr(self, "_preflight_timer") and not self._preflight_timer.isActive():
             self._preflight_timer.start()
 
     def _run_passive_preflight(self) -> None:
@@ -2998,7 +3095,7 @@ class ShowCueMainWindow(QMainWindow):
             self.preflight_status_btn.setText(f"⚠ {warn} warning{'s' if warn != 1 else ''}")
             color = "#e3b341"
         else:
-            self.preflight_status_btn.setText("✓ Preflight OK")
+            self.preflight_status_btn.setText("✓ All Systems OK")
             color = "#7fb896"
         self.preflight_status_btn.setStyleSheet(
             f"QPushButton {{ background: transparent; color: {color}; border: none; "

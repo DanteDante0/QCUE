@@ -140,6 +140,24 @@ def run_preflight(
                     )
                 )
 
+    # 4. Trigger Card links validation
+    if isinstance(show.cards_grid, dict):
+        valid_numbers = {str(c.number or "").strip() for c in show.cues if str(c.number or "").strip()}
+        for slot in show.cards_grid.get("slots", []) or []:
+            num = str(slot.get("cue_number", "")).strip()
+            if not num or num in valid_numbers:
+                continue
+            r = int(slot.get("row", 0)) + 1
+            c = int(slot.get("col", 0)) + 1
+            label = str(slot.get("label", "")).strip() or f"Q{num}"
+            issues.append(
+                PreflightIssue(
+                    severity="error",
+                    cue_number=f"Card R{r}C{c}",
+                    message=f"Card '{label}' references missing cue number '{num}'.",
+                )
+            )
+
     return issues
 
 

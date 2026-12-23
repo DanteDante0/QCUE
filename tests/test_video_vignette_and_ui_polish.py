@@ -172,7 +172,7 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
         win.engine.set_standby(tc.id)
         win.cue_table.selectRow(0)
         win._trigger_go()
-        self.assertTrue(win.stage_btn.isChecked())
+        self.assertTrue(win.stage_window is not None and win.stage_window.isVisible())
         self.assertEqual(win.stage_mode_combo.currentText(), "Fullscreen")
         self.assertIsNotNone(win.stage_window)
         self.assertTrue(win.stage_window.isVisible())
@@ -337,20 +337,20 @@ class VideoVignetteAndUIPolishTests(unittest.TestCase):
             win._trigger_go()
             self.assertIsNotNone(win.stage_window)
             self.assertEqual(win.stage_window.cursor().shape(), Qt.BlankCursor)
-            self.assertTrue(win.stage_btn.isChecked())
+            self.assertTrue(win.stage_window is not None and win.stage_window.isVisible())
 
             # Complete visual cue -> StageOutputWindow hides automatically
             win.engine.stop_cue(ic.id)
-            self.assertFalse(win.stage_btn.isChecked())
+            self.assertFalse(win.stage_window is not None and win.stage_window.isVisible())
 
             # Firing visual cue then double-Esc panic (hard_blackout) ALSO exits fullscreen & hides StageOutputWindow
             win.engine.set_standby(ic.id)
             win.cue_table.selectRow(0)
             win._trigger_go()
-            self.assertTrue(win.stage_btn.isChecked())
+            self.assertTrue(win.stage_window is not None and win.stage_window.isVisible())
             win.engine.panic()
             win.engine.panic()
-            self.assertFalse(win.stage_btn.isChecked())
+            self.assertFalse(win.stage_window is not None and win.stage_window.isVisible())
 
             # Offline ImageCue renders inside StagePreviewWidget (even when not playing live)
             win.surface_editor.bind_cue(ic)

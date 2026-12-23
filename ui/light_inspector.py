@@ -724,6 +724,27 @@ class LightInspectorWidget(QWidget):
         self.hsv_wheel.setMaximumSize(130, 130)
         wheel_col.addWidget(self.hsv_wheel, alignment=Qt.AlignCenter)
 
+        # Favorite Colors under the wheel (6 columns x 3 rows = 18 slots + Fav button)
+        fav_col = QVBoxLayout()
+        fav_col.setSpacing(4)
+        self.add_fav_btn = QPushButton("+ Fav")
+        self.add_fav_btn.setToolTip("Save current RGB color into Favorites (right-click a swatch to clear)")
+        self.add_fav_btn.setMaximumWidth(78)
+        fav_col.addWidget(self.add_fav_btn, alignment=Qt.AlignHCenter)
+        fav_grid = QGridLayout()
+        fav_grid.setSpacing(3)
+        self._fav_buttons: list[QPushButton] = []
+        for idx in range(18):
+            fb = QPushButton()
+            fb.setFixedSize(22, 22)
+            fb.setContextMenuPolicy(Qt.CustomContextMenu)
+            fb.clicked.connect(lambda _c=False, i=idx: self._apply_favorite_color(i))
+            fb.customContextMenuRequested.connect(lambda pos, i=idx, b=fb: self._fav_context_menu(i, b.mapToGlobal(pos)))
+            self._fav_buttons.append(fb)
+            fav_grid.addWidget(fb, idx // 6, idx % 6)
+        fav_col.addLayout(fav_grid)
+        wheel_col.addLayout(fav_col)
+
         fade_form = QFormLayout()
         self.fade_ms_spin = QSpinBox()
         self.fade_ms_spin.setRange(0, 60000)
@@ -764,28 +785,6 @@ class LightInspectorWidget(QWidget):
         wheel_col.addLayout(rec_row)
         wheel_col.addWidget(self.update_cue_btn)
         mid_layout.addLayout(wheel_col)
-
-        # Favorite Colors column (3 columns x 8 rows = 24 slots + Fav button)
-        fav_col = QVBoxLayout()
-        fav_col.setSpacing(4)
-        self.add_fav_btn = QPushButton("+ Fav")
-        self.add_fav_btn.setToolTip("Save current RGB color into Favorites (right-click a swatch to clear)")
-        self.add_fav_btn.setMaximumWidth(78)
-        fav_col.addWidget(self.add_fav_btn, alignment=Qt.AlignHCenter)
-        fav_grid = QGridLayout()
-        fav_grid.setSpacing(3)
-        self._fav_buttons: list[QPushButton] = []
-        for idx in range(24):
-            fb = QPushButton()
-            fb.setFixedSize(22, 22)
-            fb.setContextMenuPolicy(Qt.CustomContextMenu)
-            fb.clicked.connect(lambda _c=False, i=idx: self._apply_favorite_color(i))
-            fb.customContextMenuRequested.connect(lambda pos, i=idx, b=fb: self._fav_context_menu(i, b.mapToGlobal(pos)))
-            self._fav_buttons.append(fb)
-            fav_grid.addWidget(fb, idx // 3, idx % 3)
-        fav_col.addLayout(fav_grid)
-        fav_col.addStretch(1)
-        mid_layout.addLayout(fav_col)
 
         sliders_scroll = QScrollArea()
         sliders_scroll.setWidgetResizable(True)
@@ -986,7 +985,7 @@ class LightInspectorWidget(QWidget):
         b = self._rgbwauv_sliders[2].value()
         favs = list(getattr(self._show.settings, "favorite_colors", []) or [])
         if [r, g, b] not in favs:
-            if len(favs) >= 24:
+            if len(favs) >= 18:
                 favs.pop(0)
             favs.append([r, g, b])
             self._show.settings.favorite_colors = favs
@@ -2153,11 +2152,7 @@ class LightInspectorWidget(QWidget):
     def _on_fade_changed(self) -> None:
         if self._updating_ui or self._cue is None or self._locked:
             return
-        self._cue.fade_time_ms = self.fade_ms_spin.value()
-        self._cue.duration_ms = self._cue.fade_time_ms
-        self._cue.fade_curve = self.curve_combo.currentText()
         self._mark_cue_dirty()
-        self.show_modified.emit()
 
     def _mark_cue_dirty(self) -> None:
         if self._cue is not None and not self._locked:
@@ -2198,7 +2193,8 @@ class LightInspectorWidget(QWidget):
         ch_num = self._selected_channels[0]
         ch_key = str(ch_num)
         if self._cue is not None:
-            st = self._cue.fixture_states.get(ch_key, {})
+            live = self._artnet.get_live_override(ch_num) if getattr(self, "_cue_dirty", False) else None
+            st = live if live else self._cue.fixture_states.get(ch_key, {})
         else:
             st = self._artnet.get_live_override(ch_num)
         self._apply_state_to_controls(st)
@@ -2257,6 +2253,7 @@ class LightInspectorWidget(QWidget):
         self,
         pan_tilt: tuple[int, int] | None = None,
         zone_id: str | None = None,
+        save_to_cue: bool = False,
     ) -> None:
         dimmer = self._dimmer_slider.value()
         rgbwauv = [s.value() for s in self._rgbwauv_sliders]
@@ -2264,7 +2261,12 @@ class LightInspectorWidget(QWidget):
 
         for ch_num in self._selected_channels:
             ch_key = str(ch_num)
-            existing = dict(self._cue.fixture_states.get(ch_key, {})) if self._cue else {}
+            base_src = (
+                self._artnet.get_live_override(ch_num)
+                if (not save_to_cue and getattr(self, "_cue_dirty", False) and self._artnet.get_live_override(ch_num))
+                else (self._cue.fixture_states.get(ch_key, {}) if self._cue else {})
+            )
+            existing = dict(base_src)
             existing["dimmer"] = dimmer
             existing["rgbwauv"] = rgbwauv
             if pan_tilt is not None:
@@ -2276,12 +2278,11 @@ class LightInspectorWidget(QWidget):
             merged_raw.update(extra_raw)
             existing["raw_channels"] = merged_raw
 
-            if self._cue is not None and not self._locked:
+            if save_to_cue and self._cue is not None and not self._locked:
                 self._cue.fixture_states[ch_key] = existing
             self._artnet.set_live_override(ch_num, existing)
-        if self._cue is not None and not self._locked:
+        if not save_to_cue and self._cue is not None and not self._locked:
             self._mark_cue_dirty()
-            self.show_modified.emit()
 
     def _snapshot_active_fixture_states(self) -> dict[str, dict[str, Any]]:
         states: dict[str, dict[str, Any]] = {}
@@ -2340,7 +2341,9 @@ class LightInspectorWidget(QWidget):
         """Explicitly commit current slider/wheel/pad values into the selected LightCue."""
         if self._cue is None or self._locked:
             return False
-        self._commit_controls_to_cue_and_live()
+        for k, v in self._artnet._live_overrides.items():
+            self._cue.fixture_states[str(k)] = copy.deepcopy(v)
+        self._commit_controls_to_cue_and_live(save_to_cue=True)
         return True
 
     def export_patch_and_groups(self, dest_path: str | Path) -> None:

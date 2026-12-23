@@ -3,9 +3,9 @@
 import sys
 
 _FONT_STACK = (
-    '".AppleSystemUIFont", "Helvetica Neue", sans-serif'
+    '"Helvetica Neue", ".AppleSystemUIFont"'
     if sys.platform == "darwin"
-    else '"DejaVu Sans", "Liberation Sans", sans-serif'
+    else '"DejaVu Sans", "Liberation Sans"'
 )
 
 BOOTH_PALETTE = {

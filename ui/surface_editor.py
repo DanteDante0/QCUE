@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -286,15 +287,21 @@ class SurfaceEditorWidget(QWidget):
         surf_top1 = QHBoxLayout()
         surf_top2 = QHBoxLayout()
         self.surface_combo = QComboBox()
+        self.surface_combo.setEditable(True)
+        self.surface_combo.setInsertPolicy(QComboBox.NoInsert)
         self.surface_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.surface_combo.setMinimumContentsLength(10)
+        self.surface_combo.setToolTip("Select a surface, or edit the text and press Enter to rename it")
         self.display_combo = QComboBox()
         self.display_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.display_combo.setMinimumContentsLength(10)
+        self.stage_mode_combo = QComboBox()
+        self.stage_mode_combo.addItems(["Fullscreen", "Windowed"])
+        self.stage_mode_combo.setToolTip("Fullscreen for projectors, Windowed for 1-display testing")
         self.refresh_disp_btn = QPushButton("↻")
         self.refresh_disp_btn.setMaximumWidth(28)
         self.refresh_disp_btn.setToolTip("Refresh connected displays")
-        self.blackout_disp_btn = QPushButton("Blackout Disp")
+        self.blackout_disp_btn = QPushButton("Blackout")
         self.blackout_disp_btn.setCheckable(True)
         self.blackout_disp_btn.setToolTip("Cover selected display in pure black (hides desktop, mouse, taskbar)")
         self.add_row_btn = QPushButton("+ Row")
@@ -311,7 +318,14 @@ class SurfaceEditorWidget(QWidget):
         self.mesh_zoom_in_btn.setMaximumWidth(26)
         self.mesh_zoom_in_btn.setToolTip("Zoom in mesh canvas for fine vertex control")
 
-        for w in (self.surface_combo, QLabel("Out:"), self.display_combo, self.refresh_disp_btn, self.blackout_disp_btn):
+        for w in (
+            self.surface_combo,
+            QLabel("Out:"),
+            self.display_combo,
+            self.stage_mode_combo,
+            self.refresh_disp_btn,
+            self.blackout_disp_btn,
+        ):
             surf_top1.addWidget(w)
         surf_top1.addStretch(1)
         for w in (
@@ -479,6 +493,15 @@ class SurfaceEditorWidget(QWidget):
         self.g_fx_colorize_btn.setStyleSheet(f"background-color: {self._g_fx_colorize_hex}; color: #000000;")
         self.g_fx_reset_btn = QPushButton("Reset Global Filters")
 
+        self.g_fx_bw_blend_sl = self._make_pct_slider(0, 100, 100)
+        g_fx_bw_row, self.g_fx_bw_blend_lbl = self._slider_with_label(self.g_fx_bw_blend_sl, "%")
+        self.g_fx_sepia_blend_sl = self._make_pct_slider(0, 100, 100)
+        g_fx_sepia_row, self.g_fx_sepia_blend_lbl = self._slider_with_label(self.g_fx_sepia_blend_sl, "%")
+        self.g_fx_invert_blend_sl = self._make_pct_slider(0, 100, 100)
+        g_fx_invert_row, self.g_fx_invert_blend_lbl = self._slider_with_label(self.g_fx_invert_blend_sl, "%")
+        self.g_fx_colorize_blend_sl = self._make_pct_slider(0, 100, 100)
+        g_fx_colorize_row, self.g_fx_colorize_blend_lbl = self._slider_with_label(self.g_fx_colorize_blend_sl, "%")
+
         self.g_fx_bright_sl = self._make_pct_slider(-100, 100, 0)
         g_fx_b_row, self.g_fx_bright_lbl = self._slider_with_label(self.g_fx_bright_sl, "%")
         self.g_fx_contrast_sl = self._make_pct_slider(0, 300, 100)
@@ -489,8 +512,10 @@ class SurfaceEditorWidget(QWidget):
         self.g_fx_gain_sl = self._make_pct_slider(0, 300, 100)
         g_fx_gn_row, self.g_fx_gain_lbl = self._slider_with_label(self.g_fx_gain_sl, "%")
 
-        g_fx_layout.addRow(self._hbox(self.g_fx_bw_chk, self.g_fx_sepia_chk))
-        g_fx_layout.addRow(self._hbox(self.g_fx_invert_chk, self.g_fx_colorize_chk))
+        g_fx_layout.addRow(self.g_fx_bw_chk, g_fx_bw_row)
+        g_fx_layout.addRow(self.g_fx_sepia_chk, g_fx_sepia_row)
+        g_fx_layout.addRow(self.g_fx_invert_chk, g_fx_invert_row)
+        g_fx_layout.addRow(self.g_fx_colorize_chk, g_fx_colorize_row)
         g_fx_layout.addRow("Tint / Reset:", self._hbox(self.g_fx_colorize_btn, self.g_fx_reset_btn))
         g_fx_layout.addRow("Global Brightness:", g_fx_b_row)
         g_fx_layout.addRow("Global Contrast:", g_fx_c_row)
@@ -652,6 +677,15 @@ class SurfaceEditorWidget(QWidget):
         self.fx_colorize_btn.setStyleSheet(f"background-color: {self._fx_colorize_hex}; color: #000000;")
         self.fx_reset_btn = QPushButton("Reset Filters")
 
+        self.fx_bw_blend_sl = self._make_pct_slider(0, 100, 100)
+        fx_bw_row, self.fx_bw_blend_lbl = self._slider_with_label(self.fx_bw_blend_sl, "%")
+        self.fx_sepia_blend_sl = self._make_pct_slider(0, 100, 100)
+        fx_sepia_row, self.fx_sepia_blend_lbl = self._slider_with_label(self.fx_sepia_blend_sl, "%")
+        self.fx_invert_blend_sl = self._make_pct_slider(0, 100, 100)
+        fx_invert_row, self.fx_invert_blend_lbl = self._slider_with_label(self.fx_invert_blend_sl, "%")
+        self.fx_colorize_blend_sl = self._make_pct_slider(0, 100, 100)
+        fx_colorize_row, self.fx_colorize_blend_lbl = self._slider_with_label(self.fx_colorize_blend_sl, "%")
+
         self.fx_bright_sl = self._make_pct_slider(-100, 100, 0)
         fx_b_row, self.fx_bright_lbl = self._slider_with_label(self.fx_bright_sl, "%")
         self.fx_contrast_sl = self._make_pct_slider(0, 300, 100)
@@ -662,8 +696,10 @@ class SurfaceEditorWidget(QWidget):
         self.fx_gain_sl = self._make_pct_slider(0, 300, 100)
         fx_gn_row, self.fx_gain_lbl = self._slider_with_label(self.fx_gain_sl, "%")
 
-        fx_layout.addRow(self._hbox(self.fx_bw_chk, self.fx_sepia_chk))
-        fx_layout.addRow(self._hbox(self.fx_invert_chk, self.fx_colorize_chk))
+        fx_layout.addRow(self.fx_bw_chk, fx_bw_row)
+        fx_layout.addRow(self.fx_sepia_chk, fx_sepia_row)
+        fx_layout.addRow(self.fx_invert_chk, fx_invert_row)
+        fx_layout.addRow(self.fx_colorize_chk, fx_colorize_row)
         fx_layout.addRow("Tint / Reset:", self._hbox(self.fx_colorize_btn, self.fx_reset_btn))
         fx_layout.addRow("Brightness:", fx_b_row)
         fx_layout.addRow("Contrast:", fx_c_row)
@@ -676,6 +712,8 @@ class SurfaceEditorWidget(QWidget):
 
         # Signals
         self.surface_combo.currentIndexChanged.connect(self._on_surface_selected)
+        if self.surface_combo.lineEdit() is not None:
+            self.surface_combo.lineEdit().editingFinished.connect(self._rename_surface_inline)
         self.display_combo.currentIndexChanged.connect(self._on_display_combo_changed)
         self.refresh_disp_btn.clicked.connect(self.refresh_displays)
         self.blackout_disp_btn.toggled.connect(self.blackout_display_toggled.emit)
@@ -729,6 +767,19 @@ class SurfaceEditorWidget(QWidget):
             gfx_chk.toggled.connect(self._apply_global_filters)
         for gfx_sl in (self.g_fx_bright_sl, self.g_fx_contrast_sl, self.g_fx_gamma_sl, self.g_fx_gain_sl):
             gfx_sl.valueChanged.connect(self._apply_global_filters)
+        for gfx_bsl, gfx_bchk in (
+            (self.g_fx_bw_blend_sl, self.g_fx_bw_chk),
+            (self.g_fx_sepia_blend_sl, self.g_fx_sepia_chk),
+            (self.g_fx_invert_blend_sl, self.g_fx_invert_chk),
+            (self.g_fx_colorize_blend_sl, self.g_fx_colorize_chk),
+        ):
+            def _on_g_blend(val: int, ck=gfx_bchk) -> None:
+                if not self._updating and val > 0 and not ck.isChecked():
+                    ck.blockSignals(True)
+                    ck.setChecked(True)
+                    ck.blockSignals(False)
+                self._apply_global_filters()
+            gfx_bsl.valueChanged.connect(_on_g_blend)
         self.g_fx_colorize_btn.clicked.connect(self._pick_global_colorize_tint)
         self.g_fx_reset_btn.clicked.connect(self._reset_global_filters)
         self.bypass_global_chk.toggled.connect(self._on_cue_props_changed)
@@ -751,6 +802,19 @@ class SurfaceEditorWidget(QWidget):
             fx_chk.toggled.connect(self._on_cue_props_changed)
         for fx_sl in (self.fx_bright_sl, self.fx_contrast_sl, self.fx_gamma_sl, self.fx_gain_sl):
             fx_sl.valueChanged.connect(self._on_cue_props_changed)
+        for fx_bsl, fx_bchk in (
+            (self.fx_bw_blend_sl, self.fx_bw_chk),
+            (self.fx_sepia_blend_sl, self.fx_sepia_chk),
+            (self.fx_invert_blend_sl, self.fx_invert_chk),
+            (self.fx_colorize_blend_sl, self.fx_colorize_chk),
+        ):
+            def _on_fx_blend(val: int, ck=fx_bchk) -> None:
+                if not self._updating and val > 0 and not ck.isChecked():
+                    ck.blockSignals(True)
+                    ck.setChecked(True)
+                    ck.blockSignals(False)
+                self._on_cue_props_changed()
+            fx_bsl.valueChanged.connect(_on_fx_blend)
         self.fx_colorize_btn.clicked.connect(self._pick_colorize_tint)
         self.fx_reset_btn.clicked.connect(self._reset_color_filters)
 
@@ -895,6 +959,10 @@ class SurfaceEditorWidget(QWidget):
             self.fx_contrast_sl.setValue(max(0, min(300, int(round(float(cfx.get("contrast", 1.0)) * 100)))))
             self.fx_gamma_sl.setValue(max(20, min(300, int(round(float(cfx.get("gamma", 1.0)) * 100)))))
             self.fx_gain_sl.setValue(max(0, min(300, int(round(float(cfx.get("gain", 1.0)) * 100)))))
+            self.fx_bw_blend_sl.setValue(max(0, min(100, int(round(float(cfx.get("bw_blend", 1.0)) * 100)))))
+            self.fx_sepia_blend_sl.setValue(max(0, min(100, int(round(float(cfx.get("sepia_blend", 1.0)) * 100)))))
+            self.fx_invert_blend_sl.setValue(max(0, min(100, int(round(float(cfx.get("invert_blend", 1.0)) * 100)))))
+            self.fx_colorize_blend_sl.setValue(max(0, min(100, int(round(float(cfx.get("colorize_blend", 1.0)) * 100)))))
             self._sync_filter_labels()
 
             if is_text:
@@ -949,6 +1017,27 @@ class SurfaceEditorWidget(QWidget):
                 lbl.setText(f"{sl.value()}%")
         finally:
             self._updating = False
+
+    def _rename_surface_inline(self) -> None:
+        if not self._show:
+            return
+        idx = self.surface_combo.currentIndex()
+        if idx < 0:
+            return
+        sid = self.surface_combo.itemData(idx)
+        surf = next((s for s in self._show.surfaces if s.id == sid), None)
+        if surf is None:
+            return
+        raw = self.surface_combo.currentText().strip()
+        suffix = f" ({surf.grid_rows}x{surf.grid_cols})"
+        cleaned = raw[:-len(suffix)].strip() if raw.endswith(suffix) else raw
+        if not cleaned or cleaned == surf.name:
+            self.surface_combo.setEditText(f"{surf.name}{suffix}")
+            return
+        surf.name = cleaned
+        self.surface_combo.setItemText(idx, f"{surf.name}{suffix}")
+        self.surface_combo.setEditText(f"{surf.name}{suffix}")
+        self.show_modified.emit()
 
     def _on_display_combo_changed(self) -> None:
         if self._updating:
@@ -1095,6 +1184,10 @@ class SurfaceEditorWidget(QWidget):
         self.fx_contrast_lbl.setText(f"{self.fx_contrast_sl.value()}%")
         self.fx_gamma_lbl.setText(f"{self.fx_gamma_sl.value() / 100.0:.2f}")
         self.fx_gain_lbl.setText(f"{self.fx_gain_sl.value()}%")
+        self.fx_bw_blend_lbl.setText(f"{self.fx_bw_blend_sl.value()}%")
+        self.fx_sepia_blend_lbl.setText(f"{self.fx_sepia_blend_sl.value()}%")
+        self.fx_invert_blend_lbl.setText(f"{self.fx_invert_blend_sl.value()}%")
+        self.fx_colorize_blend_lbl.setText(f"{self.fx_colorize_blend_sl.value()}%")
 
     def _pick_colorize_tint(self) -> None:
         prev_hex = self._fx_colorize_hex
@@ -1132,6 +1225,10 @@ class SurfaceEditorWidget(QWidget):
             self.fx_contrast_sl.setValue(100)
             self.fx_gamma_sl.setValue(100)
             self.fx_gain_sl.setValue(100)
+            self.fx_bw_blend_sl.setValue(100)
+            self.fx_sepia_blend_sl.setValue(100)
+            self.fx_invert_blend_sl.setValue(100)
+            self.fx_colorize_blend_sl.setValue(100)
         finally:
             self._updating = False
         self._on_cue_props_changed()
@@ -1278,6 +1375,10 @@ class SurfaceEditorWidget(QWidget):
             self.g_fx_contrast_sl.setValue(max(0, min(300, int(round(float(gfx.get("contrast", 1.0)) * 100)))))
             self.g_fx_gamma_sl.setValue(max(20, min(300, int(round(float(gfx.get("gamma", 1.0)) * 100)))))
             self.g_fx_gain_sl.setValue(max(0, min(300, int(round(float(gfx.get("gain", 1.0)) * 100)))))
+            self.g_fx_bw_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("bw_blend", 1.0)) * 100)))))
+            self.g_fx_sepia_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("sepia_blend", 1.0)) * 100)))))
+            self.g_fx_invert_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("invert_blend", 1.0)) * 100)))))
+            self.g_fx_colorize_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("colorize_blend", 1.0)) * 100)))))
             self._sync_global_filter_labels()
         finally:
             self._updating = False
@@ -1287,6 +1388,10 @@ class SurfaceEditorWidget(QWidget):
         self.g_fx_contrast_lbl.setText(f"{self.g_fx_contrast_sl.value()}%")
         self.g_fx_gamma_lbl.setText(f"{self.g_fx_gamma_sl.value() / 100.0:.2f}")
         self.g_fx_gain_lbl.setText(f"{self.g_fx_gain_sl.value()}%")
+        self.g_fx_bw_blend_lbl.setText(f"{self.g_fx_bw_blend_sl.value()}%")
+        self.g_fx_sepia_blend_lbl.setText(f"{self.g_fx_sepia_blend_sl.value()}%")
+        self.g_fx_invert_blend_lbl.setText(f"{self.g_fx_invert_blend_sl.value()}%")
+        self.g_fx_colorize_blend_lbl.setText(f"{self.g_fx_colorize_blend_sl.value()}%")
 
     def _pick_global_colorize_tint(self) -> None:
         prev_hex = self._g_fx_colorize_hex
@@ -1324,6 +1429,10 @@ class SurfaceEditorWidget(QWidget):
             self.g_fx_contrast_sl.setValue(100)
             self.g_fx_gamma_sl.setValue(100)
             self.g_fx_gain_sl.setValue(100)
+            self.g_fx_bw_blend_sl.setValue(100)
+            self.g_fx_sepia_blend_sl.setValue(100)
+            self.g_fx_invert_blend_sl.setValue(100)
+            self.g_fx_colorize_blend_sl.setValue(100)
         finally:
             self._updating = False
         self._apply_global_filters()
@@ -1342,6 +1451,10 @@ class SurfaceEditorWidget(QWidget):
             "contrast": self.g_fx_contrast_sl.value() / 100.0,
             "gamma": self.g_fx_gamma_sl.value() / 100.0,
             "gain": self.g_fx_gain_sl.value() / 100.0,
+            "bw_blend": self.g_fx_bw_blend_sl.value() / 100.0,
+            "sepia_blend": self.g_fx_sepia_blend_sl.value() / 100.0,
+            "invert_blend": self.g_fx_invert_blend_sl.value() / 100.0,
+            "colorize_blend": self.g_fx_colorize_blend_sl.value() / 100.0,
         }
         self._refresh_preview_cue()
         self.show_modified.emit()
@@ -1405,6 +1518,10 @@ class SurfaceEditorWidget(QWidget):
                 "contrast": self.fx_contrast_sl.value() / 100.0,
                 "gamma": self.fx_gamma_sl.value() / 100.0,
                 "gain": self.fx_gain_sl.value() / 100.0,
+                "bw_blend": self.fx_bw_blend_sl.value() / 100.0,
+                "sepia_blend": self.fx_sepia_blend_sl.value() / 100.0,
+                "invert_blend": self.fx_invert_blend_sl.value() / 100.0,
+                "colorize_blend": self.fx_colorize_blend_sl.value() / 100.0,
             }
 
         if isinstance(self._cue, TextCue):
@@ -1433,6 +1550,10 @@ class SurfaceEditorWidget(QWidget):
             self.g_fx_contrast_sl.setValue(max(0, min(300, int(round(float(gfx.get("contrast", 1.0)) * 100)))))
             self.g_fx_gamma_sl.setValue(max(20, min(300, int(round(float(gfx.get("gamma", 1.0)) * 100)))))
             self.g_fx_gain_sl.setValue(max(0, min(300, int(round(float(gfx.get("gain", 1.0)) * 100)))))
+            self.g_fx_bw_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("bw_blend", 1.0)) * 100)))))
+            self.g_fx_sepia_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("sepia_blend", 1.0)) * 100)))))
+            self.g_fx_invert_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("invert_blend", 1.0)) * 100)))))
+            self.g_fx_colorize_blend_sl.setValue(max(0, min(100, int(round(float(gfx.get("colorize_blend", 1.0)) * 100)))))
             self._sync_global_filter_labels()
         finally:
             self._updating = False
@@ -1442,6 +1563,10 @@ class SurfaceEditorWidget(QWidget):
         self.g_fx_contrast_lbl.setText(f"{self.g_fx_contrast_sl.value()}%")
         self.g_fx_gamma_lbl.setText(f"{self.g_fx_gamma_sl.value() / 100.0:.2f}")
         self.g_fx_gain_lbl.setText(f"{self.g_fx_gain_sl.value()}%")
+        self.g_fx_bw_blend_lbl.setText(f"{self.g_fx_bw_blend_sl.value()}%")
+        self.g_fx_sepia_blend_lbl.setText(f"{self.g_fx_sepia_blend_sl.value()}%")
+        self.g_fx_invert_blend_lbl.setText(f"{self.g_fx_invert_blend_sl.value()}%")
+        self.g_fx_colorize_blend_lbl.setText(f"{self.g_fx_colorize_blend_sl.value()}%")
 
     def _pick_global_colorize_tint(self) -> None:
         prev_hex = self._g_fx_colorize_hex
@@ -1479,6 +1604,10 @@ class SurfaceEditorWidget(QWidget):
             self.g_fx_contrast_sl.setValue(100)
             self.g_fx_gamma_sl.setValue(100)
             self.g_fx_gain_sl.setValue(100)
+            self.g_fx_bw_blend_sl.setValue(100)
+            self.g_fx_sepia_blend_sl.setValue(100)
+            self.g_fx_invert_blend_sl.setValue(100)
+            self.g_fx_colorize_blend_sl.setValue(100)
         finally:
             self._updating = False
         self._apply_global_filters()
@@ -1497,6 +1626,10 @@ class SurfaceEditorWidget(QWidget):
             "contrast": self.g_fx_contrast_sl.value() / 100.0,
             "gamma": self.g_fx_gamma_sl.value() / 100.0,
             "gain": self.g_fx_gain_sl.value() / 100.0,
+            "bw_blend": self.g_fx_bw_blend_sl.value() / 100.0,
+            "sepia_blend": self.g_fx_sepia_blend_sl.value() / 100.0,
+            "invert_blend": self.g_fx_invert_blend_sl.value() / 100.0,
+            "colorize_blend": self.g_fx_colorize_blend_sl.value() / 100.0,
         }
         self._refresh_preview_cue()
         self.show_modified.emit()

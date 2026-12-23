@@ -199,6 +199,10 @@ def default_color_fx() -> dict[str, Any]:
         "contrast": 1.0,
         "gamma": 1.0,
         "gain": 1.0,
+        "bw_blend": 1.0,
+        "sepia_blend": 1.0,
+        "invert_blend": 1.0,
+        "colorize_blend": 1.0,
     }
 
 

@@ -169,6 +169,9 @@ class _AssignCardDialog(QDialog):
 
         self.cue_combo = QComboBox()
         self.cue_combo.setEditable(True)
+        self.cue_combo.setToolTip("Select a cue from the list or type a cue number directly")
+        if self.cue_combo.lineEdit() is not None:
+            self.cue_combo.lineEdit().setPlaceholderText("Type cue # or pick from list")
         self.cue_combo.addItem("", "")
         for cue in cues:
             num = str(cue.number or "").strip()
@@ -184,6 +187,9 @@ class _AssignCardDialog(QDialog):
             else:
                 self.cue_combo.setEditText(current_number)
 
+        cue_hint = QLabel("Select a cue from the list or type a cue number directly.")
+        cue_hint.setStyleSheet("color: #9aa0a6; font-size: 11px;")
+
         self.label_edit = QLineEdit(current_label)
         self.label_edit.setPlaceholderText("Optional custom label")
 
@@ -198,6 +204,7 @@ class _AssignCardDialog(QDialog):
         self._update_color_preview()
 
         form.addRow("Cue Number:", self.cue_combo)
+        form.addRow("", cue_hint)
         form.addRow("Label:", self.label_edit)
         form.addRow("Color:", color_row)
         layout.addLayout(form)
@@ -253,6 +260,7 @@ class CardsInspectorWidget(QWidget):
     """Inspector tab with a customizable grid of clickable cue trigger cards."""
 
     modified = Signal()
+    missing_cue_clicked = Signal(str)
 
     def __init__(
         self,
@@ -434,6 +442,10 @@ class CardsInspectorWidget(QWidget):
         for btn in self._buttons.values():
             btn.setFixedSize(side, side)
 
+    def refresh_cards(self) -> None:
+        for (r, c), btn in self._buttons.items():
+            self._update_button_display(btn, r, c)
+
     def _update_button_display(self, btn: QPushButton, row: int, col: int) -> None:
         lbl = self._labels.get((row, col))
         slot = self._slot_map().get((row, col))
@@ -521,8 +533,12 @@ class CardsInspectorWidget(QWidget):
 
         cue = self._find_cue_by_number(cue_number)
         if cue is None:
-            self.status_label.setText(f"Cue {cue_number} not found.")
+            msg = f"Card broken: Cue '{cue_number}' not found."
+            self.status_label.setText(msg)
+            self.status_label.setStyleSheet("color: #f28b82; font-weight: 600;")
+            self.missing_cue_clicked.emit(cue_number)
             return
+        self.status_label.setStyleSheet("")
         if self._on_trigger_cue is not None:
             self._on_trigger_cue(cue.id)
         self.status_label.setText(f"Triggered Q{cue.number} {cue.name}".strip())

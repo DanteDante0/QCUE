@@ -1243,7 +1243,7 @@ class AudioInspectorWidget(QWidget):
         self.bus_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.bus_combo.setMinimumWidth(110)
         self.bus_combo.setToolTip(
-            "Primary output bus for this cue. Map buses to hardware outputs & per-bus send sliders in the 'Sends & Routing' tab."
+            "Primary output bus for this cue. Map buses to hardware outputs & per-bus send sliders in the 'Routing' tab."
         )
         self.rate_spin = QDoubleSpinBox()
         self.rate_spin.setRange(0.25, 4.0)
@@ -1517,7 +1517,7 @@ class AudioInspectorWidget(QWidget):
         routing_main.addWidget(self.routing_group)
         routing_main.addStretch(1)
         routing_scroll.setWidget(routing_inner)
-        self.dsp_tabs.addTab(routing_scroll, "Sends & Routing")
+        self.dsp_tabs.addTab(routing_scroll, "Routing")
 
         root.addWidget(self.dsp_tabs, 2)
 
@@ -1755,16 +1755,18 @@ class AudioInspectorWidget(QWidget):
             delay_spin.setValue(int(delay_cfg.get("delay_ms", 0) or 0))
             delay_spin.setSuffix(" ms")
             delay_spin.setFixedWidth(74)
-            delay_spin.setEnabled(delay_chk.isChecked())
             delay_chk.toggled.connect(
-                lambda chk, bn=bname, sp=delay_spin: (
-                    sp.setEnabled(chk),
-                    self._on_bus_delay_changed(bn, chk, sp.value()),
-                )
+                lambda chk, bn=bname, sp=delay_spin: self._on_bus_delay_changed(bn, chk, sp.value())
             )
-            delay_spin.valueChanged.connect(
-                lambda val, bn=bname, ck=delay_chk: self._on_bus_delay_changed(bn, ck.isChecked(), val)
-            )
+
+            def _on_spin_changed(val: int, bn: str = bname, ck: QPushButton = delay_chk) -> None:
+                if val > 0 and not ck.isChecked():
+                    ck.blockSignals(True)
+                    ck.setChecked(True)
+                    ck.blockSignals(False)
+                self._on_bus_delay_changed(bn, ck.isChecked(), val)
+
+            delay_spin.valueChanged.connect(_on_spin_changed)
 
             row_w = QWidget()
             row_l = QHBoxLayout(row_w)
