@@ -44,14 +44,14 @@
           "label": "Channel 1 Fader",
           "address": "/ch/01/mix/fader",
           "args": "0.75",
-          "tip": "Change '01' to your channel (01–32). Use the slider below to set level in dB (0 dB = 0.75).",
+          "tip": "Change '01' to your channel (01–32). Use the slider above to set level in dB (0 dB = 0.75).",
           "arg_slider": "x32_fader"
         },
         {
           "label": "Main LR Fader",
           "address": "/main/st/mix/fader",
           "args": "0.75",
-          "tip": "Main stereo output fader. Use the slider below to set level in dB (0 dB = 0.75).",
+          "tip": "Main stereo output fader. Use the slider above to set level in dB (0 dB = 0.75).",
           "arg_slider": "x32_fader"
         },
         {
@@ -91,14 +91,14 @@
           "label": "Channel 1 Fader (dB)",
           "address": "/ch/1/fdr",
           "args": "0.0",
-          "tip": "Change '1' to your channel (1–40). Use the slider below to set level in dB.",
+          "tip": "Change '1' to your channel (1–40). Use the slider above to set level in dB.",
           "arg_slider": "db"
         },
         {
           "label": "Main 1 Fader (dB)",
           "address": "/main/1/fdr",
           "args": "0.0",
-          "tip": "Change '1' to your main bus (1–4). Use the slider below to set level in dB.",
+          "tip": "Change '1' to your main bus (1–4). Use the slider above to set level in dB.",
           "arg_slider": "db"
         },
         {
@@ -463,7 +463,7 @@
           "address": "/Page1/Fader201",
           "args": "100",
           "arg_slider": "pct100",
-          "tip": "Change Page/Fader number as needed. Use the slider below (0–100%)."
+          "tip": "Change Page/Fader number as needed. Use the slider above (0–100%)."
         }
       ]
     },
@@ -599,14 +599,14 @@
           "address": "/composition/layers/1/video/opacity",
           "args": "1.0",
           "arg_slider": "unit",
-          "tip": "Replace \"1\" with layer number. Use the slider below (0–100%)."
+          "tip": "Replace \"1\" with layer number. Use the slider above (0–100%)."
         },
         {
           "label": "Composition Master (0-1)",
           "address": "/composition/master",
           "args": "1.0",
           "arg_slider": "unit",
-          "tip": "Master output opacity for the whole composition. Use the slider below (0–100%)."
+          "tip": "Master output opacity for the whole composition. Use the slider above (0–100%)."
         },
         {
           "label": "BPM Tap",

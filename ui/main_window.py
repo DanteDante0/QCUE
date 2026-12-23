@@ -1479,7 +1479,8 @@ class ShowCueMainWindow(QMainWindow):
         cue_box = QFrame()
         cue_box.setObjectName("oscCard")
         cue_box.setStyleSheet(card_style)
-        cue_box.setMaximumHeight(280)
+        cue_box.setMinimumHeight(250)
+        cue_box.setMaximumHeight(380)
         cue_outer = QVBoxLayout(cue_box)
         cue_outer.setContentsMargins(16, 14, 16, 16)
         cue_outer.setSpacing(12)
@@ -1511,6 +1512,7 @@ class ShowCueMainWindow(QMainWindow):
 
         self._o_slider_mode: str = ""
         self.o_arg_slider_row = QWidget()
+        self.o_arg_slider_row.setStyleSheet("background: transparent; border: none;")
         sl_l = QHBoxLayout(self.o_arg_slider_row)
         sl_l.setContentsMargins(0, 0, 0, 0)
         sl_l.setSpacing(8)
@@ -1526,7 +1528,7 @@ class ShowCueMainWindow(QMainWindow):
 
         self.o_tpl_hint = QLabel("")
         self.o_tpl_hint.setWordWrap(True)
-        self.o_tpl_hint.setStyleSheet("color: #9aa0a6; font-size: 11px; border: none; background: transparent;")
+        self.o_tpl_hint.setStyleSheet("color: #9aa0a6; font-size: 13px; border: none; background: transparent;")
         self.o_tpl_hint.setVisible(False)
 
         layout.addRow(_lbl("OSC Patch:"), self.o_patch_combo)
@@ -1547,7 +1549,8 @@ class ShowCueMainWindow(QMainWindow):
         patches_box = QFrame()
         patches_box.setObjectName("oscCard")
         patches_box.setStyleSheet(card_style)
-        patches_box.setMaximumHeight(280)
+        patches_box.setMinimumHeight(250)
+        patches_box.setMaximumHeight(380)
         patches_outer = QVBoxLayout(patches_box)
         patches_outer.setContentsMargins(16, 14, 16, 16)
         patches_outer.setSpacing(12)
@@ -1674,8 +1677,53 @@ class ShowCueMainWindow(QMainWindow):
                     self.o_template_combo.addItem(str(tpl.get("label") or tpl.get("address")), tpl)
         self.o_template_combo.blockSignals(False)
 
+    def _sync_osc_template_from_address(self) -> None:
+        if not hasattr(self, "o_template_combo"):
+            return
+        import re
+        addr = self.o_addr_edit.text().strip()
+        best_idx = 0
+        best_tpl = None
+        # 1. Exact match
+        for i in range(self.o_template_combo.count()):
+            tpl = self.o_template_combo.itemData(i)
+            if isinstance(tpl, dict) and str(tpl.get("address") or "").strip() == addr:
+                best_idx, best_tpl = i, tpl
+                break
+        # 2. Numeric-wildcard match (e.g. /ch/05/mix/fader matches /ch/01/mix/fader)
+        if best_tpl is None and addr:
+            for i in range(self.o_template_combo.count()):
+                tpl = self.o_template_combo.itemData(i)
+                if not isinstance(tpl, dict):
+                    continue
+                t_addr = str(tpl.get("address") or "").strip()
+                if not t_addr or not re.search(r"\d+", t_addr):
+                    continue
+                pattern = "^" + re.sub(r"\d+", r"\\d+", re.escape(t_addr)) + "$"
+                if re.match(pattern, addr):
+                    best_idx, best_tpl = i, tpl
+                    break
+        self.o_template_combo.blockSignals(True)
+        self.o_template_combo.setCurrentIndex(best_idx)
+        self.o_template_combo.blockSignals(False)
+        if isinstance(best_tpl, dict):
+            tip = str(best_tpl.get("tip") or "").strip()
+            self.o_tpl_hint.setText(tip)
+            self.o_tpl_hint.setVisible(bool(tip))
+            self.o_addr_edit.setToolTip(tip)
+            self.o_args_edit.setToolTip(tip)
+            self._populate_arg_presets(best_tpl.get("arg_presets"))
+            self._configure_arg_slider(str(best_tpl.get("arg_slider") or ""))
+        else:
+            self.o_tpl_hint.setVisible(False)
+            self.o_addr_edit.setToolTip("")
+            self.o_args_edit.setToolTip("")
+            self._populate_arg_presets(None)
+            self._configure_arg_slider("")
+
     def _on_o_patch_changed(self, _text: str) -> None:
         self._refresh_osc_templates()
+        self._sync_osc_template_from_address()
         self._apply_osc_inspector()
 
     def _on_o_template_picked(self, idx: int) -> None:
@@ -2129,8 +2177,10 @@ class ShowCueMainWindow(QMainWindow):
                 patches = list((self.engine.show.settings.osc_patches or {"Main": {}}).keys())
                 if cue.osc_patch in patches:
                     self.o_patch_combo.setCurrentText(cue.osc_patch)
+                self._refresh_osc_templates()
                 self.o_addr_edit.setText(cue.osc_address)
                 self.o_args_edit.setText(cue.osc_args)
+                self._sync_osc_template_from_address()
             finally:
                 self._syncing_osc = False
             self.inspector_tabs.setCurrentWidget(self.osc_inspector)
