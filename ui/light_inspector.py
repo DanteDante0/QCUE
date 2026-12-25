@@ -345,6 +345,14 @@ class HSVColorWheel(QWidget):
         self._sat = max(0.0, min(1.0, sat))
         self.update()
 
+    def current_qcolor(self) -> QColor:
+        """Return the full-brightness color currently indicated by the wheel marker."""
+        return QColor.fromHsvF(
+            (float(self._hue) % 360.0) / 360.0,
+            max(0.0, min(1.0, float(self._sat))),
+            1.0,
+        )
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -849,6 +857,12 @@ class LightInspectorWidget(QWidget):
             "QPushButton:hover { background-color: #DC2626; border-color: #FF6961; }"
             "QPushButton:pressed { background-color: #991B1B; }"
         )
+        self.match_color_btn = QPushButton("Match\nColor")
+        self.match_color_btn.setCheckable(True)
+        self.match_color_btn.setChecked(True)
+        self.match_color_btn.setToolTip(
+            "Match recorded Light Cue Basics color to the currently selected color wheel color"
+        )
         self.update_cue_btn = QPushButton("Update Cue")
         self.update_cue_btn.setEnabled(False)
         self.update_cue_btn.setToolTip("Commit modified parameters to the currently selected Light Cue")
@@ -863,7 +877,11 @@ class LightInspectorWidget(QWidget):
         self.add_chase_step_btn.setToolTip("Add current active look as a step to the targeted Chase")
         rec_row.addWidget(self.add_chase_step_btn)
         wheel_col.addLayout(rec_row)
-        wheel_col.addWidget(self.record_cue_btn)
+        rec_btn_row = QHBoxLayout()
+        rec_btn_row.setSpacing(4)
+        rec_btn_row.addWidget(self.record_cue_btn, 1)
+        rec_btn_row.addWidget(self.match_color_btn)
+        wheel_col.addLayout(rec_btn_row)
         mid_layout.addLayout(wheel_col)
 
         sliders_scroll = QScrollArea()
@@ -1048,6 +1066,8 @@ class LightInspectorWidget(QWidget):
         self.invert_v_chk.toggled.connect(self._on_pad_invert_toggled)
         self._load_home_pan_tilt()
         self.record_cue_btn.clicked.connect(self._on_record_cue_clicked)
+        self.match_color_btn.toggled.connect(lambda _c: self._update_match_color_btn())
+        self._update_match_color_btn()
         self.update_cue_btn.clicked.connect(self._on_update_cue_clicked)
         self.label_edit.returnPressed.connect(self._add_patched_fixture)
         self.addr_spin.editingFinished.connect(self._on_addr_editing_finished)
@@ -2530,15 +2550,47 @@ class LightInspectorWidget(QWidget):
                 self._rgbwauv_sliders[idx].setValue(val)
         finally:
             self._updating_ui = False
+        self._update_match_color_btn()
         self._commit_controls_to_cue_and_live()
 
     def _sync_wheel_from_rgb(self, r: int, g: int, b: int) -> None:
         r_c, g_c, b_c = max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b))
         if r_c == 0 and g_c == 0 and b_c == 0:
             self.hsv_wheel.set_hs(0.0, 0.0)
+            self._update_match_color_btn()
             return
         h, s, _v, _a = QColor(r_c, g_c, b_c).getHsvF()
         self.hsv_wheel.set_hs(0.0 if h < 0.0 else h * 360.0, max(0.0, s))
+        self._update_match_color_btn()
+
+    def _update_match_color_btn(self) -> None:
+        if not hasattr(self, "match_color_btn"):
+            return
+        if not self.match_color_btn.isChecked():
+            self.match_color_btn.setStyleSheet(
+                "QPushButton { background-color: #161B17; color: #7C8880; border: 1px solid #2A322C; "
+                "border-radius: 4px; padding: 2px 6px; font-size: 10px; font-weight: 600; }"
+                "QPushButton:hover { background-color: #1D251F; color: #B8C4BC; }"
+            )
+            return
+        qc = self.hsv_wheel.current_qcolor()
+        bg_hex = qc.name()
+        is_light = qc.lightness() > 140
+        text_hex = "#111111" if is_light else "#FFFFFF"
+        border_hex = qc.darker(140).name() if is_light else qc.lighter(140).name()
+        hover_hex = qc.darker(110).name() if is_light else qc.lighter(115).name()
+        self.match_color_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {bg_hex}; color: {text_hex}; "
+            f"border: 1px solid {border_hex}; border-radius: 4px; padding: 2px 6px; "
+            f"font-size: 10px; font-weight: 700; }}"
+            f"QPushButton:hover {{ background-color: {hover_hex}; }}"
+        )
+
+    def matched_row_color(self) -> str | None:
+        """Return the currently shown wheel color as a hex string when Match Color is on."""
+        if not self.match_color_btn.isChecked():
+            return None
+        return self.hsv_wheel.current_qcolor().name()
 
     def _on_slider_edited(self) -> None:
         if self._updating_ui:
@@ -2708,7 +2760,12 @@ class LightInspectorWidget(QWidget):
             return
         states = self._snapshot_active_fixture_states()
         custom_name = self.record_name_edit.text().strip()
-        self.record_cue_requested.emit(states, 0, self.curve_combo.currentText(), custom_name)
+        fade_ms = (
+            max(0, int(self._show.settings.default_light_fade_ms))
+            if self._show is not None
+            else 1000
+        )
+        self.record_cue_requested.emit(states, fade_ms, self.curve_combo.currentText(), custom_name)
         self.record_name_edit.clear()
 
     def _on_update_cue_clicked(self) -> None:

@@ -164,6 +164,10 @@ class _AssignCardDialog(QDialog):
         self.setWindowTitle("Assign Card to Cue")
         self.setMinimumWidth(320)
         self._color = current_color.strip()
+        self._initial_number = current_number.strip()
+        self._user_edited_color = False
+        self._cue_colors: dict[str, str] = {}
+        self._cue_colors_lower: dict[str, str] = {}
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -178,6 +182,10 @@ class _AssignCardDialog(QDialog):
             num = str(cue.number or "").strip()
             if not num:
                 continue
+            row_col = str(getattr(cue, "row_color", "") or "").strip()
+            if row_col:
+                self._cue_colors[num] = row_col
+                self._cue_colors_lower[num.lower()] = row_col
             display = f"Q{num} — {cue.name}" if cue.name else f"Q{num}"
             self.cue_combo.addItem(display, num)
 
@@ -187,6 +195,9 @@ class _AssignCardDialog(QDialog):
                 self.cue_combo.setCurrentIndex(idx)
             else:
                 self.cue_combo.setEditText(current_number)
+
+        self.cue_combo.currentIndexChanged.connect(lambda _i: self._on_cue_changed())
+        self.cue_combo.editTextChanged.connect(lambda _t: self._on_cue_changed())
 
         cue_hint = QLabel("Select a cue from the list or type a cue number directly.")
         cue_hint.setStyleSheet("color: #9aa0a6; font-size: 11px;")
@@ -219,15 +230,35 @@ class _AssignCardDialog(QDialog):
 
         self._cleared = False
 
+    def _selected_cue_number(self) -> str:
+        idx = self.cue_combo.currentIndex()
+        data = self.cue_combo.itemData(idx)
+        text = self.cue_combo.currentText().strip()
+        if data and (text == self.cue_combo.itemText(idx) or not text):
+            return str(data).strip()
+        return text.lstrip("Qq").split("—", 1)[0].strip()
+
+    def _on_cue_changed(self) -> None:
+        if self._user_edited_color:
+            return
+        num = self._selected_cue_number()
+        if self._initial_number and num == self._initial_number:
+            return
+        matched = self._cue_colors.get(num) or self._cue_colors_lower.get(num.lower(), "")
+        self._color = matched
+        self._update_color_preview()
+
     def _pick_color(self) -> None:
         initial = QColor(self._color) if self._color else QColor("#2c3545")
         chosen = QColorDialog.getColor(initial, self, "Choose Card Color")
         if chosen.isValid():
             self._color = chosen.name()
+            self._user_edited_color = True
             self._update_color_preview()
 
     def _reset_color(self) -> None:
         self._color = ""
+        self._user_edited_color = True
         self._update_color_preview()
 
     def _update_color_preview(self) -> None:
@@ -247,13 +278,7 @@ class _AssignCardDialog(QDialog):
     def result_values(self) -> tuple[str, str, str]:
         if self._cleared:
             return "", "", ""
-        idx = self.cue_combo.currentIndex()
-        data = self.cue_combo.itemData(idx)
-        text = self.cue_combo.currentText().strip()
-        if data and (text == self.cue_combo.itemText(idx) or not text):
-            cue_number = str(data).strip()
-        else:
-            cue_number = text.lstrip("Qq").split("—", 1)[0].strip()
+        cue_number = self._selected_cue_number()
         return cue_number, self.label_edit.text().strip(), self._color
 
 
