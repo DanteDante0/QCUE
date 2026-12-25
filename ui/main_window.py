@@ -1083,9 +1083,9 @@ class ShowCueMainWindow(QMainWindow):
         self.toggle_inspector_btn.setToolTip("Quick hide/show bottom inspector panel")
         self.toggle_inspector_btn.toggled.connect(self._toggle_inspector_panel)
         bar_h = self.toggle_inspector_btn.sizeHint().height()
-        self.spacebar_led.setFixedHeight(bar_h)
+        self.spacebar_led.setFixedSize(165, bar_h)
         self.spacebar_led.setAlignment(Qt.AlignCenter)
-        self.artnet_led.setFixedHeight(bar_h)
+        self.artnet_led.setFixedSize(180, bar_h)
         self.artnet_led.setAlignment(Qt.AlignCenter)
 
         tb_row1.setAlignment(Qt.AlignBottom)
