@@ -568,6 +568,7 @@ class CueTableView(QTableView):
     ungroup_selected_requested = Signal()
     remove_from_group_requested = Signal()
     toggle_group_expanded_requested = Signal(str)  # group_cue_id
+    add_to_cards_requested = Signal()
     retarget_cue_requested = Signal(str, str)  # interactive_cue_id, target_cue_id
 
     INTERNAL_ROW_MIME = "application/x-showcue-row"
@@ -916,6 +917,12 @@ class CueTableView(QTableView):
         elif isinstance(cue, BaseCue) and self._engine.show.parent_group_of(cue.id) is not None:
             act_rem = menu.addAction("Remove from Group")
             act_rem.triggered.connect(self.remove_from_group_requested.emit)
+        if cue is not None or self.selectionModel().hasSelection():
+            menu.addSeparator()
+            selected_rows = self.selectionModel().selectedRows()
+            card_lbl = "Add Selected to Card(s)" if len(selected_rows) > 1 else "Add to Card"
+            act_card = menu.addAction(card_lbl)
+            act_card.triggered.connect(self.add_to_cards_requested.emit)
         menu.exec(self.viewport().mapToGlobal(pos))
 
     def edit(self, index: QModelIndex, trigger: QAbstractItemView.EditTrigger, event) -> bool:
