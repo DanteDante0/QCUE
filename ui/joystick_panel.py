@@ -1191,16 +1191,19 @@ class JoystickPanelWidget(QWidget):
             for code, lbl in COMMON_INPUT_CODES:
                 in_combo.addItem(lbl, code)
             cur_code = str(m.get("input_code") or "")
-            idx = in_combo.findData(cur_code)
+            idx = in_combo.findData(cur_code) if cur_code else -1
             if idx >= 0:
                 in_combo.setCurrentIndex(idx)
             else:
                 in_combo.setEditText(cur_code)
+            if in_combo.lineEdit() is not None:
+                in_combo.lineEdit().setPlaceholderText("Select input…")
             in_combo.currentIndexChanged.connect(lambda _i, row=r: self._save_mappings_from_table(row))
             in_combo.editTextChanged.connect(lambda _t, row=r: self._save_mappings_from_table(row))
             self.map_table.setCellWidget(r, 0, in_combo)
 
             target_combo = QComboBox()
+            target_combo.addItem("(None / Unassigned)", ("none", "", ""))
             for pk, plbl, _pv in dmx_params:
                 target_combo.addItem(f"DMX: {plbl}", ("param", pk, plbl))
             cur_action = str(m.get("action") or "")
@@ -1210,19 +1213,20 @@ class JoystickPanelWidget(QWidget):
                 target_combo.addItem(f"DMX: {plbl}", ("param", cur_pk, plbl))
             for u_id, u_lbl in UTILITY_TARGETS:
                 target_combo.addItem(u_lbl, ("util", u_id, ""))
-            if cur_action and cur_action != "param" and not any(u_id == cur_action for u_id, _l in UTILITY_TARGETS):
+            if cur_action and cur_action != "param" and cur_action != "none" and not any(u_id == cur_action for u_id, _l in UTILITY_TARGETS):
                 target_combo.addItem(f"★ {cur_action}", ("util", cur_action, str(m.get("param", ""))))
 
-            matched_i = -1
-            for i in range(target_combo.count()):
-                kind, key_or_act, _lbl = target_combo.itemData(i)
-                if cur_action == "param" and kind == "param" and key_or_act == cur_pk:
-                    matched_i = i
-                    break
-                if cur_action != "param" and kind == "util" and key_or_act == cur_action:
-                    matched_i = i
-                    break
-            target_combo.setCurrentIndex(max(0, matched_i))
+            matched_i = 0
+            if cur_action and cur_action != "none":
+                for i in range(target_combo.count()):
+                    kind, key_or_act, _lbl = target_combo.itemData(i)
+                    if cur_action == "param" and kind == "param" and key_or_act == cur_pk:
+                        matched_i = i
+                        break
+                    if cur_action != "param" and kind == "util" and key_or_act == cur_action:
+                        matched_i = i
+                        break
+            target_combo.setCurrentIndex(matched_i)
             target_combo.currentIndexChanged.connect(lambda _i, row=r: self._on_mapping_target_changed(row))
             self.map_table.setCellWidget(r, 1, target_combo)
 
@@ -1386,10 +1390,20 @@ class JoystickPanelWidget(QWidget):
                 if code.startswith("hat:")
                 else ("axis_btn" if code.endswith("+") else ("axis" if code.startswith("axis:") else "button"))
             )
-            tgt_data = tgt_c.currentData() or ("util", "joystick_override", "")
+            tgt_data = tgt_c.currentData() or ("none", "", "")
             kind, key_or_act, plbl = tgt_data
             prev_m = prev_mappings[r] if r < len(prev_mappings) and isinstance(prev_mappings[r], dict) else {}
-            if kind == "param":
+            if kind == "none":
+                out.append(
+                    {
+                        "input_type": itype,
+                        "input_code": code,
+                        "input_label": self._joy.friendly_input_label(code) if code else "",
+                        "action": "",
+                        "param": "",
+                    }
+                )
+            elif kind == "param":
                 if isinstance(mode_w, QPushButton):
                     mode = "slider" if mode_w.isChecked() else "value"
                 else:
@@ -1473,19 +1487,30 @@ class JoystickPanelWidget(QWidget):
                 if itype == "axis" and mappings[row].get("action") == "param":
                     mappings[row]["mode"] = "slider"
             else:
-                cap = self._captured_param or ("dimmer", "Dimmer", 255)
-                mappings.append(
-                    {
-                        "input_type": itype,
-                        "input_code": code,
-                        "input_label": label,
-                        "action": "param",
-                        "param_key": cap[0],
-                        "param_label": cap[1],
-                        "mode": "slider" if itype == "axis" else "value",
-                        "value": cap[2],
-                    }
-                )
+                if self._captured_param is not None:
+                    cap = self._captured_param
+                    mappings.append(
+                        {
+                            "input_type": itype,
+                            "input_code": code,
+                            "input_label": label,
+                            "action": "param",
+                            "param_key": cap[0],
+                            "param_label": cap[1],
+                            "mode": "slider" if itype == "axis" else "value",
+                            "value": cap[2],
+                        }
+                    )
+                else:
+                    mappings.append(
+                        {
+                            "input_type": itype,
+                            "input_code": code,
+                            "input_label": label,
+                            "action": "",
+                            "param": "",
+                        }
+                    )
             slot["mappings"] = mappings
             self._syncing = True
             self._rebuild_mappings_table(slot)
@@ -1498,20 +1523,13 @@ class JoystickPanelWidget(QWidget):
         slot = self._current_slot()
         if slot is None:
             return
-        cap = self._captured_param
-        if cap is None:
-            dmx_params = self._slot_dmx_params(slot)
-            cap = dmx_params[0] if dmx_params else ("dimmer", "Dimmer", 255)
         slot.setdefault("mappings", []).append(
             {
                 "input_type": "button",
-                "input_code": "btn:0",
-                "input_label": self._joy.friendly_input_label("btn:0"),
-                "action": "param",
-                "param_key": cap[0],
-                "param_label": cap[1],
-                "mode": "value",
-                "value": cap[2],
+                "input_code": "",
+                "input_label": "",
+                "action": "",
+                "param": "",
             }
         )
         self._syncing = True

@@ -222,6 +222,10 @@ class JoystickFollowspotTests(unittest.TestCase):
 
         profs = load_joystick_profiles()
         self.assertGreaterEqual(len(profs), 3)
+        for p in profs:
+            if p["id"] in ("xbox_followspot_std", "dualsense_followspot", "compact_spot_preset"):
+                assigned = [m["action"] for m in p.get("mappings", []) if m.get("action")]
+                self.assertEqual(assigned, ["joystick_override"])
 
         app = QApplication.instance() or QApplication([])
         win = ShowCueMainWindow(safe_mode=True, start_artnet=False)

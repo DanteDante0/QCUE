@@ -3,7 +3,7 @@
     {
       "id": "xbox_followspot_std",
       "name": "Xbox Standard Followspot",
-      "description": "Left stick aims Pan/Tilt, RT scales dimmer, B holds Hot Strobe, LB/RB adjust speed, D-Pad steps Color/Gobo, Back toggles Override.",
+      "description": "Left stick aims Pan/Tilt, RT scales dimmer, Back toggles Override. All other buttons appear unassigned for custom mapping.",
       "auto_link_profile_ids": [],
       "control_mode": "relative",
       "pan_axis": 0,
@@ -19,96 +19,24 @@
       "response_curve": 2.2,
       "smoothness": 0.65,
       "mappings": [
-        {
-          "input_type": "button",
-          "input_code": "btn:6",
-          "input_label": "Back / View",
-          "action": "joystick_override",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:1",
-          "input_label": "B / Circle",
-          "action": "hot_strobe",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:4",
-          "input_label": "LB / L1",
-          "action": "fine_hold",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:5",
-          "input_label": "RB / R1",
-          "action": "boost_hold",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:3",
-          "input_label": "Y / Triangle",
-          "action": "park_toggle",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:7",
-          "input_label": "Start / Menu",
-          "action": "home",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:0",
-          "input_label": "A / Cross",
-          "action": "dimmer_toggle",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:2",
-          "input_label": "X / Square",
-          "action": "color_next",
-          "param": ""
-        },
-        {
-          "input_type": "hat",
-          "input_code": "hat:0:0,1",
-          "input_label": "D-Pad Up",
-          "action": "color_next",
-          "param": ""
-        },
-        {
-          "input_type": "hat",
-          "input_code": "hat:0:0,-1",
-          "input_label": "D-Pad Down",
-          "action": "color_prev",
-          "param": ""
-        },
-        {
-          "input_type": "hat",
-          "input_code": "hat:0:1,0",
-          "input_label": "D-Pad Right",
-          "action": "gobo_next",
-          "param": ""
-        },
-        {
-          "input_type": "hat",
-          "input_code": "hat:0:-1,0",
-          "input_label": "D-Pad Left",
-          "action": "gobo_prev",
-          "param": ""
-        }
+        { "input_type": "button", "input_code": "btn:6", "input_label": "Back / View", "action": "joystick_override", "param": "" },
+        { "input_type": "button", "input_code": "btn:0", "input_label": "A / Cross", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:1", "input_label": "B / Circle", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:2", "input_label": "X / Square", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:3", "input_label": "Y / Triangle", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:4", "input_label": "LB / L1", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:5", "input_label": "RB / R1", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:7", "input_label": "Start / Menu", "action": "", "param": "" },
+        { "input_type": "hat", "input_code": "hat:0:0,1", "input_label": "D-Pad Up", "action": "", "param": "" },
+        { "input_type": "hat", "input_code": "hat:0:0,-1", "input_label": "D-Pad Down", "action": "", "param": "" },
+        { "input_type": "hat", "input_code": "hat:0:1,0", "input_label": "D-Pad Right", "action": "", "param": "" },
+        { "input_type": "hat", "input_code": "hat:0:-1,0", "input_label": "D-Pad Left", "action": "", "param": "" }
       ]
     },
     {
       "id": "dualsense_followspot",
       "name": "PS5 DualSense / PS4 Spot",
-      "description": "PlayStation DualSense layout with Share/Create Override, Circle Hot Strobe, L1/R1 Fine/Boost, L3/R3 Park & Home.",
+      "description": "Left stick aims Pan/Tilt, R2 scales dimmer, Share/Create toggles Override. All other buttons appear unassigned for custom mapping.",
       "auto_link_profile_ids": [],
       "control_mode": "relative",
       "pan_axis": 0,
@@ -124,89 +52,23 @@
       "response_curve": 2.2,
       "smoothness": 0.65,
       "mappings": [
-        {
-          "input_type": "button",
-          "input_code": "btn:4",
-          "input_label": "Share / Create",
-          "action": "joystick_override",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:1",
-          "input_label": "Circle",
-          "action": "hot_strobe",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:9",
-          "input_label": "L1",
-          "action": "fine_hold",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:10",
-          "input_label": "R1",
-          "action": "boost_hold",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:3",
-          "input_label": "Triangle",
-          "action": "park_toggle",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:6",
-          "input_label": "Options",
-          "action": "home",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:0",
-          "input_label": "Cross",
-          "action": "dimmer_toggle",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:11",
-          "input_label": "D-Pad Up",
-          "action": "color_next",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:12",
-          "input_label": "D-Pad Down",
-          "action": "color_prev",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:14",
-          "input_label": "D-Pad Right",
-          "action": "gobo_next",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:13",
-          "input_label": "D-Pad Left",
-          "action": "gobo_prev",
-          "param": ""
-        }
+        { "input_type": "button", "input_code": "btn:4", "input_label": "Share / Create", "action": "joystick_override", "param": "" },
+        { "input_type": "button", "input_code": "btn:0", "input_label": "Cross", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:1", "input_label": "Circle", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:3", "input_label": "Triangle", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:6", "input_label": "Options", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:9", "input_label": "L1", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:10", "input_label": "R1", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:11", "input_label": "D-Pad Up", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:12", "input_label": "D-Pad Down", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:14", "input_label": "D-Pad Right", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:13", "input_label": "D-Pad Left", "action": "", "param": "" }
       ]
     },
     {
       "id": "compact_spot_preset",
       "name": "Dual-Followspot Minimal (Spot + Strobe)",
-      "description": "Streamlined spot mapping for small USB gamepads: Left Stick pan/tilt, Btn 0 Dimmer Toggle, Btn 1 Hot Strobe, Btn 2 Color Next, Btn 3 Override.",
+      "description": "Streamlined spot mapping for small USB gamepads: Left Stick pan/tilt, Btn 3 toggles Override. All other buttons appear unassigned for custom mapping.",
       "auto_link_profile_ids": [],
       "control_mode": "relative",
       "pan_axis": 0,
@@ -222,34 +84,10 @@
       "response_curve": 2.0,
       "smoothness": 0.7,
       "mappings": [
-        {
-          "input_type": "button",
-          "input_code": "btn:3",
-          "input_label": "Btn 3",
-          "action": "joystick_override",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:1",
-          "input_label": "Btn 1",
-          "action": "hot_strobe",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:0",
-          "input_label": "Btn 0",
-          "action": "dimmer_toggle",
-          "param": ""
-        },
-        {
-          "input_type": "button",
-          "input_code": "btn:2",
-          "input_label": "Btn 2",
-          "action": "color_next",
-          "param": ""
-        }
+        { "input_type": "button", "input_code": "btn:3", "input_label": "Btn 3", "action": "joystick_override", "param": "" },
+        { "input_type": "button", "input_code": "btn:0", "input_label": "Btn 0", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:1", "input_label": "Btn 1", "action": "", "param": "" },
+        { "input_type": "button", "input_code": "btn:2", "input_label": "Btn 2", "action": "", "param": "" }
       ]
     }
   ]
