@@ -917,6 +917,7 @@ class ShowCueMainWindow(QMainWindow):
     _visual_cue_triggered = Signal(str)  # cue_id (thread-safe stage window open)
     _remote_test_pattern = Signal(bool)
     _remote_mapping_changed = Signal()
+    _remote_layout_changed = Signal(object)
 
     def __init__(
         self,
@@ -1287,6 +1288,18 @@ class ShowCueMainWindow(QMainWindow):
         self.web_remote.set_mapping_callbacks(
             on_test_pattern=self._remote_test_pattern.emit,
             on_mapping_changed=self._remote_mapping_changed.emit,
+        )
+        _saved_layout = None
+        try:
+            _raw_layout = QSettings("QCue", "ShowCue").value("web_remote/layout", None)
+            if isinstance(_raw_layout, str) and _raw_layout.strip():
+                _saved_layout = json.loads(_raw_layout)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            _saved_layout = None
+        self._remote_layout_changed.connect(self._on_remote_layout_changed)
+        self.web_remote.set_layout_callbacks(
+            initial_layout=_saved_layout,
+            on_layout_changed=self._remote_layout_changed.emit,
         )
         self.web_remote_url_label = QLabel()
         self.web_remote_url_label.setTextFormat(Qt.RichText)
@@ -3018,6 +3031,11 @@ class ShowCueMainWindow(QMainWindow):
             self.audition_stage_window.raise_()
         elif self.audition_stage_window is not None:
             self.audition_stage_window.hide()
+
+    def _on_remote_layout_changed(self, layout: dict[str, Any]) -> None:
+        s = QSettings("QCue", "ShowCue")
+        s.setValue("web_remote/layout", json.dumps(layout))
+        s.sync()
 
     def _on_remote_mapping_changed(self) -> None:
         if hasattr(self, "surface_editor"):

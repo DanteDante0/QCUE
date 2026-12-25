@@ -149,6 +149,41 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     padding: 0 4px;
     flex-shrink: 0;
   }
+  .section-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .panel-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 5px;
+    color: #8f9bb0;
+    font-size: 18px;
+    line-height: 1;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    flex-shrink: 0;
+  }
+  .panel-drag-handle:hover {
+    background: #232831;
+    color: #e6ecf5;
+  }
+  .panel-drag-handle:active {
+    cursor: grabbing;
+  }
+  .section.dragging {
+    opacity: 0.88;
+    border-color: #5b8cff;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    position: relative;
+    z-index: 10;
+  }
   .section-body.hidden { display: none; }
 
   .cards-grid {
@@ -450,11 +485,14 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <button class="btn btn-stop" id="stopBtn">Stop [Esc]</button>
   </div>
 
-  <main>
+  <main id="panelsContainer">
     <!-- Cue List (default open) -->
-    <section class="section">
+    <section class="section" data-panel="cuelist">
       <div class="section-header" id="cueToggle">
-        <span>Cue List</span>
+        <div class="section-title-group">
+          <span class="panel-drag-handle" title="Drag to reorder panel" aria-label="Drag to reorder Cue List">⠿</span>
+          <span>Cue List</span>
+        </div>
         <span class="section-arrow" id="cueArrow">▾</span>
       </div>
       <div class="section-body" id="cueBody">
@@ -465,9 +503,12 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     </section>
 
     <!-- Cards View (collapsible, starts collapsed) -->
-    <section class="section">
+    <section class="section" data-panel="cards">
       <div class="section-header collapsed" id="cardsToggle">
-        <span>Cards</span>
+        <div class="section-title-group">
+          <span class="panel-drag-handle" title="Drag to reorder panel" aria-label="Drag to reorder Cards">⠿</span>
+          <span>Cards</span>
+        </div>
         <span class="section-arrow" id="cardsArrow">▸</span>
       </div>
       <div class="section-body hidden" id="cardsBody">
@@ -476,9 +517,12 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     </section>
 
     <!-- Mapping View (collapsible, starts collapsed) -->
-    <section class="section">
+    <section class="section" data-panel="mapping">
       <div class="section-header collapsed" id="mapToggle">
-        <span>Mapping</span>
+        <div class="section-title-group">
+          <span class="panel-drag-handle" title="Drag to reorder panel" aria-label="Drag to reorder Mapping">⠿</span>
+          <span>Mapping</span>
+        </div>
         <span class="section-arrow" id="mapArrow">▸</span>
       </div>
       <div class="section-body hidden" id="mapBody">
@@ -560,26 +604,165 @@ function recordFailure(reason, forceImmediate = false) {
   }
 }
 
-function toggleSection(headerId, bodyId, arrowId, onExpand) {
-  const h = $(headerId), b = $(bodyId), a = $(arrowId);
-  h.addEventListener('click', () => {
-    const hidden = b.classList.toggle('hidden');
-    h.classList.toggle('collapsed', hidden);
-    a.textContent = hidden ? '▸' : '▾';
-    if (!hidden && onExpand) onExpand();
+const PANEL_META = {
+  cuelist: { headerId: 'cueToggle', bodyId: 'cueBody', arrowId: 'cueArrow' },
+  cards: {
+    headerId: 'cardsToggle',
+    bodyId: 'cardsBody',
+    arrowId: 'cardsArrow',
+    onExpand: () => {
+      document.querySelectorAll('#cardsGrid .card-btn').forEach(btn => {
+        const lbl = btn.querySelector('.card-label');
+        if (lbl) fitCardText(btn, lbl);
+      });
+    },
+  },
+  mapping: {
+    headerId: 'mapToggle',
+    bodyId: 'mapBody',
+    arrowId: 'mapArrow',
+    onExpand: () => {
+      if (typeof resizeMapCanvas === 'function') resizeMapCanvas();
+      if (typeof drawMap === 'function') drawMap();
+    },
+  },
+};
+const VALID_PANELS = ['cuelist', 'cards', 'mapping'];
+let currentLayout = {
+  order: ['cuelist', 'cards', 'mapping'],
+  expanded: { cuelist: true, cards: false, mapping: false },
+};
+let appliedLayoutKey = '';
+
+let draggingPanelKey = null;
+
+function setPanelExpanded(key, expanded) {
+  const meta = PANEL_META[key];
+  if (!meta) return;
+  const h = $(meta.headerId), b = $(meta.bodyId), a = $(meta.arrowId);
+  const hidden = !expanded;
+  b.classList.toggle('hidden', hidden);
+  h.classList.toggle('collapsed', hidden);
+  a.textContent = hidden ? '▸' : '▾';
+  if (expanded && meta.onExpand) meta.onExpand();
+}
+
+function applyLayout(layout) {
+  if (draggingPanelKey || !layout || !Array.isArray(layout.order)) return;
+  const order = layout.order.filter(k => VALID_PANELS.includes(k));
+  for (const k of VALID_PANELS) {
+    if (!order.includes(k)) order.push(k);
+  }
+  const expanded = {};
+  for (const k of VALID_PANELS) {
+    expanded[k] = layout.expanded && typeof layout.expanded[k] === 'boolean'
+      ? layout.expanded[k]
+      : currentLayout.expanded[k];
+  }
+  const key = JSON.stringify({ order, expanded });
+  if (key === appliedLayoutKey) return;
+  appliedLayoutKey = key;
+  currentLayout = { order, expanded };
+
+  const container = $('panelsContainer');
+  for (const k of order) {
+    const sec = container.querySelector(`section[data-panel="${k}"]`);
+    if (sec) container.appendChild(sec);
+    setPanelExpanded(k, expanded[k]);
+  }
+}
+
+async function saveLayout() {
+  const key = JSON.stringify(currentLayout);
+  appliedLayoutKey = key;
+  try {
+    await fetchWithTimeout('/api/layout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: key,
+    }, 2000);
+  } catch (e) {
+    // Ignore transient network errors; next poll reconciles state
+  }
+}
+
+for (const key of VALID_PANELS) {
+  const meta = PANEL_META[key];
+  const h = $(meta.headerId);
+  h.addEventListener('click', e => {
+    if (e.target.closest('.panel-drag-handle')) return;
+    const nextExpanded = !currentLayout.expanded[key];
+    currentLayout.expanded[key] = nextExpanded;
+    setPanelExpanded(key, nextExpanded);
+    saveLayout();
   });
 }
-toggleSection('cueToggle', 'cueBody', 'cueArrow');
-toggleSection('cardsToggle', 'cardsBody', 'cardsArrow', () => {
-  document.querySelectorAll('#cardsGrid .card-btn').forEach(btn => {
-    const lbl = btn.querySelector('.card-label');
-    if (lbl) fitCardText(btn, lbl);
+
+(function initPanelDrag() {
+  const container = $('panelsContainer');
+  let activeSec = null;
+  let activePtrId = null;
+  let startOrderKey = '';
+  let lastY = 0;
+
+  container.querySelectorAll('.panel-drag-handle').forEach(handle => {
+    handle.addEventListener('click', e => e.stopPropagation());
+    handle.addEventListener('pointerdown', e => {
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      const sec = handle.closest('section[data-panel]');
+      if (!sec) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activeSec = sec;
+      activePtrId = e.pointerId;
+      lastY = e.clientY;
+      draggingPanelKey = sec.dataset.panel;
+      startOrderKey = JSON.stringify(currentLayout.order);
+      sec.classList.add('dragging');
+    });
   });
-});
-toggleSection('mapToggle', 'mapBody', 'mapArrow', () => {
-  resizeMapCanvas();
-  drawMap();
-});
+
+  window.addEventListener('pointermove', e => {
+    if (!activeSec || e.pointerId !== activePtrId) return;
+    e.preventDefault();
+    const py = e.clientY;
+    const dy = py - lastY;
+    lastY = py;
+    if (dy === 0) return;
+    const children = Array.from(container.children);
+    const secIdx = children.indexOf(activeSec);
+    if (dy < 0 && secIdx > 0) {
+      const prev = children[secIdx - 1];
+      const rect = prev.getBoundingClientRect();
+      if (py < rect.top + rect.height * 0.65) {
+        container.insertBefore(activeSec, prev);
+      }
+    } else if (dy > 0 && secIdx >= 0 && secIdx < children.length - 1) {
+      const nxt = children[secIdx + 1];
+      const rect = nxt.getBoundingClientRect();
+      if (py > rect.top + rect.height * 0.35) {
+        container.insertBefore(activeSec, nxt.nextSibling);
+      }
+    }
+  });
+
+  function endDrag(e) {
+    if (!activeSec) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== activePtrId) return;
+    activeSec.classList.remove('dragging');
+    const newOrder = Array.from(container.querySelectorAll('section[data-panel]')).map(s => s.dataset.panel);
+    activeSec = null;
+    activePtrId = null;
+    draggingPanelKey = null;
+    if (JSON.stringify(newOrder) !== startOrderKey) {
+      currentLayout.order = newOrder;
+      saveLayout();
+    }
+  }
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+  window.addEventListener('blur', () => endDrag());
+})();
 
 async function fetchWithTimeout(url, options, timeoutMs = 2000) {
   const ctrl = new AbortController();
@@ -1190,6 +1373,7 @@ async function refresh() {
     consecutiveFailures = 0;
     lastOkAt = Date.now();
     setConnected(true);
+    if (data.layout) applyLayout(data.layout);
     render(data);
   } catch (e) {
     recordFailure(e && e.name === 'AbortError' ? 'Timed out' : 'Unreachable');
@@ -1227,6 +1411,37 @@ class WebRemoteServer:
         self._thread: threading.Thread | None = None
         self._on_test_pattern = None
         self._on_mapping_changed = None
+        self._on_layout_changed = None
+        self._layout: dict[str, Any] = {
+            "order": ["cuelist", "cards", "mapping"],
+            "expanded": {"cuelist": True, "cards": False, "mapping": False},
+        }
+
+    def _sanitize_layout(self, raw: Any) -> dict[str, Any]:
+        valid = ("cuelist", "cards", "mapping")
+        default_exp = {"cuelist": True, "cards": False, "mapping": False}
+        if not isinstance(raw, dict):
+            return {"order": list(valid), "expanded": dict(default_exp)}
+        raw_order = raw.get("order") or []
+        order = [str(k) for k in raw_order if str(k) in valid]
+        dedup: list[str] = []
+        for k in order:
+            if k not in dedup:
+                dedup.append(k)
+        for k in valid:
+            if k not in dedup:
+                dedup.append(k)
+        raw_exp = raw.get("expanded") if isinstance(raw.get("expanded"), dict) else {}
+        expanded = {
+            k: bool(raw_exp[k]) if isinstance(raw_exp.get(k), bool) else default_exp[k]
+            for k in valid
+        }
+        return {"order": dedup, "expanded": expanded}
+
+    def set_layout_callbacks(self, initial_layout: dict[str, Any] | None = None, on_layout_changed=None) -> None:
+        if initial_layout is not None:
+            self._layout = self._sanitize_layout(initial_layout)
+        self._on_layout_changed = on_layout_changed
 
     def set_mapping_callbacks(self, on_test_pattern=None, on_mapping_changed=None) -> None:
         self._on_test_pattern = on_test_pattern
@@ -1322,6 +1537,7 @@ class WebRemoteServer:
             "show_name": show.show_name,
             "standby_cue_id": standby_id,
             "paused": any_paused and not any_running,
+            "layout": self._layout,
             "cues": cues_out,
             "cards": {
                 "rows": max(1, min(8, int(cfg.get("rows", 3)))),
@@ -1463,6 +1679,11 @@ class WebRemoteServer:
                         if server._on_mapping_changed is not None:
                             server._on_mapping_changed()
                     self._send_json({"ok": True})
+                elif path == "/api/layout":
+                    server._layout = server._sanitize_layout(body)
+                    if server._on_layout_changed is not None:
+                        server._on_layout_changed(server._layout)
+                    self._send_json({"ok": True, "layout": server._layout})
                 else:
                     self._send_json({"error": "not_found"}, 404)
 

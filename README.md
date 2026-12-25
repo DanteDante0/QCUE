@@ -34,6 +34,7 @@ QCue is a cross-platform live show control application built with Python, PySide
 - **Local-Network Web Remote**:
   - Built-in browser remote (`http://<local-ip>:7777`) with a **click-to-copy** address and inline-editable port selector in the status bar (default `7777`, saved per show).
   - Features **GO `[Space]`**, **Pause / Resume `[P]`**, and **Stop `[Esc]`** controls, live **elapsed / remaining** cue timers, per-cue **`×`** fade-out stop buttons (using `Stop Fade Duration`), **row coloring** synced from QCue, collapsible/expandable **Group Cues**, scroll-position preservation across refreshes, a collapsible responsive **Cards** view matching desktop card colors (up to `8×6`), and a collapsible **Mapping** panel with live mesh vertex dragging (full out-of-frame range, wheel/pinch zoom `0.25x–4.0x`, pan, `Reset Mesh`) and a synced **Test Pattern** toggle.
+  - Drag the left **`⠿` handle** on any panel header (**Cue List**, **Cards**, **Mapping**) to reorder sections; both panel order and expanded/collapsed state persist automatically across app restarts via `QSettings`.
   - Debounced disconnect detection (1-second polls, 3 failed attempts) with a full-screen offline warning overlay and no queued/replayed triggers on reconnect.
 - **Show Management & Safety**:
   - Unified single-row transport bar with tall **`GO` / `STOP`** buttons (live amber **`Safety On (Xs)`** countdown during double-tap debounce, up to `9999 ms`).
