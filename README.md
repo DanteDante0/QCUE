@@ -2,6 +2,14 @@
 
 QCue is a cross-platform live show control application built with Python, PySide6, GStreamer, and Art-Net DMX. It runs on **macOS (Intel & Apple Silicon)**, **Windows**, and **Linux Mint** for cue-based audio playback, video/image/text projection mapping, and theatrical lighting control.
 
+## Screenshots
+
+### Main Booth Window (Audio Waveform & EQ)
+![QCue Main Window](docs/screenshots/qcue-main.png)
+
+### Web Remote (Cue List & Cards)
+![QCue Web Remote](docs/screenshots/qcue-web-remote.jpg)
+
 ## Features
 
 - **Audio Cues**: Waveform viewer, start/end trimming, pitch/speed control, looping & devamp slices, EQ/compressor/delay/filter DSP (with right-click reset to defaults on EQ bands, width, and HPF/LPF at `150 Hz` / `6000 Hz`, clamped to GStreamer's `[-24, +12]` dB range), per-cue main and aux bus sends in the **`Routing`** tab, and per-output latency delay compensation (adjusting delay time auto-enables the toggle).
