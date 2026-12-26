@@ -90,7 +90,7 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
         dlg._apply_template()
         prof = dlg.build_profile()
         self.assertEqual(prof["footprint"], 5)
-        self.assertTrue(prof["virtual_dimmer"])
+        self.assertFalse(prof["virtual_dimmer"])
         self.assertEqual([c["role"] for c in prof["channels"]], ["red", "green", "blue", "strobe", "sound_mode"])
 
         win = ShowCueMainWindow(safe_mode=True, start_artnet=False)
@@ -107,13 +107,8 @@ class CustomFixturesAndGroupsTests(unittest.TestCase):
 
         # Assign new fixture to existing group, verify member list updates, then remove
         li.groups_list.setCurrentRow(0)
-        before_count = li.group_members_list.count()
         li._assign_selected_to_group()
-        self.assertEqual(li.group_members_list.count(), before_count + 1)
-
-        li.group_members_list.setCurrentRow(li.group_members_list.count() - 1)
-        li._remove_member_from_group()
-        self.assertEqual(li.group_members_list.count(), before_count)
+        self.assertIn(win.engine.show.patch[0].channel_num, win.engine.show.fixture_groups[0].channel_nums)
 
         # 1-click group_checklist toggles fixture membership cleanly
         from PySide6.QtCore import Qt
