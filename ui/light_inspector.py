@@ -53,7 +53,7 @@ from core.artnet import (
     ArtNetEngine,
     hsv_to_rgbwauv,
 )
-from core.show_model import ChaseCue, ChasePreset, FadeCurve, FixtureGroup, LightCue, PatchedFixture, Show, StageZone
+from core.show_model import ChaseCue, ChasePreset, FadeCurve, FixtureGroup, LightCue, PatchedFixture, Show, SpecialLxCue, StageZone
 from ui.slider_utils import enable_right_click_reset, make_toggle_button
 
 
@@ -521,6 +521,7 @@ class LightInspectorWidget(QWidget):
     record_chase_requested = Signal(list, int, int, str, str)  # steps, step_dur_ms, xfade_ms, curve, custom_name
     update_chase_requested = Signal(object)  # ChaseCue
     parameter_selected = Signal(str, str, int)  # param_key, display_label, current_value
+    special_lx_changed = Signal()
 
     def __init__(self, artnet: ArtNetEngine, parent=None, joystick_engine: Any = None) -> None:
         super().__init__(parent)
@@ -1052,9 +1053,13 @@ class LightInspectorWidget(QWidget):
         self.patch_table.itemSelectionChanged.connect(self._on_patch_selection_changed)
         self.patch_table.itemChanged.connect(self._on_patch_item_changed)
         self.patch_table.cellDoubleClicked.connect(self._on_patch_cell_double_clicked)
+        self.patch_table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.patch_table.customContextMenuRequested.connect(self._on_patch_context_menu)
 
         self.groups_list.currentRowChanged.connect(lambda _r: self._refresh_group_members())
         self.groups_list.itemClicked.connect(lambda _it: self._select_group_fixtures())
+        self.groups_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.groups_list.customContextMenuRequested.connect(self._on_groups_context_menu)
         self.groups_list.itemChanged.connect(self._on_group_item_changed)
         self.add_zone_btn.clicked.connect(self._add_zone_preset)
         self.update_zone_btn.clicked.connect(self._update_zone_preset)
@@ -1090,6 +1095,8 @@ class LightInspectorWidget(QWidget):
         self.quick_new_grp_btn.clicked.connect(self._create_group)
         self.group_checklist.itemChanged.connect(self._on_group_checklist_changed)
         self.group_checklist.itemSelectionChanged.connect(self._on_group_checklist_selection_changed)
+        self.group_checklist.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.group_checklist.customContextMenuRequested.connect(self._on_group_checklist_context_menu)
 
         self.locate_btn.toggled.connect(self._on_locate_toggled)
         self.gm_slider.valueChanged.connect(self._on_grand_master_changed)
@@ -1960,6 +1967,120 @@ class LightInspectorWidget(QWidget):
             return
         if 0 <= row < len(self._show.patch):
             self._open_profile_editor_for_id(self._show.patch[row].profile_id)
+
+    def _capture_states_for_channels(self, ch_nums: list[int]) -> dict[str, dict[str, Any]]:
+        all_states = self._snapshot_active_fixture_states()
+        out: dict[str, dict[str, Any]] = {}
+        for ch in ch_nums:
+            k = str(ch)
+            if k in all_states:
+                out[k] = copy.deepcopy(all_states[k])
+            elif self._show is not None:
+                fx = next((f for f in self._show.patch if f.channel_num == ch), None)
+                if fx is not None:
+                    out[k] = {
+                        "dimmer": self._dimmer_slider.value(),
+                        "rgbwauv": [s.value() for s in self._rgbwauv_sliders],
+                        "pan_16bit": self.stage_pad.pan_16bit,
+                        "tilt_16bit": self.stage_pad.tilt_16bit,
+                        "raw_channels": {str(off): sl.value() for off, (sl, _e) in self._extra_sliders.items()},
+                    }
+        return out
+
+    def _show_special_lx_menu(self, ch_nums: list[int], global_pos) -> None:
+        if self._show is None or self._locked or not ch_nums:
+            return
+        menu = QMenu(self)
+        act_new = menu.addAction(f"Create Special LX from Selected ({len(ch_nums)} fx)…")
+        add_sub = None
+        existing_map: dict[Any, SpecialLxCue] = {}
+        if self._show.special_lx_cues:
+            add_sub = menu.addMenu("Add / Update Existing Special LX")
+            for sp in self._show.special_lx_cues:
+                act = add_sub.addAction(sp.name)
+                existing_map[act] = sp
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        states = self._capture_states_for_channels(ch_nums)
+        if not states:
+            return
+        if chosen == act_new:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Create Special LX")
+            dlg.setMinimumWidth(300)
+            lay = QVBoxLayout(dlg)
+            form = QFormLayout()
+            name_e = QLineEdit(f"Special LX {len(self._show.special_lx_cues) + 1}")
+            dur_sp = QSpinBox()
+            dur_sp.setRange(0, 60000)
+            dur_sp.setValue(int(getattr(self._show.settings, "default_light_fade_ms", 1000) or 1000))
+            dur_sp.setSuffix(" ms")
+            form.addRow("Name:", name_e)
+            form.addRow("Duration:", dur_sp)
+            lay.addLayout(form)
+            btns = QHBoxLayout()
+            btns.addStretch(1)
+            c_btn = QPushButton("Cancel")
+            ok_btn = QPushButton("Create")
+            ok_btn.setDefault(True)
+            btns.addWidget(c_btn)
+            btns.addWidget(ok_btn)
+            lay.addLayout(btns)
+            c_btn.clicked.connect(dlg.reject)
+            ok_btn.clicked.connect(dlg.accept)
+            name_e.selectAll()
+            if dlg.exec() != QDialog.Accepted:
+                return
+            sp = SpecialLxCue(
+                name=name_e.text().strip() or f"Special LX {len(self._show.special_lx_cues) + 1}",
+                duration_ms=int(dur_sp.value()),
+                fade_curve=self.curve_combo.currentText(),
+                fixture_states=states,
+            )
+            self._show.special_lx_cues.append(sp)
+            self.special_lx_changed.emit()
+            self.show_modified.emit()
+        elif chosen in existing_map:
+            sp = existing_map[chosen]
+            for k, v in states.items():
+                sp.fixture_states[str(k)] = copy.deepcopy(v)
+            self._artnet.update_special_lx_live(sp)
+            self.special_lx_changed.emit()
+            self.show_modified.emit()
+
+    def _on_patch_context_menu(self, pos) -> None:
+        if self._show is None or self._locked:
+            return
+        idx = self.patch_table.indexAt(pos)
+        if idx.isValid() and not self.patch_table.selectionModel().isRowSelected(idx.row(), idx.parent()):
+            self.patch_table.selectRow(idx.row())
+        if self._selected_channels:
+            self._show_special_lx_menu(list(self._selected_channels), self.patch_table.viewport().mapToGlobal(pos))
+
+    def _on_groups_context_menu(self, pos) -> None:
+        if self._show is None or self._locked:
+            return
+        item = self.groups_list.itemAt(pos)
+        if item is None:
+            return
+        self.groups_list.setCurrentItem(item)
+        grp = self._current_group()
+        if grp is not None and grp.channel_nums:
+            self._select_patch_channels(grp.channel_nums)
+            self._show_special_lx_menu(list(grp.channel_nums), self.groups_list.viewport().mapToGlobal(pos))
+
+    def _on_group_checklist_context_menu(self, pos) -> None:
+        if self._show is None or self._locked:
+            return
+        item = self.group_checklist.itemAt(pos)
+        if item is not None and not item.isSelected():
+            self.group_checklist.clearSelection()
+            item.setSelected(True)
+        ch_nums = [int(it.data(Qt.UserRole)) for it in self.group_checklist.selectedItems()]
+        if ch_nums:
+            self._select_patch_channels(ch_nums)
+            self._show_special_lx_menu(ch_nums, self.group_checklist.viewport().mapToGlobal(pos))
 
     def _edit_current_profile(self) -> None:
         if self._locked:

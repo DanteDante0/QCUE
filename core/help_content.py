@@ -65,7 +65,7 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
 <ul>
   <li><b>GO [Space]:</b> Fires the standby (highlighted) cue and advances standby to the next armed cue. Respects the <i>Spacebar Armed</i> indicator — when you're typing in a text field, the toolbar switches to <b>TEXT INPUT</b> so Spacebar types spaces instead of firing cues.</li>
   <li><b>Safety On (Debounce):</b> Prevents accidental double-taps of <b>GO</b>. Configure the cooldown window (up to <code>9999 ms</code>) in <b>File → Show Settings…</b>.</li>
-  <li><b>STOP / Panic [Esc]:</b> First press smoothly fades out all active cues. Double-tap <b>Esc</b> for an immediate hard blackout.</li>
+  <li><b>STOP / Panic [Esc]:</b> First press smoothly fades out all active cues. Double-tap <b>Esc</b> (&lt;500 ms) hard-stops playback; configure <b>Double-Esc Lights</b> in <b>File → Show Settings…</b> to either <i>Ignore lights (default)</i> or <i>Blackout lights</i>.</li>
   <li><b>Pause [P]:</b> Pauses or resumes the selected cue.</li>
   <li><b>Load [L] / Preview [V]:</b> Load readies a cue without firing; Preview restarts the selected cue for quick rehearsal checks.</li>
   <li><b>Show Lock [Cmd+L / Ctrl+L]:</b> Locks editing controls during a live performance while keeping playback and transport active.</li>
@@ -232,6 +232,24 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
   <li><b>Timing:</b> Set <i>Step Duration</i> (<code>0–60000 ms</code>; use <code>0 ms</code> for nonstop crossfading) and <i>Crossfade</i> time + fade curve.</li>
   <li><b>Live Preview:</b> Click <b>▶ Preview Chase</b> / <b>■ Stop Chase</b> to audition the chase with live slider feedback.</li>
   <li><b>Persistent Library:</b> Save reusable chases as <code>ChasePreset</code> entries in your show file. Triggering a regular Light Cue hands DMX off smoothly from a running chase.</li>
+</ul>
+""",
+        },
+        # ── Special LX ───────────────────────────────────────────────────
+        {
+            "id": "special_lx",
+            "category": "Lighting & Patch",
+            "title": "Special LX (Independent Overlays)",
+            "keywords": "special lx overlay house lights work lights toggle stack hotkey card active persist panic",
+            "html": """
+<h2>Special LX — Independent Lighting Overlays</h2>
+<p><b>Special LX</b> cues are toggleable lighting overlays (such as house lights, work lights, or a podium special) that layer on top of your show without changing the active Light Cue.</p>
+<ul>
+  <li><b>Creating &amp; Updating:</b> Select one or more fixtures or groups in <b>Lighting</b>, set their parameters, then right-click and choose <b>Create Special LX from Selected…</b> or <b>Add / Update Existing Special LX</b>. Only the selected fixtures and their current values are captured.</li>
+  <li><b>Special LX Tab:</b> Shown in a compact centered card with inline-editable <b>Name</b>, <b>Duration (ms)</b>, and <b>Hotkey</b> columns, plus fixture count and live <b>● ACTIVE / OFF</b> status. Double-click a row (outside the editable cells) or click <b>Toggle ON / OFF</b> to fade it in or out.</li>
+  <li><b>Persistence &amp; Stacking:</b> Special LX cues are <b>not</b> triggered by <b>GO</b>, ignore <b>Stop</b> and <b>Panic [Esc]</b>, persist across regular Light Cue changes, and stack independently with each other.</li>
+  <li><b>Hotkeys, Cards &amp; Web Remote:</b> Assign a per-cue <b>Hotkey</b> (e.g. <code>H</code>, <code>F5</code>, <code>Ctrl+1</code>) to toggle when armed, or click <b>Add to Card</b> (also in the right-click menu) to place it on a Card slot. Active Specials display an amber <b>● ACTIVE</b> indicator on both desktop Cards and the Web Remote.</li>
+  <li><b>Manual Override:</b> Active Specials appear in amber in the <b>Active / Running Cues</b> sidebar with an <b>×</b> button to toggle them off directly.</li>
 </ul>
 """,
         },

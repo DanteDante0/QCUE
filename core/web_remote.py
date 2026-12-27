@@ -1190,13 +1190,17 @@ function render(state) {
       btn.className = 'card-btn';
       const lbl = document.createElement('span');
       lbl.className = 'card-label';
-      if (!s || !s.cue_number) {
+      if (!s || (!s.cue_number && !s.is_special_lx)) {
         btn.classList.add('empty');
         lbl.textContent = '—';
         btn.disabled = true;
       } else {
-        const title = s.label || s.cue_name || 'Missing Cue';
-        lbl.textContent = `Q${s.cue_number}\n${title}`;
+        const title = s.label || s.cue_name || (s.is_special_lx ? 'Missing Special' : 'Missing Cue');
+        if (s.is_special_lx) {
+          lbl.textContent = s.state === 'running' ? `SPECIAL\n${title}\n● ACTIVE` : `SPECIAL\n${title}`;
+        } else {
+          lbl.textContent = `Q${s.cue_number}\n${title}`;
+        }
         if (!s.cue_id) {
           btn.classList.add('missing');
           btn.disabled = true;
@@ -1208,7 +1212,7 @@ function render(state) {
           }
           if (s.state === 'running') {
             btn.classList.add('running');
-            btn.style.borderColor = '#3fb950';
+            btn.style.borderColor = s.is_special_lx ? '#fbbf24' : '#3fb950';
             btn.style.borderWidth = '2px';
           } else if (s.state === 'paused') {
             btn.classList.add('paused');
@@ -2102,6 +2106,25 @@ class WebRemoteServer:
         for slot in cfg.get("slots", []):
             try:
                 num = str(slot.get("cue_number", "")).strip()
+                sp_id = str(slot.get("special_lx_id", "") or "").strip()
+                if sp_id:
+                    sp = show.get_special_lx(sp_id)
+                    sp_active = bool(sp and self._engine.is_special_lx_active(sp.id))
+                    slots_out.append(
+                        {
+                            "row": int(slot["row"]),
+                            "col": int(slot["col"]),
+                            "cue_number": num or "SP",
+                            "label": str(slot.get("label", "")).strip(),
+                            "color": str(slot.get("color", "")).strip()
+                            or (str(getattr(sp, "color", "") or "").strip() if sp else ""),
+                            "cue_id": sp.id if sp else None,
+                            "cue_name": sp.name if sp else "",
+                            "state": ("running" if sp_active else "loaded") if sp else "missing",
+                            "is_special_lx": True,
+                        }
+                    )
+                    continue
                 match = by_number.get(num)
                 slots_out.append(
                     {
@@ -2113,6 +2136,7 @@ class WebRemoteServer:
                         "cue_id": match[0].id if match else None,
                         "cue_name": match[0].name if match else "",
                         "state": match[1].value.lower() if match else "missing",
+                        "is_special_lx": False,
                     }
                 )
             except (KeyError, TypeError, ValueError):

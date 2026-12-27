@@ -182,6 +182,40 @@ class CueEngine:
         active_states = {CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT}
         return [cid for cid, rt in self._runtimes.items() if rt.state in active_states]
 
+    def active_special_lx_ids(self) -> list[str]:
+        """Return IDs of independent Special LX cues currently ON."""
+        if self._artnet is None or not hasattr(self._artnet, "active_special_lx_ids"):
+            return []
+        return list(self._artnet.active_special_lx_ids())
+
+    def is_special_lx_active(self, cue_id: str) -> bool:
+        """Return True if the Special LX cue is currently active."""
+        if self._artnet is None or not hasattr(self._artnet, "is_special_lx_active"):
+            return False
+        return bool(self._artnet.is_special_lx_active(cue_id))
+
+    def toggle_special_lx(self, cue_id: str) -> bool | None:
+        """Toggle an independent Special LX cue ON/OFF (ignores GO, Stop, and Panic)."""
+        sp = self._show.get_special_lx(cue_id)
+        if sp is None or self._artnet is None:
+            return None
+        on = self._artnet.toggle_special_lx(sp, self._clock_ns())
+        self._emit_notice(f"Special LX '{sp.name}' {'ON' if on else 'OFF'}")
+        self._emit_state(sp.id)
+        return on
+
+    def stop_special_lx(self, cue_id: str) -> bool:
+        """Manually fade out an active Special LX cue (used by Active Cues × override)."""
+        if self._artnet is None:
+            return False
+        ok = self._artnet.stop_special_lx(cue_id, self._clock_ns())
+        if ok:
+            sp = self._show.get_special_lx(cue_id)
+            if sp is not None:
+                self._emit_notice(f"Special LX '{sp.name}' OFF")
+            self._emit_state(cue_id)
+        return ok
+
     def set_standby(self, cue_id: str | None) -> None:
         if cue_id is None or self._show.get_cue(cue_id) is None:
             self._standby_cue_id = None
@@ -319,6 +353,10 @@ class CueEngine:
         return fired_id
 
     def trigger_out_of_band(self, cue_id: str, source: str = "hotkey", audition: bool | None = None) -> str | None:
+        sp = self._show.get_special_lx(cue_id)
+        if sp is not None:
+            self.toggle_special_lx(sp.id)
+            return sp.id
         cue = self._show.get_cue(cue_id)
         if cue is None:
             return None
@@ -470,9 +508,14 @@ class CueEngine:
         self._last_panic_ns = now
 
         if is_double:
-            self.hard_blackout()
-            self._emit_notice("EMERGENCY HARD BLACKOUT (Double-Escape)")
-            return "hard_blackout"
+            mode = str(getattr(self._show.settings, "double_esc_lights_mode", "ignore") or "ignore").strip().lower()
+            blackout_lights = mode == "blackout"
+            self.hard_blackout(include_lights=blackout_lights)
+            if blackout_lights:
+                self._emit_notice("EMERGENCY HARD BLACKOUT (Double-Escape)")
+                return "hard_blackout"
+            self._emit_notice("DOUBLE-ESCAPE STOP (Lights ignored)")
+            return "hard_stop_ignore_lights"
 
         fade_ms = max(0, int(self._show.settings.panic_fade_ms))
         self._panic_deadline_ns = now + fade_ms * 1_000_000
@@ -523,18 +566,22 @@ class CueEngine:
         self._emit_notice("PANIC cancelled — restored previous cues & levels")
         return True
 
-    def hard_blackout(self) -> None:
+    def hard_blackout(self, include_lights: bool = True) -> None:
         self._panic_restore_cues.clear()
         self._panic_deadline_ns = 0
-        if self._artnet is not None:
-            self._artnet.hard_blackout()
-        if self._joystick is not None:
-            self._joystick.on_panic()
+        if include_lights:
+            if self._artnet is not None:
+                self._artnet.hard_blackout()
+            if self._joystick is not None:
+                self._joystick.on_panic()
         if self._audio is not None:
             self._audio.hard_stop_all()
         if self._video is not None:
             self._video.hard_blackout()
         for cid in list(self.active_cue_ids()):
+            cue = self._show.get_cue(cid)
+            if not include_lights and isinstance(cue, (LightCue, ChaseCue)):
+                continue
             rt = self.get_runtime(cid)
             rt.state = CueState.STOPPED
             self._emit_state(cid)

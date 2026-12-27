@@ -555,6 +555,7 @@ class ShowSettings:
     artnet_interface_ip: str = "0.0.0.0"
     artnet_subnet_mask: str = "255.255.255.0"
     panic_fade_ms: int = 1500
+    double_esc_lights_mode: str = "ignore"  # "ignore" | "blackout"
     show_locked: bool = False
     auto_number_cues: bool = True
     go_debounce_ms: int = 500
@@ -589,6 +590,20 @@ class ShowSettings:
 
 
 @dataclass
+class SpecialLxCue:
+    """Independent toggleable lighting overlay cue (ignores GO, Stop, and Panic)."""
+
+    id: str = field(default_factory=new_cue_id)
+    type: str = "special_lx"
+    name: str = "Special LX"
+    duration_ms: int = 1000
+    fade_curve: str = FadeCurve.LINEAR.value
+    color: str = "#B45309"
+    hotkey: str = ""
+    fixture_states: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
 class Show:
     """Root show file model serialized to .cueshow JSON."""
 
@@ -606,6 +621,7 @@ class Show:
     )
     fixture_groups: list[FixtureGroup] = field(default_factory=list)
     chase_presets: list[ChasePreset] = field(default_factory=list)
+    special_lx_cues: list[SpecialLxCue] = field(default_factory=list)
     custom_profiles: list[dict[str, Any]] = field(default_factory=list)
     cards_grid: dict[str, Any] = field(
         default_factory=lambda: {"rows": 3, "cols": 4, "slots": []}
@@ -620,6 +636,15 @@ class Show:
         for cue in self.cues:
             if cue.id == cue_id:
                 return cue
+        return None
+
+    def get_special_lx(self, cue_id: str | None) -> SpecialLxCue | None:
+        """Look up an independent Special LX cue by its immutable UUIDv4."""
+        if not cue_id:
+            return None
+        for sp in self.special_lx_cues:
+            if sp.id == cue_id:
+                return sp
         return None
 
     def cue_index(self, cue_id: str | None) -> int:
@@ -756,6 +781,12 @@ def show_from_dict(data: dict[str, Any]) -> Show:
         for cp in (data.get("chase_presets") or [])
     ]
 
+    special_lx_cues = [
+        SpecialLxCue(**{k: v for k, v in sp.items() if k in SpecialLxCue.__dataclass_fields__})
+        for sp in (data.get("special_lx_cues") or [])
+        if isinstance(sp, dict)
+    ]
+
     custom_profiles = list(data.get("custom_profiles") or [])
     raw_cards = data.get("cards_grid")
     cards_grid = (
@@ -777,6 +808,7 @@ def show_from_dict(data: dict[str, Any]) -> Show:
         zones=zones,
         fixture_groups=groups,
         chase_presets=chase_presets,
+        special_lx_cues=special_lx_cues,
         custom_profiles=custom_profiles,
         cards_grid=cards_grid,
         joystick_slots=joystick_slots,

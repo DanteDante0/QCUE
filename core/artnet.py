@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import colorsys
+import copy
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -150,6 +151,20 @@ class _ActiveLightCue:
 
 
 @dataclass
+class _ActiveSpecialLx:
+    """Internal runtime state of an independent toggleable Special LX cue."""
+
+    cue_id: str
+    name: str
+    order_seq: int
+    duration_ms: int
+    fade_curve: str
+    phase: str  # "in" | "hold" | "out"
+    phase_start_ns: int
+    target_states: dict[str, dict[str, Any]]
+
+
+@dataclass
 class _ActiveChaseCue:
     cue_id: str
     started_ns: int
@@ -185,6 +200,7 @@ class ArtNetEngine:
         # Lighting arbitration layers
         self._active_cues: dict[str, _ActiveLightCue] = {}
         self._active_chases: dict[str, _ActiveChaseCue] = {}
+        self._active_specials: dict[str, _ActiveSpecialLx] = {}
         self._ltp_order_counter = 0
         self._live_overrides: dict[str, dict[str, Any]] = {}
         self._followspot_overrides: dict[str, dict[str, Any]] = {}
@@ -373,6 +389,98 @@ class ArtNetEngine:
         """Return True if any fixture currently has live followspot overrides."""
         with self._lock:
             return bool(self._followspot_overrides)
+
+    def toggle_special_lx(self, cue: Any, now_ns: int | None = None) -> bool:
+        """Toggle an independent Special LX cue ON (True) or OFF (False).
+
+        Ignores Panic/Stop/GO — always fades smoothly in or out over cue.duration_ms.
+        """
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            cid = str(cue.id)
+            cur = self._active_specials.get(cid)
+            dur = max(0, int(getattr(cue, "duration_ms", 1000) or 0))
+            curve = str(getattr(cue, "fade_curve", "linear") or "linear")
+            if cur is not None and cur.phase in ("in", "hold"):
+                self._start_special_fade_out_locked(cur, now, dur, curve)
+                return False
+            self._ltp_order_counter += 1
+            states = {str(k): copy.deepcopy(v) for k, v in (getattr(cue, "fixture_states", {}) or {}).items()}
+            self._active_specials[cid] = _ActiveSpecialLx(
+                cue_id=cid,
+                name=str(getattr(cue, "name", "Special LX") or "Special LX"),
+                order_seq=self._ltp_order_counter,
+                duration_ms=dur,
+                fade_curve=curve,
+                phase="hold" if dur <= 0 else "in",
+                phase_start_ns=now,
+                target_states=states,
+            )
+            return True
+
+    def stop_special_lx(self, cue_id: str, now_ns: int | None = None) -> bool:
+        """Manually fade out an active Special LX cue (returns True if it was active)."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
+        with self._lock:
+            cur = self._active_specials.get(str(cue_id))
+            if cur is None or cur.phase == "out":
+                return False
+            self._start_special_fade_out_locked(cur, now, cur.duration_ms, cur.fade_curve)
+            return True
+
+    def update_special_lx_live(self, cue: Any) -> None:
+        """Keep an already-active Special LX's name/duration/states synced when edited."""
+        with self._lock:
+            cur = self._active_specials.get(str(cue.id))
+            if cur is None:
+                return
+            cur.name = str(getattr(cue, "name", cur.name) or cur.name)
+            cur.duration_ms = max(0, int(getattr(cue, "duration_ms", cur.duration_ms) or 0))
+            cur.fade_curve = str(getattr(cue, "fade_curve", cur.fade_curve) or cur.fade_curve)
+            cur.target_states = {str(k): copy.deepcopy(v) for k, v in (getattr(cue, "fixture_states", {}) or {}).items()}
+
+    def _start_special_fade_out_locked(
+        self, sp: _ActiveSpecialLx, now_ns: int, dur_ms: int, curve: str
+    ) -> None:
+        sp.duration_ms = max(0, int(dur_ms))
+        sp.fade_curve = curve
+        if sp.duration_ms <= 0:
+            self._active_specials.pop(sp.cue_id, None)
+            return
+        sp.phase = "out"
+        sp.phase_start_ns = now_ns
+
+    def active_special_lx_ids(self) -> list[str]:
+        """Return IDs of Special LX cues currently fading in or holding ON."""
+        with self._lock:
+            return [cid for cid, sp in self._active_specials.items() if sp.phase in ("in", "hold")]
+
+    def is_special_lx_active(self, cue_id: str) -> bool:
+        """Return True if the Special LX cue is currently ON (fading in or held)."""
+        with self._lock:
+            sp = self._active_specials.get(str(cue_id))
+            return bool(sp is not None and sp.phase in ("in", "hold"))
+
+    def has_active_specials(self) -> bool:
+        """Return True if any Special LX cue is fading in, held, or fading out."""
+        with self._lock:
+            return bool(self._active_specials)
+
+    def _special_lx_factor(self, sp: _ActiveSpecialLx, now_ns: int) -> float:
+        if sp.phase == "hold":
+            return 1.0
+        elapsed_ms = max(0.0, (now_ns - sp.phase_start_ns) / 1_000_000.0)
+        if sp.duration_ms <= 0:
+            return 1.0 if sp.phase == "in" else 0.0
+        t = max(0.0, min(1.0, elapsed_ms / float(sp.duration_ms)))
+        if sp.phase == "in":
+            if t >= 1.0:
+                sp.phase = "hold"
+                return 1.0
+            return ease_value(0.0, 1.0, t, sp.fade_curve)
+        if t >= 1.0:
+            return -1.0
+        return ease_value(1.0, 0.0, t, sp.fade_curve)
 
     def get_fixture_current_pan_tilt(self, channel_num: int) -> tuple[int, int]:
         """Read current live 16-bit Pan/Tilt from the universe buffer (or Home default)."""
@@ -745,6 +853,16 @@ class ArtNetEngine:
                 return self._universes
 
             ordered_cues = sorted(self._active_cues.values(), key=lambda c: c.order_seq)
+            ordered_specials = sorted(self._active_specials.values(), key=lambda s: s.order_seq)
+            special_factors: list[tuple[_ActiveSpecialLx, float]] = []
+            expired_specials: list[str] = []
+            for sp in ordered_specials:
+                fac = self._special_lx_factor(sp, now)
+                if fac < 0.0:
+                    expired_specials.append(sp.cue_id)
+                elif fac > 0.0:
+                    special_factors.append((sp, fac))
+            special_master = 0.0 if self._stage_blackout else self._grand_master
 
             for fixture in self._show.patch:
                 profile = self._profiles.get(fixture.profile_id)
@@ -812,6 +930,22 @@ class ArtNetEngine:
                     htp_dimmer = 255
                     has_dimmer_value = True
 
+                # Apply active Special LX overlays to dimmer (ignore Panic scale)
+                sp_dim_applied = False
+                sp_htp_dimmer = htp_dimmer
+                if special_factors:
+                    base_dim_scaled = htp_dimmer * master_dimmer
+                    sp_dim_val = base_dim_scaled
+                    for sp, fac in special_factors:
+                        st_sp = sp.target_states.get(ch_key)
+                        if st_sp and st_sp.get("dimmer") is not None:
+                            tgt_sp = max(0, min(255, int(st_sp["dimmer"]))) * special_master
+                            sp_dim_val = sp_dim_val + (tgt_sp - sp_dim_val) * fac
+                            sp_dim_applied = True
+                            has_dimmer_value = True
+                    if sp_dim_applied:
+                        sp_htp_dimmer = int(round(max(0.0, min(255.0, sp_dim_val))))
+
                 # Step 2: Evaluate each DMX channel of the fixture
                 for ch_def in profile.get("channels", []):
                     offset = int(ch_def.get("offset", 0))
@@ -828,8 +962,11 @@ class ArtNetEngine:
                         default_val = tc if role == "tilt_coarse" else tf
 
                     if role in DIMMER_ROLES:
-                        scaled = int(round(htp_dimmer * master_dimmer))
-                        buf[idx] = max(0, min(255, scaled))
+                        if sp_dim_applied:
+                            buf[idx] = max(0, min(255, sp_htp_dimmer))
+                        else:
+                            scaled = int(round(htp_dimmer * master_dimmer))
+                            buf[idx] = max(0, min(255, scaled))
                         continue
 
                     # LTP across active cues in chronological start order
@@ -867,6 +1004,16 @@ class ArtNetEngine:
                         if fov_v is not None:
                             ltp_val = fov_v
 
+                    if special_factors:
+                        for sp, fac in special_factors:
+                            st_sp = sp.target_states.get(ch_key)
+                            if not st_sp:
+                                continue
+                            sp_v = self._extract_target_role_value(st_sp, role, offset)
+                            if sp_v is not None:
+                                cur_v = default_val if ltp_val is None else ltp_val
+                                ltp_val = int(round(cur_v + (sp_v - cur_v) * fac))
+
                     if fixture.channel_num in self._locate_channels:
                         if role in COLOR_ROLES:
                             ltp_val = 255 if role in ("red", "green", "blue", "white") else 0
@@ -886,6 +1033,9 @@ class ArtNetEngine:
                         final_v = int(round(final_v * dim_scale * master_dimmer))
 
                     buf[idx] = max(0, min(255, final_v))
+
+            for exp_id in expired_specials:
+                self._active_specials.pop(exp_id, None)
 
             return self._universes
 

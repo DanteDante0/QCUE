@@ -27,6 +27,11 @@ QCue is a cross-platform live show control application built with Python, PySide
   - **Explicit input isolation** per slot: `Unassigned (None)`, `Web Remote Only`, or a specific local controller (no silent overlap or cross-talk across spots).
   - Cue-level **`Joystick`** toggle on the 2D Stage Pad (disarming waits until an off-cue's fade duration finishes) plus sticky **Joystick Override** lock with live status badge showing the overridden slot name (`● OVERRIDE: <Spot>`).
   - **Button Mappings** table (`Input` | `Parameter / Utility` | `Mode` | `Value` | `Press` | `Time`) supporting `Value` vs live `Slider` ride mode, **`Trigger` vs `Hold`** behavior, **timed fade-in/fade-out** (`0.00–30.00 s`, safe under rapid repeated taps), **Hot Strobe**, **Color/Gobo steps**, and **live press-glow** (green = mapped, amber = double-mapped).
+- **Special LX (Independent Lighting Overlays)**:
+  - Dedicated **`Special LX`** tab (compact centered card) for toggleable house lights, work lights, or specials that **ignore GO, Stop, and Panic** and **persist across regular Light Cue changes**.
+  - Right-click fixtures or groups in **`Lighting`** to create or update a Special LX with only the selected fixtures and their current parameters.
+  - Inline editable **`Name`**, **`Duration (ms)`**, and **`Hotkey`** columns (plus fixture count and live **`● ACTIVE` / `OFF`** status); multiple Specials stack independently.
+  - Active Specials appear in the **Active / Running Cues** sidebar in amber with an **`×`** manual override button, and link cleanly to **Cards** and **Web Remote** cards.
 - **Chase Library & Effects**:
   - Persistent `ChasePreset` library saved with the show (`+ New`, `- Del`, `Target:` selector, and `Default` pin toggle).
   - Step builder with per-step channel editor (`Step Channels:`), `0 ms`–`60000 ms` step duration (set `0 ms` for nonstop crossfading), configurable crossfade time, live **`▶ Preview Chase`** / **`■ Stop Chase`**, and live slider feedback.
@@ -112,7 +117,7 @@ To build a standalone binary, double-click **`Build QCue Linux.sh`** (or run `./
 | Shortcut | Action |
 | --- | --- |
 | `Space` | GO (fire standby cue) |
-| `Esc` | Panic (fade out; double-tap for hard blackout) |
+| `Esc` | Panic (fade out; double-tap behavior configurable via **Double-Esc Lights** in Settings — `Ignore lights` by default or `Blackout lights`) |
 | `L` | Load selected cue |
 | `P` | Pause / Resume selected cue |
 | `S` | Stop selected cue |
