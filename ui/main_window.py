@@ -1227,6 +1227,14 @@ class ShowCueMainWindow(QMainWindow):
         settings_act.triggered.connect(self._open_settings_dialog)
         file_menu.addActions([mgr_act, open_act, save_act, save_as_act, bundle_act, settings_act])
 
+        help_menu = self.menuBar().addMenu("&Help")
+        help_guide_act = QAction("QCue Help Guide...", self)
+        help_guide_act.setShortcut(QKeySequence("F1"))
+        help_guide_act.triggered.connect(lambda: self._open_help_dialog())
+        help_shortcuts_act = QAction("Keyboard Shortcuts", self)
+        help_shortcuts_act.triggered.connect(lambda: self._open_help_dialog("keyboard_shortcuts"))
+        help_menu.addActions([help_guide_act, help_shortcuts_act])
+
         # Wire toolbar actions
         self.go_btn.clicked.connect(self._trigger_go)
         self.panic_btn.clicked.connect(self.engine.panic)
@@ -2877,6 +2885,7 @@ class ShowCueMainWindow(QMainWindow):
                     self.cue_table.setFocus(Qt.OtherFocusReason)
                     return True
                 if isinstance(fw, QLineEdit):
+                    fw.returnPressed.emit()
                     fw.editingFinished.emit()
                     fw.clearFocus()
                     self.cue_table.setFocus(Qt.OtherFocusReason)
@@ -3841,6 +3850,19 @@ class ShowCueMainWindow(QMainWindow):
     def _toggle_inspector_panel(self, hidden: bool) -> None:
         self._inspector_frame.setVisible(not hidden)
         self.toggle_inspector_btn.setText("▸ Inspector" if hidden else "▾ Inspector")
+
+    def _open_help_dialog(self, topic_id: str | None = None) -> None:
+        from ui.help_dialog import HelpDialog
+
+        dlg = getattr(self, "_help_dlg", None)
+        if dlg is None:
+            dlg = HelpDialog(self, include_media=True, app_name="QCue")
+            self._help_dlg = dlg
+        if topic_id:
+            dlg.select_topic(topic_id)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _open_settings_dialog(self) -> None:
         dlg = getattr(self, "_settings_dlg", None)

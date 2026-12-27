@@ -90,6 +90,26 @@ def _slugify(text: str) -> str:
     return slug or f"custom_{uuid.uuid4().hex[:6]}"
 
 
+def _strip_profile_channel_suffix(name: str) -> str:
+    """Strip any channel-count tag like '(10ch)', '15-ch', or '7 ch' from a profile name."""
+    cleaned = re.sub(r"\s*[\(\[]?\b\d+\s*-?\s*ch(?:annels?)?\b[\)\]]?", "", name, flags=re.I).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"[\s\-–—•,]+$", "", cleaned).strip()
+    return cleaned or name.strip()
+
+
+def format_profile_display_name(profile: dict[str, Any] | None, fallback_id: str = "") -> str:
+    """Return profile name with a single accurate trailing '(<N>ch)' suffix."""
+    if not isinstance(profile, dict):
+        return fallback_id
+    raw_name = str(profile.get("name") or fallback_id).strip()
+    base = _strip_profile_channel_suffix(raw_name)
+    ch_count = len(profile.get("channels") or [])
+    if ch_count <= 0:
+        ch_count = int(profile.get("footprint", 0) or 0)
+    return f"{base} ({ch_count}ch)" if ch_count > 0 else base
+
+
 class FixtureProfileEditorDialog(QDialog):
     """Dialog to edit DMX fixture personalities (or save as a new profile) and assign channels."""
 
@@ -110,7 +130,9 @@ class FixtureProfileEditorDialog(QDialog):
 
         # Metadata form
         form = QFormLayout()
-        self.name_edit = QLineEdit(existing_profile.get("name", "") if existing_profile else "")
+        self.name_edit = QLineEdit(
+            _strip_profile_channel_suffix(existing_profile.get("name", "")) if existing_profile else ""
+        )
         self.name_edit.setPlaceholderText("e.g. Chauvet SlimPAR RGB + Strobe/Sound (5ch)")
         self.id_edit = QLineEdit(existing_profile.get("id", "") if existing_profile else "")
         self.id_edit.setPlaceholderText("auto-generated if blank")
@@ -285,7 +307,7 @@ class FixtureProfileEditorDialog(QDialog):
 
     def build_profile(self) -> dict[str, Any]:
         """Build the serialized fixture personality dictionary."""
-        name = self.name_edit.text().strip() or "Custom Fixture"
+        name = _strip_profile_channel_suffix(self.name_edit.text().strip() or "Custom Fixture")
         base_pid = self.id_edit.text().strip() or _slugify(name)
         if self.save_as_new:
             cand = _slugify(name)
@@ -555,7 +577,7 @@ class LightInspectorWidget(QWidget):
         self.addr_spin.setPrefix("DMX ")
         self.addr_spin.setFixedWidth(86)
         self.qty_spin = QSpinBox()
-        self.qty_spin.setRange(1, 64)
+        self.qty_spin.setRange(1, 99)
         self.qty_spin.setValue(1)
         self.qty_spin.setPrefix("×")
         self.qty_spin.setFixedWidth(54)
@@ -1287,7 +1309,7 @@ class LightInspectorWidget(QWidget):
             self.profile_combo.clear()
             for pid in ordered_ids:
                 pdata = self._artnet.profiles[pid]
-                self.profile_combo.addItem(f"{pdata.get('name', pid)}", pid)
+                self.profile_combo.addItem(format_profile_display_name(pdata, pid), pid)
             if prev:
                 idx = self.profile_combo.findData(prev)
                 if idx >= 0:
@@ -2013,7 +2035,8 @@ class LightInspectorWidget(QWidget):
             for r, fx in enumerate(self._show.patch):
                 ch_item = QTableWidgetItem(str(fx.channel_num))
                 ch_item.setFlags(ch_item.flags() & ~Qt.ItemIsEditable)
-                prof_item = QTableWidgetItem(fx.profile_id)
+                prof_data = self._artnet.profiles.get(fx.profile_id)
+                prof_item = QTableWidgetItem(format_profile_display_name(prof_data, fx.profile_id))
                 prof_item.setFlags(prof_item.flags() & ~Qt.ItemIsEditable)
                 grp_item = QTableWidgetItem(self._fixture_groups_for_channel(fx.channel_num))
                 grp_item.setFlags(grp_item.flags() & ~Qt.ItemIsEditable)
@@ -2032,6 +2055,30 @@ class LightInspectorWidget(QWidget):
         if getattr(self, "joystick_panel", None) is not None:
             self.joystick_panel._refresh_target_combo()
 
+    def _fixture_footprint(self, profile_id: str) -> int:
+        prof = self._artnet.profiles.get(profile_id)
+        if not isinstance(prof, dict):
+            return 1
+        ch_count = len(prof.get("channels") or [])
+        return max(1, ch_count if ch_count > 0 else int(prof.get("footprint", 1) or 1))
+
+    def _find_dmx_collision(
+        self, uni: int, addr: int, fp: int, exclude_channel: int | None = None
+    ) -> PatchedFixture | None:
+        if self._show is None:
+            return None
+        new_end = addr + fp - 1
+        for other in self._show.patch:
+            if exclude_channel is not None and other.channel_num == exclude_channel:
+                continue
+            if other.universe != uni:
+                continue
+            o_fp = self._fixture_footprint(other.profile_id)
+            o_end = other.dmx_address + o_fp - 1
+            if addr <= o_end and other.dmx_address <= new_end:
+                return other
+        return None
+
     def _on_patch_item_changed(self, item: QTableWidgetItem) -> None:
         if self._show is None or self._locked:
             return
@@ -2040,7 +2087,9 @@ class LightInspectorWidget(QWidget):
         if not (0 <= r < len(self._show.patch)):
             return
         fx = self._show.patch[r]
+        fp = self._fixture_footprint(fx.profile_id)
         changed = False
+        warning_msg: str | None = None
         self.patch_table.blockSignals(True)
         try:
             if c == 1:
@@ -2055,8 +2104,16 @@ class LightInspectorWidget(QWidget):
                 except ValueError:
                     new_uni = fx.universe
                 if new_uni != fx.universe:
-                    fx.universe = new_uni
-                    changed = True
+                    conflict = self._find_dmx_collision(new_uni, fx.dmx_address, fp, exclude_channel=fx.channel_num)
+                    if conflict is not None:
+                        c_fp = self._fixture_footprint(conflict.profile_id)
+                        warning_msg = (
+                            f"Cannot move '{fx.label}' to Universe {new_uni} at DMX {fx.dmx_address}–{fx.dmx_address + fp - 1}: "
+                            f"overlaps '{conflict.label}' (Ch {conflict.channel_num}, DMX {conflict.dmx_address}–{conflict.dmx_address + c_fp - 1})."
+                        )
+                    else:
+                        fx.universe = new_uni
+                        changed = True
                 item.setText(str(fx.universe))
             elif c == 4:
                 try:
@@ -2064,14 +2121,31 @@ class LightInspectorWidget(QWidget):
                 except ValueError:
                     new_addr = fx.dmx_address
                 if new_addr != fx.dmx_address:
-                    fx.dmx_address = new_addr
-                    changed = True
+                    if new_addr + fp - 1 > 512:
+                        warning_msg = (
+                            f"Cannot move '{fx.label}' ({fp} ch) to DMX {new_addr}: "
+                            f"would exceed channel 512 (max start address is {513 - fp})."
+                        )
+                    else:
+                        conflict = self._find_dmx_collision(fx.universe, new_addr, fp, exclude_channel=fx.channel_num)
+                        if conflict is not None:
+                            c_fp = self._fixture_footprint(conflict.profile_id)
+                            warning_msg = (
+                                f"Cannot move '{fx.label}' to DMX {new_addr}–{new_addr + fp - 1} in Universe {fx.universe}: "
+                                f"overlaps '{conflict.label}' (Ch {conflict.channel_num}, DMX {conflict.dmx_address}–{conflict.dmx_address + c_fp - 1})."
+                            )
+                        else:
+                            fx.dmx_address = new_addr
+                            changed = True
                 item.setText(str(fx.dmx_address))
         finally:
             self.patch_table.blockSignals(False)
+        if warning_msg:
+            QMessageBox.warning(self, "DMX Address Conflict", warning_msg)
         if changed:
             self._artnet.configure_from_show(self._show)
             self._refresh_groups()
+            self._compute_next_free_address()
             self.show_modified.emit()
 
     def _refresh_groups(self, select_group_id: str | None = None) -> None:
@@ -2124,12 +2198,9 @@ class LightInspectorWidget(QWidget):
         # Populate 1-click checkable membership list for ALL patched fixtures
         for fx in self._show.patch:
             prof = self._artnet.profiles.get(fx.profile_id)
-            prof_name = str(prof.get("name", fx.profile_id)) if prof else fx.profile_id
-            fp = int(prof.get("footprint", len(prof.get("channels", [])))) if prof else 0
-            has_fp_in_name = bool(fp > 0 and re.search(rf"\b{fp}\s*-?\s*ch\b", prof_name, re.I))
-            fp_txt = f", {fp}ch" if (fp > 0 and not has_fp_in_name) else ""
+            prof_display = format_profile_display_name(prof, fx.profile_id)
             chk_item = QListWidgetItem(
-                f"{fx.label} (Ch {fx.channel_num} • U{fx.universe}.{fx.dmx_address} • {prof_name}{fp_txt})"
+                f"{fx.label} (Ch {fx.channel_num} • U{fx.universe}.{fx.dmx_address} • {prof_display})"
             )
             chk_item.setFlags(chk_item.flags() | Qt.ItemIsUserCheckable)
             chk_item.setCheckState(Qt.Checked if fx.channel_num in grp.channel_nums else Qt.Unchecked)
@@ -2371,6 +2442,73 @@ class LightInspectorWidget(QWidget):
         if self.label_edit.text().strip():
             self._add_patched_fixture()
 
+    def _prompt_batch_gap_dialog(self, uni: int, fp: int, qty: int, start_addr: int) -> int | None:
+        """Prompt for optional blank-channel gap when batch-patching qty > 1 fixtures."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Batch Patch Spacing (×{qty})")
+        dlg.setMinimumWidth(340)
+        lay = QVBoxLayout(dlg)
+
+        info = QLabel(
+            f"Patching <b>{qty}</b> fixtures ({fp} ch each) in Universe <b>{uni}</b> starting at DMX <b>{start_addr}</b>."
+        )
+        info.setWordWrap(True)
+        lay.addWidget(info)
+
+        form = QFormLayout()
+        gap_spin = QSpinBox()
+        gap_spin.setRange(0, 511)
+        gap_spin.setValue(10)
+        gap_spin.setSuffix(" ch")
+        gap_spin.setToolTip("Blank DMX channels to leave between each fixture (0 = back-to-back)")
+        form.addRow("Gap between fixtures:", gap_spin)
+        lay.addLayout(form)
+
+        preview_lbl = QLabel()
+        preview_lbl.setWordWrap(True)
+        preview_lbl.setStyleSheet("color: #9ED9B3; font-size: 11px;")
+        lay.addWidget(preview_lbl)
+
+        def _update_preview(gap: int) -> None:
+            step = fp + gap
+            addrs: list[str] = []
+            overflow = False
+            for idx in range(qty):
+                a = start_addr + idx * step
+                if a + fp - 1 > 512:
+                    overflow = True
+                    break
+                if idx < 8:
+                    addrs.append(str(a))
+            if qty > 8 and not overflow:
+                addrs.append("…")
+            txt = f"Step: {step} ch  •  Addresses: {', '.join(addrs) if addrs else '(none fit)'}"
+            if overflow:
+                preview_lbl.setStyleSheet("color: #FBBF24; font-size: 11px;")
+                txt += "  (exceeds DMX 512)"
+            else:
+                preview_lbl.setStyleSheet("color: #9ED9B3; font-size: 11px;")
+            preview_lbl.setText(txt)
+
+        gap_spin.valueChanged.connect(_update_preview)
+        _update_preview(10)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = QPushButton("Cancel")
+        ok_btn = QPushButton(f"Patch ×{qty}")
+        ok_btn.setDefault(True)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(ok_btn)
+        lay.addLayout(btns)
+
+        cancel_btn.clicked.connect(dlg.reject)
+        ok_btn.clicked.connect(dlg.accept)
+        gap_spin.selectAll()
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return int(gap_spin.value())
+
     def _add_patched_fixture(self) -> None:
         if self._show is None or self._locked:
             return
@@ -2384,6 +2522,13 @@ class LightInspectorWidget(QWidget):
         base_label = self.label_edit.text().strip()
         next_ch = max((fx.channel_num for fx in self._show.patch), default=0) + 1
         req_addr = self.addr_spin.value()
+
+        gap = 0
+        if qty > 1:
+            chosen_gap = self._prompt_batch_gap_dialog(uni, fp, qty, req_addr)
+            if chosen_gap is None:
+                return
+            gap = chosen_gap
 
         added = 0
         for i in range(qty):
@@ -2404,7 +2549,7 @@ class LightInspectorWidget(QWidget):
                         break
                     addr = found
             else:
-                found = self._find_next_free_dmx(uni, fp, start_from=req_addr + fp)
+                found = self._find_next_free_dmx(uni, fp, start_from=req_addr + fp + gap)
                 if found is None:
                     found = self._find_next_free_dmx(uni, fp)
                 if found is None:
