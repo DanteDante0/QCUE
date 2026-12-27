@@ -1347,10 +1347,6 @@ class LightInspectorWidget(QWidget):
         self.patch_table.clearSelection()
         self.patch_table.blockSignals(False)
         self._refresh_profile_combo()
-        self._chase_feedback_timer = QTimer(self)
-        self._chase_feedback_timer.setInterval(50)
-        self._chase_feedback_timer.timeout.connect(self._poll_chase_slider_feedback)
-        self._chase_feedback_timer.start()
         self._refresh_patch_table()
         self._refresh_groups()
         self._refresh_zones()
@@ -3327,9 +3323,20 @@ class LightInspectorWidget(QWidget):
         if self._show is None or self._locked:
             return False
         raw = json.loads(Path(src_path).read_text(encoding="utf-8"))
+        existing_cp = {
+            str(cp.get("id")): i
+            for i, cp in enumerate(self._show.custom_profiles)
+            if isinstance(cp, dict) and cp.get("id")
+        }
         for cp in raw.get("custom_profiles", []) or []:
             if isinstance(cp, dict) and cp.get("id"):
                 self._artnet.register_profile(cp, persist=True)
+                pid = str(cp["id"])
+                if pid in existing_cp:
+                    self._show.custom_profiles[existing_cp[pid]] = dict(cp)
+                else:
+                    existing_cp[pid] = len(self._show.custom_profiles)
+                    self._show.custom_profiles.append(dict(cp))
         new_patch: list[PatchedFixture] = []
         for item in raw.get("patch", []) or []:
             new_patch.append(
@@ -3337,7 +3344,7 @@ class LightInspectorWidget(QWidget):
                     channel_num=int(item["channel_num"]),
                     label=str(item.get("label", f"Fixture {item['channel_num']}")),
                     profile_id=str(item.get("profile_id", "generic_dimmer_1ch")),
-                    universe=int(item.get("universe", 1)),
+                    universe=int(item.get("universe", 0)),
                     dmx_address=int(item.get("dmx_address", 1)),
                 )
             )
@@ -3354,10 +3361,6 @@ class LightInspectorWidget(QWidget):
         self._show.fixture_groups = new_groups
         self._artnet.configure_from_show(self._show)
         self._refresh_profile_combo()
-        self._chase_feedback_timer = QTimer(self)
-        self._chase_feedback_timer.setInterval(50)
-        self._chase_feedback_timer.timeout.connect(self._poll_chase_slider_feedback)
-        self._chase_feedback_timer.start()
         self._refresh_patch_table()
         self._refresh_groups()
         self._compute_next_free_address()

@@ -1242,9 +1242,11 @@ class ShowCueMainWindow(QMainWindow):
         save_as_act.triggered.connect(self._save_show_as_dialog)
         bundle_act = QAction("Export Show Bundle (.zip)...", self)
         bundle_act.triggered.connect(self._export_show_bundle_dialog)
+        import_bundle_act = QAction("Import Show Bundle (.zip)...", self)
+        import_bundle_act.triggered.connect(self._import_show_bundle_dialog)
         settings_act = QAction("Show Settings...", self)
         settings_act.triggered.connect(self._open_settings_dialog)
-        file_menu.addActions([mgr_act, open_act, save_act, save_as_act, bundle_act, settings_act])
+        file_menu.addActions([mgr_act, open_act, save_act, save_as_act, bundle_act, import_bundle_act, settings_act])
 
         help_menu = self.menuBar().addMenu("&Help")
         help_guide_act = QAction("QCue Help Guide...", self)
@@ -3852,11 +3854,39 @@ class ShowCueMainWindow(QMainWindow):
         if entries:
             self.undo_stack.push(DeleteCueCommand(self.cue_model, self.engine, entries))
 
+    @staticmethod
+    def _sanitize_bundle_name(name: str) -> str:
+        import re
+
+        cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(name or "")).strip(" .")
+        return cleaned or "show"
+
     def _export_show_bundle_dialog(self) -> None:
-        default_name = f"{self.engine.show.show_name.replace(' ', '_')}_bundle.zip"
+        safe_name = self._sanitize_bundle_name(self.engine.show.show_name)
+        default_name = f"{safe_name}_bundle.zip"
         path, _ = QFileDialog.getSaveFileName(self, "Export Show Bundle (.zip)", default_name, "Zip Archive (*.zip)")
-        if path:
+        if not path:
+            return
+        try:
             count = self.export_show_bundle(Path(path))
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Show Bundle Failed", f"Could not export bundle:\n{exc}")
+            return
+        missing = list(getattr(self, "_last_bundle_missing_media", []))
+        if missing:
+            preview = "\n".join(f"• {m}" for m in missing[:15])
+            if len(missing) > 15:
+                preview += f"\n… and {len(missing) - 15} more"
+            QMessageBox.warning(
+                self,
+                "Missing Media Files",
+                f"Exported bundle with {count} media file(s), but {len(missing)} referenced file(s) could not be found and were skipped:\n\n{preview}",
+            )
+            self.statusBar().showMessage(
+                f"Exported bundle ({count} media file(s), {len(missing)} missing) -> {Path(path).name}",
+                6000,
+            )
+        else:
             self.statusBar().showMessage(f"Exported show bundle with {count} media file(s) -> {Path(path).name}", 5000)
 
     def export_show_bundle(self, zip_path: Path) -> int:
@@ -3870,16 +3900,17 @@ class ShowCueMainWindow(QMainWindow):
         bundled_show = copy.deepcopy(self.engine.show)
         copied_files = 0
         seen_names: set[str] = set()
+        missing_media: list[str] = []
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             media_dir = tmp_dir / "media"
-            media_dir.mkdir(parents=True, exist_ok=True)
             for cue in bundled_show.cues:
                 if not cue.file_path:
                     continue
                 src = resolve_media_path(cue.file_path, root)
                 if src is not None and src.exists():
+                    media_dir.mkdir(parents=True, exist_ok=True)
                     dest_name = src.name
                     if dest_name in seen_names:
                         dest_name = f"{cue.id[:8]}_{src.name}"
@@ -3887,16 +3918,58 @@ class ShowCueMainWindow(QMainWindow):
                     shutil.copy2(src, media_dir / dest_name)
                     cue.file_path = f"media/{dest_name}"
                     copied_files += 1
+                else:
+                    label = f"{cue.number + ' ' if cue.number else ''}{cue.name}: {cue.file_path}"
+                    missing_media.append(label)
 
-            show_file = tmp_dir / f"{bundled_show.show_name or 'show'}.cueshow"
+            safe_name = self._sanitize_bundle_name(bundled_show.show_name)
+            show_file = tmp_dir / f"{safe_name}.cueshow"
             show_file.write_text(json.dumps(show_to_dict(bundled_show), indent=2), encoding="utf-8")
 
             zip_path.parent.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.write(show_file, arcname=show_file.name)
-                for mf in media_dir.iterdir():
-                    zf.write(mf, arcname=f"media/{mf.name}")
+                if media_dir.is_dir():
+                    for mf in media_dir.iterdir():
+                        zf.write(mf, arcname=f"media/{mf.name}")
+        self._last_bundle_missing_media = missing_media
         return copied_files
+
+    def _import_show_bundle_dialog(self) -> None:
+        zip_str, _ = QFileDialog.getOpenFileName(self, "Import Show Bundle (.zip)", "", "Zip Archive (*.zip)")
+        if not zip_str:
+            return
+        dest_str = QFileDialog.getExistingDirectory(self, "Choose Folder to Extract Show Bundle")
+        if not dest_str:
+            return
+        try:
+            show_file = self.import_show_bundle(Path(zip_str), Path(dest_str))
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Show Bundle Failed", f"Could not import bundle:\n{exc}")
+            return
+        self._show_path = show_file
+        _remember_recent_show(self._show_path)
+        self.engine.set_show(load_show(self._show_path), project_root=self._show_path.parent)
+        self._bind_show_to_ui()
+        self.statusBar().showMessage(f"Imported show bundle -> {show_file.name}", 5000)
+
+    def import_show_bundle(self, zip_path: Path, dest_dir: Path) -> Path:
+        """Safely extract a .zip show bundle into dest_dir and return the .cueshow path."""
+        dest_root = dest_dir.resolve()
+        dest_root.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            members = zf.infolist()
+            for info in members:
+                target = (dest_root / info.filename).resolve()
+                if target != dest_root and dest_root not in target.parents:
+                    raise ValueError(f"Unsafe path in archive: {info.filename}")
+            zf.extractall(dest_root)
+        cueshow_files = sorted(dest_root.glob("*.cueshow"))
+        if not cueshow_files:
+            cueshow_files = sorted(dest_root.rglob("*.cueshow"))
+        if not cueshow_files:
+            raise FileNotFoundError("No .cueshow file found inside the zip bundle.")
+        return cueshow_files[0]
 
     def _jump_to_cue_dialog(self) -> None:
         text, ok = QInputDialog.getText(self, "Jump to Cue", "Cue Number:")
