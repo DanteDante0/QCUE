@@ -271,7 +271,7 @@ class JoystickPanelWidget(QWidget):
         dev_row = QHBoxLayout()
         self.device_combo = QComboBox()
         self.refresh_dev_btn = QPushButton("↻")
-        self.refresh_dev_btn.setFixedWidth(28)
+        self.refresh_dev_btn.setFixedWidth(33)
         self.refresh_dev_btn.setToolTip("Rescan attached USB/Bluetooth game controllers")
         dev_row.addWidget(self.device_combo, 1)
         dev_row.addWidget(self.refresh_dev_btn)
