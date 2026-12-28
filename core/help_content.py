@@ -189,16 +189,17 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
             "id": "stage_pad_2d",
             "category": "Lighting & DMX",
             "title": "2D Stage Pad (Pan / Tilt, Home & Invert)",
-            "keywords": "2d stage pad pan tilt 16-bit home invert h invert v joystick preset",
+            "keywords": "2d stage pad pan tilt 16-bit home reset invert h invert v joystick preset position palette amber green",
             "html": """
 <h2>2D Stage Pad (16-bit Pan / Tilt)</h2>
 <p>Controls moving-head fixtures with coarse/fine 16-bit precision (<code>0–65535</code>).</p>
 <ul>
-  <li><b>Drag or Type:</b> Drag the puck inside the pad for fast aiming, or edit the <b>Pan</b> and <b>Tilt</b> spinboxes for exact coordinates.</li>
-  <li><b>Home Button:</b> Click <b>Home</b> to save the current position as the boot-up home position for moving fixtures. Right-click it to recall or reset Home.</li>
+  <li><b>Drag, Scroll, or Type:</b> Drag the puck inside the pad for fast aiming, scroll the <b>Pan</b> / <b>Tilt</b> fields in steps of <code>50</code>, or type exact coordinates.</li>
+  <li><b>Home &amp; Reset Buttons:</b> Click <b>Home</b> to save the current position as the boot-up home position (right-click to recall or reset default). Click <b>Reset</b> to move the selected fixture(s) back to the saved Home position.</li>
   <li><b>Invert H / Invert V Toggles:</b> Flip horizontal (Pan) or vertical (Tilt) pad direction to match fixture hanging orientation.</li>
   <li><b>Joystick Toggle:</b> Arms Followspot Joystick control when the selected Light Cue triggers. Turning it <b>Off</b> hands control back to the cue (after any fade duration finishes).</li>
-  <li><b>Stage Presets:</b> Save reusable positions (e.g. <i>Center Stage</i>, <i>Podium</i>, <i>Back Wall</i>) using <b>+ Preset</b>, <b>Update</b>, <b>Rename</b>, and <b>Remove</b>.</li>
+  <li><b>Per-Fixture Position Palettes:</b> Displayed in a compact 4-column scrollable grid using <b>+ Preset</b>, <b>Update</b>, <b>Rename</b>, and <b>Remove</b>. Each preset stores individual coordinates per fixture (with global fallback for older shows). Selecting a group recalls each fixture's own saved position.</li>
+  <li><b>Color States &amp; Click-to-Save:</b> A <b>green</b> border means the preset is saved for all selected fixture(s). When selected but missing one or more fixture positions, the border turns <b>amber</b> — clicking it saves the unassigned fixture(s)' current Pan/Tilt into the preset (undoable with <code>Cmd+Z</code> / <code>Ctrl+Z</code>; disabled under Show Lock).</li>
 </ul>
 """,
         },
