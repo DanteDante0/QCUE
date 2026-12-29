@@ -1374,6 +1374,20 @@ class LightInspectorWidget(QWidget):
     def bind_show(self, show: Show) -> None:
         self._show = show
         self._selected_channels = []
+        self._active_zone_id = None
+        self._cue = None
+        self._chase_cue = None
+        self._chase_preset = None
+        self._chase_steps = []
+        self._cue_dirty = False
+        self._chase_dirty = False
+        self._default_chase_id = None
+        if hasattr(self, "update_cue_btn"):
+            self.update_cue_btn.setEnabled(False)
+        if hasattr(self, "update_chase_btn"):
+            self.update_chase_btn.setEnabled(False)
+        if hasattr(self, "chase_name_edit"):
+            self.chase_name_edit.clear()
         self.patch_table.blockSignals(True)
         self.patch_table.clearSelection()
         self.patch_table.blockSignals(False)
@@ -1384,6 +1398,7 @@ class LightInspectorWidget(QWidget):
         self._refresh_favorite_colors()
         self._compute_next_free_address()
         self.refresh_chase_targets()
+        self._refresh_chase_steps_list()
         self._refresh_available_show_patches()
         if self.joystick_panel is not None:
             self.joystick_panel.bind_show(show)
@@ -2876,13 +2891,18 @@ class LightInspectorWidget(QWidget):
                 target_lbl = pair[0]
         if target_lbl is not None:
             target_lbl.setStyleSheet("QLabel { color: #F59E0B; font-weight: 700; padding-right: 2px; }")
-            QTimer.singleShot(
-                900,
-                lambda l=target_lbl: l.setStyleSheet(
+            def _reset_lbl(l=target_lbl) -> None:
+                try:
+                    import shiboken6
+                    if not shiboken6.isValid(l):
+                        return
+                except Exception:
+                    return
+                l.setStyleSheet(
                     "QLabel { color: #D7E2DA; padding-right: 2px; }"
                     "QLabel:hover { color: #50C878; text-decoration: underline; }"
-                ),
-            )
+                )
+            QTimer.singleShot(900, _reset_lbl)
         self.parameter_selected.emit(param_key, label, val)
 
     def read_current_param_value(self, param_key: str) -> int | None:
@@ -2986,6 +3006,8 @@ class LightInspectorWidget(QWidget):
     def _rebuild_extra_channel_sliders(self) -> None:
         while self.extra_form.rowCount():
             self.extra_form.removeRow(0)
+        for _sl, ed in self._extra_sliders.values():
+            self._slider_inputs = [pair for pair in self._slider_inputs if pair[0] is not ed]
         self._extra_sliders.clear()
 
         if self._show is None or not self._selected_channels:

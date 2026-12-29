@@ -68,7 +68,7 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
   <li><b>STOP / Panic [Esc]:</b> First press smoothly fades out all active cues. Double-tap <b>Esc</b> (&lt;500 ms) hard-stops playback; configure <b>Double-Esc Lights</b> in <b>File → Show Settings…</b> to either <i>Ignore lights (default)</i> or <i>Blackout lights</i>.</li>
   <li><b>Pause [P]:</b> Pauses or resumes the selected cue.</li>
   <li><b>Load [L] / Preview [V]:</b> Load readies a cue without firing; Preview restarts the selected cue for quick rehearsal checks.</li>
-  <li><b>Show Lock [Cmd+L / Ctrl+L]:</b> Locks editing controls during a live performance while keeping playback and transport active.</li>
+  <li><b>Show Lock [Cmd+L / Ctrl+L]:</b> Locks editing controls (including <b>Special LX</b>, <b>Cards</b>, <b>Access</b>, <b>Auto-Number</b>, <b>Web Remote Port</b>, and <b>Show Settings</b>) during a live performance while keeping playback, card/special triggers, and transport active.</li>
   <li><b>Audition:</b> Runs cues locally without outputting live DMX to the rig.</li>
 </ul>
 """,
@@ -279,18 +279,19 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
         {
             "id": "joystick_mappings",
             "category": "Followspot / Joystick",
-            "title": "Button Mappings, Trigger/Hold & Fade Time",
-            "keywords": "button mapping learn input value slider trigger hold time fade color preset none unassigned",
+            "title": "Button Mappings, Trigger/Hold/Toggle & Fade Time",
+            "keywords": "button mapping learn input value slider trigger hold toggle time fade color preset none unassigned web remote custom buttons",
             "html": """
 <h2>Button &amp; Trigger Mappings</h2>
-<p>Each mapping row has 6 columns: <b>Input | Parameter / Utility | Mode | Value | Press | Time</b>.</p>
+<p>Each mapping row has <b>Input | Parameter / Utility | Mode | Value | Press | Time</b> (plus a <b>Color</b> swatch column on the <b>Web Remote Custom Buttons</b> profile).</p>
 <ul>
-  <li><b>Defaults:</b> Bundled profiles list common buttons so press-glow works immediately, with <b>only <code>Joystick Override</code></b> pre-mapped. Every other button and every new <b>+ Add Mapping</b> row starts as <b>(None / Unassigned)</b>.</li>
+  <li><b>Defaults &amp; Auto-Apply Profiles:</b> Selecting a different <b>Profile</b> applies it immediately (with <b>Cmd+Z / Ctrl+Z</b> undo). Bundled profiles list common buttons so press-glow works immediately, with <b>only <code>Joystick Override</code></b> pre-mapped. Every other button and every new <b>+ Add Mapping</b> row starts as <b>(None / Unassigned)</b>.</li>
+  <li><b>Web Remote Custom Buttons Profile:</b> Automatically selects <b>Web Remote</b> as the controller, numbers buttons <b>1, 2, 3…</b> (8 default, expandable via <b>+ Add Mapping</b>), and adds a per-button color picker shown in a grid card beside the Web Remote joystick pad.</li>
   <li><b>Learn Input:</b> Click <b>Learn Input</b>, then press any button, trigger, stick axis, or D-Pad on the controller to capture it into the selected row.</li>
   <li><b>Click-to-Extract Parameters:</b> Click any slider label in <b>Dimmer, Color &amp; Effects</b> — or right-click a favorite color swatch — to drop its parameter &amp; current value straight into the mapping row.</li>
   <li><b>Mode (Value / Slider):</b> <i>Value</i> fires a fixed DMX value (`0–255` or RGB swatch). <i>Slider</i> rides a live inspector slider or analog controller axis.</li>
-  <li><b>Press (Trigger / Hold):</b> <i>Trigger</i> activates the parameter on press. <i>Hold</i> keeps it active only while held and restores the previous state (and UI slider) on release.</li>
-  <li><b>Time (0.00–30.00 s):</b> Fades parameter changes gently or snaps at <code>0.00 s</code>. Rapidly tapping a <i>Hold + Time</i> button preserves the original baseline so levels never ratchet upward.</li>
+  <li><b>Press (Trigger / Hold / Toggle):</b> <i>Trigger</i> activates the parameter on press. <i>Hold</i> keeps it active only while held and restores the previous state (and UI slider) on release. <i>Toggle</i> applies the value on first press and restores the current light cue value on second press. Selecting a <b>dimmer</b> or <b>color</b> parameter defaults Press to <b>Toggle</b> and Value to <b>255</b>.</li>
+  <li><b>Time (0.00–30.00 s):</b> Fades parameter changes gently or snaps at <code>0.00 s</code>. Rapidly tapping a <i>Hold</i> or <i>Toggle</i> button with fade time preserves the original baseline so levels never ratchet upward.</li>
 </ul>
 """,
         },
@@ -403,8 +404,23 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
 <p>Run a wireless tablet or headless Raspberry Pi followspot operator directly from a browser.</p>
 <ul>
   <li><b>Safe Defaults:</b> New Web Remote sessions start on <b>Unassigned (None)</b>. Only Followspot slots explicitly set to <b>Web Remote Only</b> in the desktop app are selectable; disabled and local-controller slots are greyed out.</li>
-  <li><b>Touch Controls:</b> Multi-touch relative thumbstick (or switch to <i>Absolute</i> stage pad), momentary <b>HOLD STROBE</b>, <b>OVERRIDE</b>, <b>Fine 0.25x / Fast 2x</b>, <b>Park / Home</b>, <b>Spot Dim</b> slider, <b>Zoom +/-</b>, and synced Color/Gobo chips.</li>
-  <li><b>HTML5 Gamepad Support:</b> Plug a USB/Bluetooth gamepad into the remote browser device (e.g. Raspberry Pi running Chromium) and it streams controller axes and buttons automatically.</li>
+  <li><b>Touch Controls:</b> Multi-touch relative thumbstick (or switch to <i>Absolute</i> stage pad), side-by-side <b>Custom Buttons</b> card (2×4 default, auto-scales as you add more, with glowing emerald Toggle and amber Hold indicators), <b>Invert H / Invert V</b> toggles synced both ways with Joystick Setup, momentary <b>HOLD STROBE</b>, <b>OVERRIDE</b>, <b>Fine 0.25x / Fast 2x</b>, <b>Park / Home</b>, <b>Spot Dim</b> slider, <b>Zoom +/-</b>, and synced Color/Gobo chips.</li>
+  <li><b>HTML5 Gamepad Support (Opt-In):</b> Click <b>Gamepad: Off</b> to enable forwarding a USB/Bluetooth controller attached to the remote browser device (e.g. Raspberry Pi running Chromium). It defaults to <b>Off</b> to prevent overlapping desktop Spot controllers.</li>
+</ul>
+""",
+        },
+        {
+            "id": "web_remote_access",
+            "category": "Cards & Web Remote",
+            "title": "Web Remote PIN & Access Control",
+            "keywords": "access pin login user manager security log csrf session",
+            "html": """
+<h2>Web Remote Access Control (<code>Access</code> Tab)</h2>
+<p>Protect your Web Remote on shared venue Wi-Fi from the <b>Access</b> tab.</p>
+<ul>
+  <li><b>Require PIN:</b> Enable to require browser operators to sign in before viewing or controlling the show.</li>
+  <li><b>User Manager:</b> Add or remove named operator PINs; removing a user immediately revokes their active session.</li>
+  <li><b>Live Access Log:</b> Displays timestamped sign-in, sign-out, and failed-attempt entries with client IP addresses.</li>
 </ul>
 """,
         },

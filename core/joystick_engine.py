@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -105,6 +106,7 @@ class JoystickEngine:
         self._on_status_changed = on_status_changed
         self._on_parameter_lookup = on_parameter_lookup
         self._show: Show | None = None
+        self._lock = threading.RLock()
         self._cue_armed: bool = False
         self._armed_cue_id: str | None = None
         self._runtimes: dict[str, JoystickSlotRuntime] = {}
@@ -154,21 +156,25 @@ class JoystickEngine:
             self._on_parameter_lookup = on_parameter_lookup
 
     def configure_from_show(self, show: Show) -> None:
-        self._show = show
-        valid_ids = {str(s.get("id", "")) for s in (show.joystick_slots or []) if isinstance(s, dict)}
-        for sid in list(self._runtimes.keys()):
-            if sid not in valid_ids:
-                rt = self._runtimes.pop(sid)
-                if rt.active_control:
-                    self._clear_slot_dmx_by_show(show, sid)
-        for s in show.joystick_slots or []:
-            if isinstance(s, dict) and s.get("id"):
-                self.runtime_for(str(s["id"]))
+        with self._lock:
+            old_show = self._show
+            for sid, rt in list(self._runtimes.items()):
+                if rt.active_control and old_show is not None:
+                    self._clear_slot_dmx_by_show(old_show, sid)
+            self._runtimes.clear()
+            self._cue_armed = False
+            self._armed_cue_id = None
+            self._learn_callback = None
+            self._show = show
+            for s in show.joystick_slots or []:
+                if isinstance(s, dict) and s.get("id"):
+                    self.runtime_for(str(s["id"]))
 
     def runtime_for(self, slot_id: str) -> JoystickSlotRuntime:
-        if slot_id not in self._runtimes:
-            self._runtimes[slot_id] = JoystickSlotRuntime(slot_id=slot_id)
-        return self._runtimes[slot_id]
+        with self._lock:
+            if slot_id not in self._runtimes:
+                self._runtimes[slot_id] = JoystickSlotRuntime(slot_id=slot_id)
+            return self._runtimes[slot_id]
 
     def init_hardware(self) -> bool:
         """Lazily initialize SDL joystick subsystem without touching audio or creating windows."""
@@ -369,6 +375,16 @@ class JoystickEngine:
             slot["deadzone"] = round(min(0.35, drift + 0.05), 3)
         return px, py
 
+    @staticmethod
+    def _clamp_finite(val: Any, lo: float, hi: float, default: float = 0.0) -> float:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(f):
+            return default
+        return max(lo, min(hi, f))
+
     def ingest_web_input(
         self,
         slot_id: str,
@@ -383,30 +399,44 @@ class JoystickEngine:
         source_label: str = "Web Remote",
     ) -> None:
         """Accept live controller or multi-touch input from Chromium / Pi / tablet Web Remote."""
-        if self._show is not None:
-            slot = next((s for s in self._show.joystick_slots if str(s.get("id")) == slot_id), None)
-            if slot is None or str(slot.get("device_id") or "").strip() != WEB_REMOTE_DEVICE_ID:
-                return
-        rt = self.runtime_for(slot_id)
-        rt.web_last_ts = time.monotonic()
-        rt.web_source_label = source_label
-        if axes is not None:
-            rt.web_axes = {int(k): max(-1.0, min(1.0, float(v))) for k, v in axes.items()}
-        if pressed is not None:
-            rt.web_pressed = {str(x) for x in pressed}
-        rt.web_touch_xy = (
-            (max(-1.0, min(1.0, float(touch_xy[0]))), max(-1.0, min(1.0, float(touch_xy[1]))))
-            if touch_xy is not None
-            else None
-        )
-        rt.web_abs_xy = (
-            (max(0.0, min(1.0, float(abs_xy[0]))), max(0.0, min(1.0, float(abs_xy[1]))))
-            if abs_xy is not None
-            else None
-        )
-        rt.web_hold_strobe = bool(hold_strobe)
-        rt.web_fine = bool(fine)
-        rt.web_fast = bool(fast)
+        with self._lock:
+            if self._show is not None:
+                slot = next((s for s in self._show.joystick_slots if str(s.get("id")) == slot_id), None)
+                if slot is None or str(slot.get("device_id") or "").strip() != WEB_REMOTE_DEVICE_ID:
+                    return
+            rt = self.runtime_for(slot_id)
+            rt.web_last_ts = time.monotonic()
+            rt.web_source_label = source_label
+            if isinstance(axes, dict):
+                clean_axes: dict[int, float] = {}
+                for k, v in axes.items():
+                    try:
+                        clean_axes[int(k)] = self._clamp_finite(v, -1.0, 1.0, 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                rt.web_axes = clean_axes
+            if pressed is not None and not isinstance(pressed, (str, bytes)):
+                try:
+                    rt.web_pressed = {str(x) for x in pressed}
+                except TypeError:
+                    pass
+            if isinstance(touch_xy, (list, tuple)) and len(touch_xy) == 2:
+                rt.web_touch_xy = (
+                    self._clamp_finite(touch_xy[0], -1.0, 1.0, 0.0),
+                    self._clamp_finite(touch_xy[1], -1.0, 1.0, 0.0),
+                )
+            else:
+                rt.web_touch_xy = None
+            if isinstance(abs_xy, (list, tuple)) and len(abs_xy) == 2:
+                rt.web_abs_xy = (
+                    self._clamp_finite(abs_xy[0], 0.0, 1.0, 0.5),
+                    self._clamp_finite(abs_xy[1], 0.0, 1.0, 0.5),
+                )
+            else:
+                rt.web_abs_xy = None
+            rt.web_hold_strobe = bool(hold_strobe)
+            rt.web_fine = bool(fine)
+            rt.web_fast = bool(fast)
 
     def _read_pygame_device(self, index: int) -> tuple[dict[int, float], set[str]]:
         js = self._joysticks.get(index)
@@ -533,7 +563,9 @@ class JoystickEngine:
 
     @staticmethod
     def _shape_axis(raw: float, bias: float, deadzone: float, curve: float) -> float:
-        val = max(-1.0, min(1.0, raw - bias))
+        r = float(raw) if math.isfinite(float(raw)) else 0.0
+        b = float(bias) if math.isfinite(float(bias)) else 0.0
+        val = max(-1.0, min(1.0, r - b))
         dz = max(0.01, min(0.45, float(deadzone)))
         mag = abs(val)
         if mag <= dz:
@@ -611,6 +643,8 @@ class JoystickEngine:
             "axis:4": "Axis 4 (LT / L2)",
             "axis:5": "Axis 5 (RT / R2)",
         }
+        if code.startswith("web:"):
+            return f"Btn {code.split(':', 1)[1]}"
         return labels.get(code, code)
 
     def step(self, dt_s: float, now_mono: float | None = None) -> None:
@@ -693,19 +727,22 @@ class JoystickEngine:
                     else:
                         press_mode = str(m.get("press_mode") or "trigger").lower()
                         fade_ms = max(0, int(m.get("fade_ms", 0) or 0))
+                        hkey = f"{code}|{pkey}"
                         if code in just_pressed:
                             rt.live_slider_params.discard(pkey)
-                            hkey = f"{code}|{pkey}"
-                            if press_mode == "hold" and hkey not in rt.hold_prev_values:
-                                fkey = self._param_fade_key(pkey)
-                                active_fade = rt.param_fades.get(fkey)
-                                if isinstance(active_fade, dict) and active_fade.get("restoring_hkey") == hkey and active_fade.get("restoring_state") is not None:
-                                    rt.hold_prev_values[hkey] = active_fade["restoring_state"]
-                                else:
-                                    rt.hold_prev_values[hkey] = self._capture_param_state(slot, rt, pkey)
-                            self._start_or_apply_param_value(slot, rt, pkey, pval, fade_ms)
+                            if press_mode == "toggle" and hkey in rt.hold_prev_values:
+                                prev_state = rt.hold_prev_values.pop(hkey, None)
+                                self._restore_param_state(slot, rt, pkey, prev_state, fade_ms, restoring_hkey=hkey)
+                            else:
+                                if press_mode in ("hold", "toggle") and hkey not in rt.hold_prev_values:
+                                    fkey = self._param_fade_key(pkey)
+                                    active_fade = rt.param_fades.get(fkey)
+                                    if isinstance(active_fade, dict) and active_fade.get("restoring_hkey") == hkey and active_fade.get("restoring_state") is not None:
+                                        rt.hold_prev_values[hkey] = active_fade["restoring_state"]
+                                    else:
+                                        rt.hold_prev_values[hkey] = self._capture_param_state(slot, rt, pkey)
+                                self._start_or_apply_param_value(slot, rt, pkey, pval, fade_ms)
                         elif press_mode == "hold" and code in just_released:
-                            hkey = f"{code}|{pkey}"
                             prev_state = rt.hold_prev_values.pop(hkey, None)
                             self._restore_param_state(slot, rt, pkey, prev_state, fade_ms, restoring_hkey=hkey)
                 elif action == "fine_hold" and code in pressed:
@@ -772,16 +809,16 @@ class JoystickEngine:
 
             # Kinematics: pan & tilt with mandatory ease-in / ease-out
             pan_ax = int(slot.get("pan_axis", 0) or 0)
-            tilt_ax = int(slot.get("tilt_axis", 1) or 1)
+            tilt_ax = int(slot["tilt_axis"]) if slot.get("tilt_axis") is not None else 1
             raw_x = float(axes.get(pan_ax, 0.0))
             raw_y = float(axes.get(tilt_ax, 0.0))
             rt.raw_pan = raw_x
             rt.raw_tilt = raw_y
 
             pan_min = max(0, min(65535, int(slot.get("pan_min", 0) or 0)))
-            pan_max = max(pan_min, min(65535, int(slot.get("pan_max", 65535) or 65535)))
+            pan_max = max(pan_min, min(65535, int(slot["pan_max"]) if slot.get("pan_max") is not None else 65535))
             tilt_min = max(0, min(65535, int(slot.get("tilt_min", 0) or 0)))
-            tilt_max = max(tilt_min, min(65535, int(slot.get("tilt_max", 65535) or 65535)))
+            tilt_max = max(tilt_min, min(65535, int(slot["tilt_max"]) if slot.get("tilt_max") is not None else 65535))
 
             smooth = max(0.15, min(0.95, float(slot.get("smoothness", 0.65))))
             # Exponential smoothing tau in [0.05s, 0.45s] guarantees smooth ease-in & ease-out
@@ -970,6 +1007,58 @@ class JoystickEngine:
         rt = self.runtime_for(slot_id)
         if action == "joystick_override":
             self.set_manual_override(slot_id, not rt.manual_override)
+            return
+        if action == "toggle_invert_pan":
+            slot["invert_pan"] = not bool(slot.get("invert_pan", False))
+            return
+        if action == "toggle_invert_tilt":
+            slot["invert_tilt"] = not bool(slot.get("invert_tilt", False))
+            return
+        if action in ("web_button_toggle", "web_button_trigger"):
+            code = str(param or "").strip()
+            if not code:
+                return
+            for m in slot.get("mappings") or []:
+                if not isinstance(m, dict) or str(m.get("input_code") or "").strip() != code:
+                    continue
+                m_action = str(m.get("action") or "").strip()
+                if not m_action or m_action == "none":
+                    continue
+                if m_action == "joystick_override":
+                    self.set_manual_override(slot_id, not rt.manual_override)
+                    continue
+                if not rt.active_control:
+                    continue
+                if m_action == "param":
+                    pkey = str(m.get("param_key") or "").strip()
+                    if not pkey:
+                        continue
+                    pval = max(0, min(255, int(m.get("value", 0) or 0)))
+                    fade_ms = max(0, int(m.get("fade_ms", 0) or 0))
+                    hkey = f"{code}|{pkey}"
+                    rt.live_slider_params.discard(pkey)
+                    if action == "web_button_toggle":
+                        if hkey in rt.hold_prev_values:
+                            prev_state = rt.hold_prev_values.pop(hkey, None)
+                            self._restore_param_state(slot, rt, pkey, prev_state, fade_ms, restoring_hkey=hkey)
+                        else:
+                            fkey = self._param_fade_key(pkey)
+                            active_fade = rt.param_fades.get(fkey)
+                            if (
+                                isinstance(active_fade, dict)
+                                and active_fade.get("restoring_hkey") == hkey
+                                and active_fade.get("restoring_state") is not None
+                            ):
+                                rt.hold_prev_values[hkey] = active_fade["restoring_state"]
+                            else:
+                                rt.hold_prev_values[hkey] = self._capture_param_state(slot, rt, pkey)
+                            self._start_or_apply_param_value(slot, rt, pkey, pval, fade_ms)
+                    else:
+                        self._start_or_apply_param_value(slot, rt, pkey, pval, fade_ms)
+                else:
+                    self._execute_discrete_action(slot, rt, m_action, m.get("param", ""))
+            if rt.active_control:
+                self._push_slot_to_artnet(slot, rt)
             return
         if not rt.active_control:
             return
@@ -1380,12 +1469,48 @@ class JoystickEngine:
                 gsteps = s.get("gobo_steps") or []
                 cur_c = csteps[rt.color_step_idx % len(csteps)] if csteps else None
                 cur_g = gsteps[rt.gobo_step_idx % len(gsteps)] if gsteps else None
+                web_buttons: list[dict[str, Any]] = []
+                for m in s.get("mappings") or []:
+                    if not isinstance(m, dict):
+                        continue
+                    code = str(m.get("input_code") or "").strip()
+                    if not code.startswith("web:"):
+                        continue
+                    num = code.split(":", 1)[1]
+                    action = str(m.get("action") or "").strip()
+                    param_label = str(m.get("param_label") or "").strip()
+                    if action == "param" and param_label:
+                        btn_label = param_label
+                    elif action and action != "none":
+                        btn_label = action.replace("_", " ").title()
+                    else:
+                        btn_label = num
+                    press_mode = str(m.get("press_mode") or "trigger").lower()
+                    param_key = str(m.get("param_key") or "").strip()
+                    is_toggled_on = (
+                        press_mode == "toggle"
+                        and bool(param_key)
+                        and f"{code}|{param_key}" in rt.hold_prev_values
+                    )
+                    raw_color = str(m.get("color") or "").strip()
+                    web_buttons.append(
+                        {
+                            "code": code,
+                            "num": num,
+                            "label": btn_label,
+                            "action": action,
+                            "press_mode": press_mode,
+                            "color": raw_color if raw_color.startswith("#") else "#2E3A4A",
+                            "active": (code in rt.prev_pressed) or is_toggled_on,
+                        }
+                    )
                 slots_out.append(
                     {
                         "id": sid,
                         "name": str(s.get("name") or sid),
                         "enabled": bool(s.get("enabled", True)),
                         "device_id": str(s.get("device_id") or ""),
+                        "profile_id": str(s.get("profile_id") or ""),
                         "is_web_remote": str(s.get("device_id") or "").strip() == WEB_REMOTE_DEVICE_ID,
                         "active": bool(rt.active_control),
                         "manual_override": bool(rt.manual_override),
@@ -1394,12 +1519,15 @@ class JoystickEngine:
                         "dimmer": rt.dimmer_override,
                         "pan_16bit": int(round(rt.pan_f)),
                         "tilt_16bit": int(round(rt.tilt_f)),
+                        "invert_pan": bool(s.get("invert_pan", False)),
+                        "invert_tilt": bool(s.get("invert_tilt", False)),
                         "color_idx": rt.color_step_idx,
                         "color_label": str(cur_c.get("label", "")) if isinstance(cur_c, dict) else "",
                         "color_steps": copy.deepcopy(csteps),
                         "gobo_idx": rt.gobo_step_idx,
                         "gobo_label": str(cur_g.get("label", "")) if isinstance(cur_g, dict) else "",
                         "gobo_steps": copy.deepcopy(gsteps),
+                        "web_buttons": web_buttons,
                     }
                 )
         return {

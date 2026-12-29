@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections import deque
+from datetime import datetime
+from http.cookies import SimpleCookie
 import json
+import secrets
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -499,12 +503,100 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     gap: 14px;
     align-items: flex-start;
   }
+  .joy-pad-row {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 10px;
+    align-items: stretch;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
   .joy-pad-col {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 8px;
     flex: 0 0 auto;
+  }
+  .joy-mode-row {
+    width: 220px;
+  }
+  .joy-web-card {
+    flex: 1 1 0;
+    min-width: 0;
+    background: #141921;
+    border: 1px solid #2d3746;
+    border-radius: 10px;
+    padding: 6px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);
+    gap: 6px;
+    overflow: hidden;
+  }
+  .joy-web-btn {
+    position: relative;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    padding: 4px 5px;
+    border-radius: 7px;
+    border: 1.5px solid rgba(255, 255, 255, 0.2);
+    background: #2E3A4A;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.15;
+    text-align: center;
+    word-break: break-word;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: transform 0.06s ease, box-shadow 0.08s ease;
+  }
+  .joy-web-btn.active {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45), inset 0 0 10px rgba(255, 255, 255, 0.24);
+    transform: scale(0.97);
+  }
+  .joy-web-btn.toggled {
+    border-color: #50C878;
+    box-shadow: 0 0 0 2px rgba(80, 200, 120, 0.65), 0 0 10px rgba(80, 200, 120, 0.45), inset 0 0 12px rgba(80, 200, 120, 0.28);
+  }
+  .joy-web-btn .web-btn-num {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    font-size: 8px;
+    font-weight: 600;
+    opacity: 0.7;
+    pointer-events: none;
+  }
+  .joy-web-btn .web-btn-mode {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.28);
+    border: 1px solid rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+  .joy-web-btn.toggled .web-btn-mode {
+    background: #50C878;
+    box-shadow: 0 0 6px #50C878;
+    border-color: #D7F5DF;
+  }
+  .joy-web-btn.hold-on .web-btn-mode {
+    background: #FBBF24;
+    box-shadow: 0 0 6px #FBBF24;
+    border-color: #FEF3C7;
   }
   .joy-pad {
     position: relative;
@@ -517,6 +609,15 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     user-select: none;
     -webkit-user-select: none;
     box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.55);
+  }
+  @media (max-width: 520px) {
+    .joy-pad {
+      width: clamp(164px, 47vw, 220px);
+      height: clamp(164px, 47vw, 220px);
+    }
+    .joy-mode-row {
+      width: clamp(164px, 47vw, 220px);
+    }
   }
   .joy-pad.abs { border-radius: 12px; }
   .joy-pad.override-glow { border-color: #F59E0B; }
@@ -622,9 +723,25 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <div id="pinOverlay" class="offline-overlay hidden" role="dialog" aria-modal="true">
+    <div class="offline-card">
+      <h2>PIN Required</h2>
+      <p>Enter your operator PIN to connect to the Web Remote.</p>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <input id="pinInput" type="password" inputmode="numeric" placeholder="PIN" style="flex:1;padding:10px;border-radius:6px;border:1px solid #3d424a;background:#111614;color:#e6ece8;font-size:16px;text-align:center;" />
+        <button class="btn btn-go" id="pinSubmitBtn" style="flex:0 0 auto;padding:10px 18px;">Unlock</button>
+      </div>
+      <div class="offline-meta" id="pinError" style="color:#f28b82;margin-top:8px;"></div>
+    </div>
+  </div>
+
   <header>
     <h1 id="showName">QCue Web Remote</h1>
-    <div id="statusDot" class="status-dot" title="Connected"></div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span id="userBadge" class="hidden" style="font-size:12px;color:#93A599;"></span>
+      <button id="logoutBtn" class="hidden" style="background:transparent;color:#93A599;border:1px solid #2c3a32;border-radius:4px;padding:2px 8px;font-size:11px;cursor:pointer;">Sign out</button>
+      <div id="statusDot" class="status-dot" title="Connected"></div>
+    </div>
   </header>
 
   <main id="panelsContainer">
@@ -735,21 +852,29 @@ _INDEX_HTML = r"""<!DOCTYPE html>
             <select id="joySlotSelect" class="joy-select"></select>
             <span id="joyStatusPill" class="joy-pill">DISARMED</span>
             <span id="joySourceBadge" class="joy-pill">Touch Pad</span>
+            <button id="joyGpToggle" class="joy-btn" style="flex:0 0 auto;min-height:34px;padding:6px 10px;font-size:11px;" title="Enable forwarding a USB/Bluetooth controller attached to this browser (off by default to avoid overlapping desktop Spot controllers)">Gamepad: Off</button>
             <button id="joyOverrideBtn" class="joy-btn" style="flex:0 0 auto;min-height:34px;padding:6px 12px;">OVERRIDE</button>
           </div>
           <div id="joyEmptyMsg" class="empty-msg" style="display:none;">No Followspot slots configured. Add a slot in Lighting → Joystick.</div>
           <div id="joyMain" class="joy-main">
-            <div class="joy-pad-col">
-              <div id="joyPad" class="joy-pad">
-                <div class="joy-cross-h"></div>
-                <div class="joy-cross-v"></div>
-                <div id="joyPuck" class="joy-puck"></div>
+            <div class="joy-pad-row">
+              <div class="joy-pad-col">
+                <div id="joyPad" class="joy-pad">
+                  <div class="joy-cross-h"></div>
+                  <div class="joy-cross-v"></div>
+                  <div id="joyPuck" class="joy-puck"></div>
+                </div>
+                <div class="joy-btn-row joy-mode-row">
+                  <button id="joyModeBtn" class="joy-btn" style="min-height:34px;font-size:12px;">Mode: Relative</button>
+                  <button id="joyHomeBtn" class="joy-btn" style="min-height:34px;font-size:12px;">Home</button>
+                </div>
+                <div class="joy-btn-row joy-mode-row">
+                  <button id="joyInvHBtn" class="joy-btn" style="min-height:30px;font-size:11px;padding:4px 6px;">Invert H</button>
+                  <button id="joyInvVBtn" class="joy-btn" style="min-height:30px;font-size:11px;padding:4px 6px;">Invert V</button>
+                </div>
+                <div id="joyPosLbl" style="font-size:11px;color:var(--muted);font-family:monospace;">Pan 32768 / Tilt 16384</div>
               </div>
-              <div class="joy-btn-row" style="width:220px;">
-                <button id="joyModeBtn" class="joy-btn" style="min-height:34px;font-size:12px;">Mode: Relative</button>
-                <button id="joyHomeBtn" class="joy-btn" style="min-height:34px;font-size:12px;">Home</button>
-              </div>
-              <div id="joyPosLbl" style="font-size:11px;color:var(--muted);font-family:monospace;">Pan 32768 / Tilt 16384</div>
+              <div id="joyWebBtnsCard" class="joy-web-card" style="display:none;"></div>
             </div>
             <div class="joy-controls-col">
               <div class="joy-btn-row">
@@ -999,9 +1124,10 @@ async function fetchWithTimeout(url, options, timeoutMs = 2000) {
 }
 
 async function post(path, body) {
-  // Never queue or replay triggers when disconnected or while another trigger is in flight
-  if (!isConnected || actionInFlight) return;
-  actionInFlight = true;
+  // Always let /api/stop (panic) bypass actionInFlight
+  const isStop = path === '/api/stop';
+  if (!isConnected || (actionInFlight && !isStop)) return;
+  if (!isStop) actionInFlight = true;
   try {
     const res = await fetchWithTimeout(path, {
       method: 'POST',
@@ -1013,7 +1139,7 @@ async function post(path, body) {
   } catch (e) {
     recordFailure(e && e.name === 'AbortError' ? 'Request timed out' : 'Connection lost', true);
   } finally {
-    actionInFlight = false;
+    if (!isStop) actionInFlight = false;
   }
 }
 
@@ -1254,36 +1380,46 @@ function activeJoySlot(joyState) {
   return found;
 }
 
+let lastJoySlotsSig = '';
+
 function renderJoystick(joyState) {
   lastJoyState = joyState || { slots: [] };
   const slots = (joyState && joyState.slots) || [];
   const sel = $('joySlotSelect');
-  sel.innerHTML = '';
-  const noneOpt = document.createElement('option');
-  noneOpt.value = '';
-  noneOpt.textContent = 'Unassigned (None)';
-  sel.appendChild(noneOpt);
-  for (const s of slots) {
-    const opt = document.createElement('option');
-    opt.value = s.id;
-    const enabled = s.enabled !== false;
-    const isWeb = !!s.is_web_remote;
-    if (!enabled) {
-      opt.textContent = `${s.name || s.id} (Disabled)`;
-      opt.disabled = true;
-      opt.style.color = '#6e7681';
-    } else if (!isWeb) {
-      const reason = s.device_id ? 'Local Controller' : 'Unassigned';
-      opt.textContent = `${s.name || s.id} (${reason})`;
-      opt.disabled = true;
-      opt.style.color = '#6e7681';
-    } else {
-      opt.textContent = s.name || s.id;
+  const slotsSig = slots.map(s => `${s.id}:${s.name || ''}:${s.enabled !== false}:${!!s.is_web_remote}:${s.device_id || ''}`).join('|');
+  const selFocused = document.activeElement === sel;
+  if (slotsSig !== lastJoySlotsSig && (!selFocused || sel.options.length === 0)) {
+    lastJoySlotsSig = slotsSig;
+    sel.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'Unassigned (None)';
+    sel.appendChild(noneOpt);
+    for (const s of slots) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      const enabled = s.enabled !== false;
+      const isWeb = !!s.is_web_remote;
+      if (!enabled) {
+        opt.textContent = `${s.name || s.id} (Disabled)`;
+        opt.disabled = true;
+        opt.style.color = '#6e7681';
+      } else if (!isWeb) {
+        const reason = s.device_id ? 'Local Controller' : 'Unassigned';
+        opt.textContent = `${s.name || s.id} (${reason})`;
+        opt.disabled = true;
+        opt.style.color = '#6e7681';
+      } else {
+        opt.textContent = s.name || s.id;
+      }
+      sel.appendChild(opt);
     }
-    sel.appendChild(opt);
   }
   const slot = activeJoySlot(joyState);
-  sel.value = slot ? slot.id : '';
+  const desiredVal = slot ? slot.id : '';
+  if (!selFocused && sel.value !== desiredVal) {
+    sel.value = desiredVal;
+  }
 
   const mainEl = $('joyMain');
   const pill = $('joyStatusPill');
@@ -1298,6 +1434,7 @@ function renderJoystick(joyState) {
     ovBtn.style.opacity = '0.45';
     ovBtn.classList.remove('override-on');
     pad.classList.remove('override-glow', 'armed-glow');
+    renderWebCustomButtons(null);
     return;
   }
 
@@ -1316,6 +1453,7 @@ function renderJoystick(joyState) {
     $('joyDimVal').textContent = '—';
     $('joyColorChips').innerHTML = '';
     $('joyGoboChips').innerHTML = '';
+    renderWebCustomButtons(null);
     return;
   }
 
@@ -1347,6 +1485,8 @@ function renderJoystick(joyState) {
   }
   $('joyPosLbl').textContent = `Pan ${slot.pan_16bit || 0} / Tilt ${slot.tilt_16bit || 0}`;
   $('joyParkBtn').classList.toggle('active', !!slot.parked);
+  $('joyInvHBtn').classList.toggle('active', !!slot.invert_pan);
+  $('joyInvVBtn').classList.toggle('active', !!slot.invert_tilt);
   $('joyStrobeBtn').classList.toggle('active', !!slot.hot_strobe || joyStrobeHeld);
   if (slot.dimmer !== null && slot.dimmer !== undefined) {
     $('joyDimSlider').value = String(slot.dimmer);
@@ -1378,6 +1518,128 @@ function renderJoystick(joyState) {
     b.textContent = gs.label || `G${idx + 1}`;
     b.addEventListener('click', () => postJoyAction(slot.id, 'gobo_set', idx));
     gWrap.appendChild(b);
+  });
+
+  renderWebCustomButtons(slot);
+}
+
+const activeWebButtons = new Set();
+const webBtnDownTs = new Map();
+const webBtnReleaseTimers = new Map();
+let lastWebButtonsKey = '';
+
+function renderWebCustomButtons(slot) {
+  const card = $('joyWebBtnsCard');
+  if (!card) return;
+  const btns = Array.isArray(slot && slot.web_buttons) ? slot.web_buttons : [];
+  if (!btns.length) {
+    card.style.display = 'none';
+    card.innerHTML = '';
+    lastWebButtonsKey = '';
+    return;
+  }
+  card.style.display = 'grid';
+  const count = btns.length;
+  const cols = count > 12 ? 3 : 2;
+  const fontSize = count > 16 ? '9px' : (count > 10 ? '10px' : '11px');
+  card.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+
+  const key = slot.id + '|' + btns.map(b => `${b.code}:${b.label}:${b.color}:${b.press_mode}`).join(';');
+  if (key === lastWebButtonsKey) {
+    card.querySelectorAll('.joy-web-btn').forEach(el => {
+      const code = el.dataset.code;
+      const b = btns.find(x => x.code === code);
+      const isDown = activeWebButtons.has(code);
+      const isTog = !!(b && b.press_mode === 'toggle' && b.active);
+      const isHold = !!(b && b.press_mode === 'hold' && (isDown || b.active));
+      el.classList.toggle('active', isDown);
+      el.classList.toggle('toggled', isTog);
+      el.classList.toggle('hold-on', isHold);
+    });
+    return;
+  }
+  lastWebButtonsKey = key;
+  card.innerHTML = '';
+  btns.forEach(b => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    const isDown = activeWebButtons.has(b.code);
+    const isTog = b.press_mode === 'toggle' && !!b.active;
+    const isHold = b.press_mode === 'hold' && (isDown || !!b.active);
+    el.className = 'joy-web-btn' + (isDown ? ' active' : '') + (isTog ? ' toggled' : '') + (isHold ? ' hold-on' : '');
+    el.dataset.code = b.code;
+    const hex = (typeof b.color === 'string' && b.color.startsWith('#')) ? b.color : '#2E3A4A';
+    el.style.backgroundColor = hex;
+    el.style.color = isLightHex(hex) ? '#111111' : '#ffffff';
+    el.style.fontSize = fontSize;
+    if (b.label && b.label !== b.num) {
+      const badge = document.createElement('span');
+      badge.className = 'web-btn-num';
+      badge.textContent = b.num;
+      el.appendChild(badge);
+    }
+    if (b.press_mode === 'toggle' || b.press_mode === 'hold') {
+      const dot = document.createElement('span');
+      dot.className = 'web-btn-mode';
+      dot.title = b.press_mode === 'toggle' ? 'Toggle' : 'Hold';
+      el.appendChild(dot);
+    }
+    const txt = document.createElement('span');
+    txt.textContent = b.label || b.num;
+    el.appendChild(txt);
+
+    if (b.press_mode === 'toggle') {
+      el.addEventListener('click', e => {
+        e.preventDefault();
+        el.classList.toggle('toggled');
+        postJoyAction(slot.id, 'web_button_toggle', b.code);
+      });
+    } else if (b.press_mode === 'trigger') {
+      el.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        el.classList.add('active');
+        setTimeout(() => el.classList.remove('active'), 120);
+        postJoyAction(slot.id, 'web_button_trigger', b.code);
+      });
+    } else {
+      const pressDown = e => {
+        e.preventDefault();
+        try { el.setPointerCapture(e.pointerId); } catch (_e) {}
+        if (webBtnReleaseTimers.has(b.code)) {
+          clearTimeout(webBtnReleaseTimers.get(b.code));
+          webBtnReleaseTimers.delete(b.code);
+        }
+        activeWebButtons.add(b.code);
+        el.classList.add('active', 'hold-on');
+        sendJoyFrame({
+          touch_xy: joyTouchXY,
+          abs_xy: joyAbsXY,
+          pressed: Array.from(activeWebButtons),
+          hold_strobe: joyStrobeHeld,
+          fine: joyFine,
+          fast: joyFast,
+          source_label: 'Web Buttons',
+        }, true);
+      };
+      const pressUp = e => {
+        if (e) e.preventDefault();
+        activeWebButtons.delete(b.code);
+        el.classList.remove('active', 'hold-on');
+        sendJoyFrame({
+          touch_xy: joyTouchXY,
+          abs_xy: joyAbsXY,
+          pressed: Array.from(activeWebButtons),
+          hold_strobe: joyStrobeHeld,
+          fine: joyFine,
+          fast: joyFast,
+          source_label: 'Web Buttons',
+        }, true);
+      };
+      el.addEventListener('pointerdown', pressDown);
+      el.addEventListener('pointerup', pressUp);
+      el.addEventListener('pointercancel', pressUp);
+    }
+    card.appendChild(el);
   });
 }
 
@@ -1420,6 +1682,8 @@ $('joySlotSelect').addEventListener('change', e => {
 });
 $('joyOverrideBtn').addEventListener('click', () => postJoyAction(selectedJoySlotId, 'joystick_override'));
 $('joyHomeBtn').addEventListener('click', () => postJoyAction(selectedJoySlotId, 'home'));
+$('joyInvHBtn').addEventListener('click', () => postJoyAction(selectedJoySlotId, 'toggle_invert_pan'));
+$('joyInvVBtn').addEventListener('click', () => postJoyAction(selectedJoySlotId, 'toggle_invert_tilt'));
 $('joyParkBtn').addEventListener('click', () => postJoyAction(selectedJoySlotId, 'park_toggle'));
 $('joyZoomOutBtn').addEventListener('click', () => postJoyAction(selectedJoySlotId, 'zoom_step', -1));
 $('joyZoomInBtn').addEventListener('click', () => postJoyAction(selectedJoySlotId, 'zoom_step', 1));
@@ -1532,8 +1796,25 @@ $('joyModeBtn').addEventListener('click', () => {
 })();
 
 (function pollGamepadAndTouchLoop() {
+  let browserGpEnabled = false;
+  try { browserGpEnabled = localStorage.getItem('qcue_web_gamepad') === '1'; } catch (_e) {}
+  const gpToggleBtn = $('joyGpToggle');
+  function syncGpToggleUi() {
+    if (!gpToggleBtn) return;
+    gpToggleBtn.textContent = browserGpEnabled ? 'Gamepad: On' : 'Gamepad: Off';
+    gpToggleBtn.classList.toggle('active', browserGpEnabled);
+  }
+  syncGpToggleUi();
+  if (gpToggleBtn) {
+    gpToggleBtn.addEventListener('click', () => {
+      browserGpEnabled = !browserGpEnabled;
+      try { localStorage.setItem('qcue_web_gamepad', browserGpEnabled ? '1' : '0'); } catch (_e) {}
+      syncGpToggleUi();
+    });
+  }
+
   function readBrowserGamepad() {
-    if (!navigator.getGamepads) return null;
+    if (!browserGpEnabled || !navigator.getGamepads) return null;
     const gps = navigator.getGamepads();
     for (const gp of gps) {
       if (!gp || !gp.connected) continue;
@@ -1544,7 +1825,7 @@ $('joyModeBtn').addEventListener('click', () => {
         if (b && b.pressed) {
           if (i === 12) pressed.push('hat:0:0,1');
           else if (i === 13) pressed.push('hat:0:0,-1');
-          else if (i === 14) pressed.push('hat:0,-1,0');
+          else if (i === 14) pressed.push('hat:0:-1,0');
           else if (i === 15) pressed.push('hat:0:1,0');
           else pressed.push(`btn:${i}`);
         }
@@ -1565,11 +1846,14 @@ $('joyModeBtn').addEventListener('click', () => {
       badge.textContent = 'Touch Pad';
       badge.className = 'joy-pill';
     }
-    const touching = !!(joyTouchXY || joyAbsXY || joyStrobeHeld);
+    const touching = !!(joyTouchXY || joyAbsXY || joyStrobeHeld || activeWebButtons.size);
     if (selectedJoySlotId && (touching || gp || prevGpHadInput)) {
+      const mergedPressed = [];
+      if (gp && gp.pressed) mergedPressed.push(...gp.pressed);
+      if (activeWebButtons.size) mergedPressed.push(...activeWebButtons);
       sendJoyFrame({
         axes: gp ? gp.axes : null,
-        pressed: gp ? gp.pressed : null,
+        pressed: mergedPressed.length ? mergedPressed : (gp ? [] : null),
         touch_xy: joyTouchXY,
         abs_xy: joyAbsXY,
         hold_strobe: joyStrobeHeld,
@@ -1944,16 +2228,85 @@ function sendMapPoint(surfId, r, c, x, y, force = false) {
   });
 })();
 
+function showPinOverlay(show, errMsg = '') {
+  const ov = $('pinOverlay');
+  if (!ov) return;
+  ov.classList.toggle('hidden', !show);
+  const errEl = $('pinError');
+  if (errEl) errEl.textContent = errMsg;
+  if (show) {
+    const inp = $('pinInput');
+    if (inp) inp.focus();
+  }
+}
+
+async function submitPin() {
+  const inp = $('pinInput');
+  const pin = inp ? inp.value.trim() : '';
+  if (!pin) return;
+  try {
+    const res = await fetchWithTimeout('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    }, 3000);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showPinOverlay(true, data.error || 'Invalid PIN');
+      return;
+    }
+    if (inp) inp.value = '';
+    showPinOverlay(false);
+    await refresh();
+  } catch (_e) {
+    showPinOverlay(true, 'Network error');
+  }
+}
+
+async function logoutUser() {
+  try {
+    await fetchWithTimeout('/api/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }, 2000);
+  } catch (_e) {}
+  await refresh();
+}
+
+const pinSubmitEl = $('pinSubmitBtn');
+if (pinSubmitEl) pinSubmitEl.addEventListener('click', submitPin);
+const pinInputEl = $('pinInput');
+if (pinInputEl) pinInputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitPin(); });
+const logoutEl = $('logoutBtn');
+if (logoutEl) logoutEl.addEventListener('click', logoutUser);
+
 async function refresh() {
   if (refreshInFlight) return;
   refreshInFlight = true;
   try {
     const res = await fetchWithTimeout('/api/state', { cache: 'no-store' }, 2000);
+    if (res.status === 401) {
+      consecutiveFailures = 0;
+      setConnected(true);
+      showPinOverlay(true);
+      return;
+    }
     if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`);
     const data = await res.json();
     consecutiveFailures = 0;
     lastOkAt = Date.now();
     setConnected(true);
+    showPinOverlay(false);
+    const ub = $('userBadge');
+    const lb = $('logoutBtn');
+    if (data.auth && data.auth.pin_required) {
+      if (ub) { ub.textContent = data.auth.user || ''; ub.classList.remove('hidden'); }
+      if (lb) lb.classList.remove('hidden');
+    } else {
+      if (ub) ub.classList.add('hidden');
+      if (lb) lb.classList.add('hidden');
+    }
     if (data.layout) applyLayout(data.layout);
     render(data);
   } catch (e) {
@@ -2000,10 +2353,58 @@ class WebRemoteServer:
         self._on_test_pattern = None
         self._on_mapping_changed = None
         self._on_layout_changed = None
+        self._on_access_log = None
+        self._auth_lock = threading.RLock()
+        self._sessions: dict[str, dict[str, str]] = {}
+        self._access_log: deque[dict[str, str]] = deque(maxlen=250)
         self._layout: dict[str, Any] = {
             "order": ["transport", "cuelist", "cards", "mapping", "joystick"],
             "expanded": {"transport": True, "cuelist": True, "cards": False, "mapping": False, "joystick": False},
         }
+
+    def set_access_log_callback(self, cb: Any) -> None:
+        self._on_access_log = cb
+
+    def get_access_log(self) -> list[dict[str, str]]:
+        with self._auth_lock:
+            return list(reversed(self._access_log))
+
+    def clear_access_log(self) -> None:
+        with self._auth_lock:
+            self._access_log.clear()
+        if self._on_access_log is not None:
+            self._on_access_log()
+
+    def revoke_user_sessions(self, user_id: str) -> None:
+        with self._auth_lock:
+            for tok in [t for t, info in self._sessions.items() if info.get("user_id") == user_id]:
+                self._sessions.pop(tok, None)
+
+    def _log_event(self, user: str, ip: str, action: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        with self._auth_lock:
+            self._access_log.append({"time": ts, "user": user, "ip": ip, "action": action})
+        if self._on_access_log is not None:
+            try:
+                self._on_access_log()
+            except Exception:
+                pass
+
+    def _pin_required(self) -> bool:
+        st = self._engine.show.settings
+        enabled = bool(getattr(st, "web_remote_pin_enabled", False))
+        users = getattr(st, "web_remote_users", None) or []
+        return enabled and any(isinstance(u, dict) and str(u.get("pin", "")).strip() for u in users)
+
+    def _find_user_by_pin(self, pin: str) -> dict[str, str] | None:
+        clean = str(pin or "").strip()
+        if not clean:
+            return None
+        users = getattr(self._engine.show.settings, "web_remote_users", None) or []
+        for u in users:
+            if isinstance(u, dict) and str(u.get("pin", "")).strip() and secrets.compare_digest(str(u["pin"]).strip(), clean):
+                return {"id": str(u.get("id", "")), "name": str(u.get("name", "Operator") or "Operator")}
+        return None
 
     def _sanitize_layout(self, raw: Any) -> dict[str, Any]:
         valid = ("transport", "cuelist", "cards", "mapping", "joystick")
@@ -2103,7 +2504,7 @@ class WebRemoteServer:
 
         cfg = show.cards_grid if isinstance(show.cards_grid, dict) else {}
         slots_out: list[dict[str, Any]] = []
-        for slot in cfg.get("slots", []):
+        for slot in (cfg.get("slots") or []):
             try:
                 num = str(slot.get("cue_number", "")).strip()
                 sp_id = str(slot.get("special_lx_id", "") or "").strip()
@@ -2204,14 +2605,67 @@ class WebRemoteServer:
                 self.wfile.write(data)
 
             def _read_json(self) -> dict[str, Any]:
-                length = int(self.headers.get("Content-Length", "0") or 0)
-                if length <= 0:
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                except (TypeError, ValueError):
+                    return {}
+                if length <= 0 or length > 1_048_576:
                     return {}
                 raw = self.rfile.read(length)
                 try:
-                    return json.loads(raw.decode("utf-8"))
+                    parsed = json.loads(raw.decode("utf-8"))
+                    return parsed if isinstance(parsed, dict) else {}
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     return {}
+
+            def _client_ip(self) -> str:
+                return str(self.client_address[0]) if self.client_address else ""
+
+            def _session_token(self) -> str:
+                hdr_tok = str(self.headers.get("X-QCue-Token", "") or "").strip()
+                if hdr_tok:
+                    return hdr_tok
+                raw_cookie = self.headers.get("Cookie", "")
+                if raw_cookie:
+                    jar = SimpleCookie()
+                    try:
+                        jar.load(raw_cookie)
+                        morsel = jar.get("qcue_session")
+                        if morsel is not None:
+                            return str(morsel.value).strip()
+                    except Exception:
+                        pass
+                return ""
+
+            def _current_session(self) -> dict[str, str] | None:
+                tok = self._session_token()
+                if not tok:
+                    return None
+                with server._auth_lock:
+                    return server._sessions.get(tok)
+
+            def _require_auth(self) -> tuple[bool, str]:
+                if not server._pin_required():
+                    return True, "Guest"
+                sess = self._current_session()
+                if sess is not None:
+                    return True, str(sess.get("name", "Operator"))
+                self._send_json({"error": "auth_required"}, 401)
+                return False, ""
+
+            def _check_csrf(self) -> bool:
+                ct = str(self.headers.get("Content-Type", "") or "").lower().strip()
+                if not ct.startswith("application/json"):
+                    self._send_json({"error": "content_type_required"}, 415)
+                    return False
+                origin = str(self.headers.get("Origin", "") or "").strip()
+                if origin:
+                    o_host = urlparse(origin).netloc.lower()
+                    req_host = str(self.headers.get("Host", "") or "").lower().strip()
+                    if o_host and req_host and o_host != req_host:
+                        self._send_json({"error": "cross_origin_blocked"}, 403)
+                        return False
+                return True
 
             def do_GET(self) -> None:  # noqa: N802
                 path = urlparse(self.path).path
@@ -2223,32 +2677,93 @@ class WebRemoteServer:
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
+                elif path == "/api/auth_status":
+                    req = server._pin_required()
+                    sess = self._current_session()
+                    self._send_json({
+                        "pin_required": req,
+                        "authenticated": (not req) or (sess is not None),
+                        "user": str(sess.get("name", "")) if sess else "",
+                    })
                 elif path == "/api/state":
-                    self._send_json(server._build_state())
+                    ok, user_name = self._require_auth()
+                    if not ok:
+                        return
+                    st = server._build_state()
+                    st["auth"] = {
+                        "pin_required": server._pin_required(),
+                        "user": user_name if server._pin_required() else "",
+                    }
+                    self._send_json(st)
                 else:
                     self._send_json({"error": "not_found"}, 404)
 
             def do_POST(self) -> None:  # noqa: N802
                 path = urlparse(self.path).path
+                if not self._check_csrf():
+                    return
                 body = self._read_json()
+                ip = self._client_ip()
+                if path == "/api/login":
+                    pin = str(body.get("pin", "") or "")
+                    user = server._find_user_by_pin(pin)
+                    if user is None:
+                        server._log_event("?", ip, "LOGIN FAILED")
+                        self._send_json({"error": "Invalid PIN"}, 401)
+                        return
+                    tok = secrets.token_urlsafe(24)
+                    with server._auth_lock:
+                        server._sessions[tok] = {"user_id": user["id"], "name": user["name"], "ip": ip}
+                    server._log_event(user["name"], ip, "LOGIN")
+                    data = json.dumps({"ok": True, "user": user["name"], "token": tok}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Set-Cookie", f"qcue_session={tok}; HttpOnly; SameSite=Strict; Path=/")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                if path == "/api/logout":
+                    tok = self._session_token()
+                    with server._auth_lock:
+                        sess = server._sessions.pop(tok, None)
+                    if sess:
+                        server._log_event(str(sess.get("name", "Operator")), ip, "LOGOUT")
+                    data = json.dumps({"ok": True}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Set-Cookie", "qcue_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                ok, user_name = self._require_auth()
+                if not ok:
+                    return
                 if path == "/api/go":
                     server._engine.go()
+                    server._log_event(user_name, ip, "GO")
                     self._send_json({"ok": True})
                 elif path == "/api/stop":
                     server._engine.panic()
+                    server._log_event(user_name, ip, "STOP / PANIC")
                     self._send_json({"ok": True})
                 elif path == "/api/stop_cue":
                     cue_id = str(body.get("cue_id", "")).strip()
                     if cue_id:
                         server._engine.fade_stop_cue(cue_id)
+                        server._log_event(user_name, ip, f"STOP CUE {cue_id[:8]}")
                     self._send_json({"ok": True})
                 elif path == "/api/pause_resume":
                     server._toggle_pause_resume()
+                    server._log_event(user_name, ip, "PAUSE/RESUME")
                     self._send_json({"ok": True})
                 elif path == "/api/trigger":
                     cue_id = str(body.get("cue_id", "")).strip()
                     if cue_id:
                         server._engine.trigger_out_of_band(cue_id, source="web")
+                        server._log_event(user_name, ip, f"TRIGGER {cue_id[:8]}")
                     self._send_json({"ok": True})
                 elif path == "/api/standby":
                     cue_id = str(body.get("cue_id", "")).strip()
@@ -2270,6 +2785,8 @@ class WebRemoteServer:
                         c = int(body["col"])
                         x = float(body["x"])
                         y = float(body["y"])
+                        if not (math.isfinite(x) and math.isfinite(y)):
+                            raise ValueError("non-finite")
                     except (KeyError, TypeError, ValueError):
                         self._send_json({"error": "bad_point"}, 400)
                         return
@@ -2330,6 +2847,7 @@ class WebRemoteServer:
                     self._send_json({"error": "not_found"}, 404)
 
         self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

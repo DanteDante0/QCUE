@@ -557,6 +557,10 @@ class ShowSettings:
     artnet_subnet_mask: str = "255.255.255.0"
     panic_fade_ms: int = 1500
     double_esc_lights_mode: str = "ignore"  # "ignore" | "blackout"
+    alt_go_key: str = ""
+    alt_stop_key: str = ""
+    web_remote_pin_enabled: bool = False
+    web_remote_users: list[dict[str, str]] = field(default_factory=list)
     show_locked: bool = False
     auto_number_cues: bool = True
     go_debounce_ms: int = 500

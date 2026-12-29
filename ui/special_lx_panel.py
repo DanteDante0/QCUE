@@ -113,6 +113,11 @@ class SpecialLxPanelWidget(QWidget):
         self._locked = bool(locked)
         self.remove_btn.setEnabled(not self._locked)
         self.card_btn.setEnabled(not self._locked)
+        self.table.setEditTriggers(
+            QAbstractItemView.NoEditTriggers
+            if self._locked
+            else (QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        )
 
     def _selected_special(self) -> SpecialLxCue | None:
         if self._show is None:

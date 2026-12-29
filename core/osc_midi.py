@@ -32,7 +32,7 @@ class OscMidiBridge:
 
     def __init__(self, osc_port: int = 53000) -> None:
         self._osc_port = int(osc_port)
-        self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._events: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1024)
         self._osc_server: Any = None
         self._osc_thread: threading.Thread | None = None
         self._midi_in: Any = None
@@ -54,19 +54,21 @@ class OscMidiBridge:
     def start(self, host: str = "0.0.0.0", midi_port_name: str | None = None) -> None:
         if self._running:
             return
-        self._running = True
+        started_any = False
 
         if OSC_AVAILABLE:
             try:
                 disp = Dispatcher()
                 disp.set_default_handler(self._on_osc_packet)
                 self._osc_server = ThreadingOSCUDPServer((host, self._osc_port), disp)
+                self._osc_server.daemon_threads = True
                 self._osc_thread = threading.Thread(
                     target=self._osc_server.serve_forever,
                     name="ShowCue-OSCServer",
                     daemon=True,
                 )
                 self._osc_thread.start()
+                started_any = True
             except OSError as exc:
                 self._last_error = f"OSC bind failed: {exc}"
                 self._osc_server = None
@@ -74,12 +76,20 @@ class OscMidiBridge:
         if MIDI_AVAILABLE:
             try:
                 ports = mido.get_input_names()
-                chosen = midi_port_name if (midi_port_name in ports) else (ports[0] if ports else None)
+                if midi_port_name:
+                    chosen = midi_port_name if midi_port_name in ports else None
+                    if chosen is None:
+                        self._last_error = f"MIDI port not found: {midi_port_name}"
+                else:
+                    chosen = ports[0] if ports else None
                 if chosen:
                     self._midi_in = mido.open_input(chosen, callback=self._on_midi_message)
+                    started_any = True
             except Exception as exc:
                 self._last_error = f"MIDI init failed: {exc}"
                 self._midi_in = None
+
+        self._running = started_any
 
     def stop(self) -> None:
         self._running = False
@@ -90,31 +100,48 @@ class OscMidiBridge:
             except Exception:
                 pass
             self._osc_server = None
+        if self._osc_thread is not None:
+            try:
+                self._osc_thread.join(timeout=0.5)
+            except Exception:
+                pass
+            self._osc_thread = None
         if self._midi_in is not None:
             try:
                 self._midi_in.close()
             except Exception:
                 pass
             self._midi_in = None
+        while True:
+            try:
+                self._events.get_nowait()
+            except queue.Empty:
+                break
+
+    def _enqueue(self, item: tuple[str, Any]) -> None:
+        try:
+            self._events.put_nowait(item)
+        except queue.Full:
+            pass
 
     def _on_osc_packet(self, address: str, *args: Any) -> None:
-        self._events.put(("osc", (address, list(args))))
+        self._enqueue(("osc", (address, list(args))))
 
     def _on_midi_message(self, msg: Any) -> None:
-        self._events.put(("midi", msg))
+        self._enqueue(("midi", msg))
 
     def inject_osc(self, address: str, *args: Any) -> None:
         """Directly enqueue an OSC message (useful for automated tests)."""
-        self._events.put(("osc", (address, list(args))))
+        self._enqueue(("osc", (address, list(args))))
 
     def inject_midi(self, msg_dict: dict[str, Any]) -> None:
         """Directly enqueue a MIDI dict payload (useful for automated tests)."""
-        self._events.put(("midi", msg_dict))
+        self._enqueue(("midi", msg_dict))
 
-    def drain_into_engine(self, engine: Any) -> int:
-        """Process all queued OSC/MIDI events on the engine thread. Returns count processed."""
+    def drain_into_engine(self, engine: Any, max_per_tick: int = 64) -> int:
+        """Process queued OSC/MIDI events on the engine thread. Returns count processed."""
         processed = 0
-        while True:
+        while processed < max_per_tick:
             try:
                 kind, payload = self._events.get_nowait()
             except queue.Empty:

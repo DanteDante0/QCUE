@@ -53,11 +53,22 @@ def save_peaks(cache_file: Path, wf: WaveformData) -> None:
             np.clip(wf.maxs * 32767.0, -32768, 32767).astype("<i2"),
         ]
     )
-    tmp = cache_file.with_suffix(".peaks.tmp")
-    with tmp.open("wb") as fh:
-        fh.write(header)
-        fh.write(interleaved.tobytes())
-    tmp.replace(cache_file)
+    import os
+    import tempfile
+
+    fd, tmp_name = tempfile.mkstemp(dir=cache_file.parent, suffix=".peaks.tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(header)
+            fh.write(interleaved.tobytes())
+        os.replace(tmp, cache_file)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def load_peaks(cache_file: Path) -> WaveformData | None:

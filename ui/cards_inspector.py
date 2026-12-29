@@ -321,6 +321,7 @@ class CardsInspectorWidget(QWidget):
     ) -> None:
         super().__init__(parent)
         self._show: Show | None = None
+        self._locked: bool = False
         self._on_trigger_cue = on_trigger_cue
         self._is_special_active = is_special_active
         self._buttons: dict[tuple[int, int], QPushButton] = {}
@@ -391,6 +392,15 @@ class CardsInspectorWidget(QWidget):
         self.rows_spin.blockSignals(False)
         self.cols_spin.blockSignals(False)
         self._rebuild_grid()
+
+    def set_locked(self, locked: bool) -> None:
+        self._locked = bool(locked)
+        if self._locked:
+            self.edit_mode_btn.setChecked(False)
+        self.edit_mode_btn.setEnabled(not self._locked)
+        self.clear_all_btn.setEnabled(not self._locked)
+        self.rows_spin.setEnabled(not self._locked)
+        self.cols_spin.setEnabled(not self._locked)
 
     def refresh(self) -> None:
         for (r, c), btn in self._buttons.items():
@@ -841,7 +851,8 @@ class CardsInspectorWidget(QWidget):
         sp_id = str(slot.get("special_lx_id", "") or "").strip() if slot else ""
         cue_number = str(slot.get("cue_number", "")).strip() if slot else ""
         if self.edit_mode_btn.isChecked() or (not cue_number and not sp_id):
-            self._assign_card(row, col)
+            if not self._locked:
+                self._assign_card(row, col)
             return
 
         if sp_id:
@@ -896,6 +907,8 @@ class CardsInspectorWidget(QWidget):
         self.status_label.setText("Cleared all cards.")
 
     def _on_card_context_menu(self, btn: QPushButton, pos, row: int, col: int) -> None:
+        if self._locked:
+            return
         menu = QMenu(btn)
         assign_action = menu.addAction("Assign Cue…")
         clear_action = menu.addAction("Clear Card")

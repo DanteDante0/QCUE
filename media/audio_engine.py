@@ -1429,28 +1429,36 @@ class AudioEngine:
             ok, map_info = buf.map(Gst.MapFlags.READ | Gst.MapFlags.WRITE)
             if ok:
                 try:
-                    arr = np.frombuffer(map_info.data, dtype=np.float32).reshape(-1, 2)
-                    _apply_limiter_array(arr)
+                    raw = map_info.data
+                    if len(raw) >= 8 and len(raw) % 8 == 0:
+                        arr = np.frombuffer(raw, dtype=np.float32).reshape(-1, 2)
+                        _apply_limiter_array(arr)
                 finally:
                     buf.unmap(map_info)
                 return Gst.PadProbeReturn.OK
 
-            # Fallback for read-only / shared upstream buffers: copy, process, push to peer, drop original
+            # Fallback for read-only / shared upstream buffers: copy into allocated Gst.Buffer
             ok_r, map_r = buf.map(Gst.MapFlags.READ)
             if not ok_r:
                 return Gst.PadProbeReturn.OK
             try:
-                arr = np.frombuffer(map_r.data, dtype=np.float32).reshape(-1, 2).copy()
+                raw_r = map_r.data
+                if len(raw_r) < 8 or len(raw_r) % 8 != 0:
+                    return Gst.PadProbeReturn.OK
+                arr = np.frombuffer(raw_r, dtype=np.float32).reshape(-1, 2).copy()
             finally:
                 buf.unmap(map_r)
             _apply_limiter_array(arr)
             peer = probe_pad.get_peer()
             if peer is not None:
-                new_buf = Gst.Buffer.new_wrapped(arr.tobytes())
+                payload = arr.tobytes()
+                new_buf = Gst.Buffer.new_allocate(None, len(payload), None)
+                new_buf.fill(0, payload)
                 new_buf.pts = buf.pts
                 new_buf.dts = buf.dts
                 new_buf.duration = buf.duration
                 new_buf.offset = buf.offset
+                new_buf.copy_into(buf, Gst.BufferCopyFlags.FLAGS | Gst.BufferCopyFlags.TIMESTAMPS, 0, 0)
                 peer.chain(new_buf)
                 return Gst.PadProbeReturn.DROP
             return Gst.PadProbeReturn.OK

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 import time
 from typing import Any, Callable
 
@@ -79,6 +80,8 @@ class CueEngine:
         self._light_cue_seq: int = 0
         self._preload_cap = max(2, int(preload_cap))
         self._clock_ns = clock_ns
+        self._lock = threading.RLock()
+        self._playlist_sync_steps: int = 0
 
         self._runtimes: dict[str, CueRuntime] = {}
         self._preload_lru: OrderedDict[str, None] = OrderedDict()
@@ -106,21 +109,25 @@ class CueEngine:
 
     def set_show(self, show: Show, project_root: Path | None = None) -> None:
         """Bind a new Show model and reset standby to the first cue."""
-        self.hard_blackout()
-        self._show = show
-        self._runtimes.clear()
-        self._preload_lru.clear()
-        self._playlist_parents.clear()
-        self._standby_cue_id = self._first_cue_id()
-        if self._artnet is not None:
-            self._artnet.configure_from_show(show)
-        if self._audio is not None:
-            self._audio.configure(show, project_root=project_root)
-        if self._video is not None:
-            self._video.configure(show, project_root=project_root)
-        if self._standby_cue_id:
-            self.load_cue(self._standby_cue_id)
-        self.preload_hotkey_cues()
+        with self._lock:
+            self.hard_blackout(include_lights=True)
+            self._show = show
+            self._runtimes.clear()
+            self._preload_lru.clear()
+            self._playlist_parents.clear()
+            self._standby_cue_id = self._first_cue_id()
+            if self._artnet is not None:
+                if hasattr(self._artnet, "reset_for_new_show"):
+                    self._artnet.reset_for_new_show(show)
+                else:
+                    self._artnet.configure_from_show(show)
+            if self._audio is not None:
+                self._audio.configure(show, project_root=project_root)
+            if self._video is not None:
+                self._video.configure(show, project_root=project_root)
+            if self._standby_cue_id:
+                self.load_cue(self._standby_cue_id)
+            self.preload_hotkey_cues()
 
     def set_joystick_engine(self, joystick: Any) -> None:
         """Attach JoystickEngine for cue-level Followspot arming & panic disarm."""
@@ -168,11 +175,12 @@ class CueEngine:
         return self._stage_blackout
 
     def get_runtime(self, cue_id: str) -> CueRuntime:
-        rt = self._runtimes.get(cue_id)
-        if rt is None:
-            rt = CueRuntime(cue_id=cue_id)
-            self._runtimes[cue_id] = rt
-        return rt
+        with self._lock:
+            rt = self._runtimes.get(cue_id)
+            if rt is None:
+                rt = CueRuntime(cue_id=cue_id)
+                self._runtimes[cue_id] = rt
+            return rt
 
     def get_state(self, cue_id: str) -> CueState:
         return self.get_runtime(cue_id).state
@@ -180,7 +188,8 @@ class CueEngine:
     def active_cue_ids(self) -> list[str]:
         """Return cue IDs currently in PRE_WAIT, RUNNING, PAUSED, or POST_WAIT."""
         active_states = {CueState.PRE_WAIT, CueState.RUNNING, CueState.PAUSED, CueState.POST_WAIT}
-        return [cid for cid, rt in self._runtimes.items() if rt.state in active_states]
+        with self._lock:
+            return [cid for cid, rt in list(self._runtimes.items()) if rt.state in active_states]
 
     def active_special_lx_ids(self) -> list[str]:
         """Return IDs of independent Special LX cues currently ON."""
@@ -264,7 +273,7 @@ class CueEngine:
 
         # Recursively preload children of Timeline (simultaneous) groups
         if isinstance(cue, GroupCue):
-            gmode = normalize_group_mode(getattr(cue, "group_mode", GroupMode.TIMELINE.value))
+            gmode = normalize_group_mode(getattr(cue, "mode", None) or getattr(cue, "group_mode", GroupMode.TIMELINE.value))
             if gmode == GroupMode.TIMELINE.value:
                 for child_id in cue.children:
                     child = self._show.get_cue(child_id)
@@ -348,9 +357,13 @@ class CueEngine:
                 self._emit_notice(f"Safety hold on disarmed cue {cue.number}; stepped standby")
                 return None
 
-        fired_id = self._trigger_cue(cue, source="go", audition=self._audition_mode, now_ns=now)
-        self._advance_standby_after_go(cue)
-        return fired_id
+        with self._lock:
+            prev_standby = self._standby_cue_id
+            self._playlist_sync_steps = 0
+            fired_id = self._trigger_cue(cue, source="go", audition=self._audition_mode, now_ns=now)
+            if self._standby_cue_id == prev_standby:
+                self._advance_standby_after_go(cue)
+            return fired_id
 
     def trigger_out_of_band(self, cue_id: str, source: str = "hotkey", audition: bool | None = None) -> str | None:
         sp = self._show.get_special_lx(cue_id)
@@ -567,25 +580,41 @@ class CueEngine:
         return True
 
     def hard_blackout(self, include_lights: bool = True) -> None:
-        self._panic_restore_cues.clear()
-        self._panic_deadline_ns = 0
-        if include_lights:
-            if self._artnet is not None:
-                self._artnet.hard_blackout()
-            if self._joystick is not None:
-                self._joystick.on_panic()
-        if self._audio is not None:
-            self._audio.hard_stop_all()
-        if self._video is not None:
-            self._video.hard_blackout()
-        for cid in list(self.active_cue_ids()):
-            cue = self._show.get_cue(cid)
-            if not include_lights and isinstance(cue, (LightCue, ChaseCue)):
-                continue
-            rt = self.get_runtime(cid)
-            rt.state = CueState.STOPPED
-            self._emit_state(cid)
-            self.load_cue(cid)
+        with self._lock:
+            if not include_lights:
+                if self._artnet is not None and hasattr(self._artnet, "cancel_panic"):
+                    self._artnet.cancel_panic()
+                for cid, state, phase_start_ns, paused_elapsed_ns, audition, active_group_id in self._panic_restore_cues:
+                    cue = self._show.get_cue(cid)
+                    if isinstance(cue, (LightCue, ChaseCue)):
+                        rt = self.get_runtime(cid)
+                        rt.state = state
+                        rt.phase_start_ns = phase_start_ns
+                        rt.paused_elapsed_ns = paused_elapsed_ns
+                        rt.audition = audition
+                        rt.active_group_id = active_group_id
+                        self._emit_state(cid)
+            self._panic_restore_cues.clear()
+            self._panic_deadline_ns = 0
+            if include_lights:
+                if self._artnet is not None:
+                    self._artnet.hard_blackout()
+                # Note: overridden followspots ignore Esc / hard_blackout (P1)
+                if self._joystick is not None and hasattr(self._joystick, "on_panic"):
+                    if not getattr(self._joystick, "has_manual_override", False):
+                        self._joystick.on_panic()
+            if self._audio is not None:
+                self._audio.hard_stop_all()
+            if self._video is not None:
+                self._video.hard_blackout()
+            for cid in list(self.active_cue_ids()):
+                cue = self._show.get_cue(cid)
+                if not include_lights and isinstance(cue, (LightCue, ChaseCue)):
+                    continue
+                rt = self.get_runtime(cid)
+                rt.state = CueState.STOPPED
+                self._emit_state(cid)
+                self.load_cue(cid)
 
     def tick(self, now_ns: int | None = None) -> None:
         """Advance timers for PRE_WAIT, RUNNING, POST_WAIT, Audio 50Hz, Video, and Devamp."""
@@ -603,58 +632,62 @@ class CueEngine:
         if self._video is not None:
             self._video.tick(now)
 
-        for cid in list(self._runtimes.keys()):
-            rt = self._runtimes[cid]
-            cue = self._show.get_cue(cid)
-            if cue is None:
-                continue
+        with self._lock:
+            self._playlist_sync_steps = 0
+            for cid in list(self._runtimes.keys()):
+                rt = self._runtimes.get(cid)
+                if rt is None:
+                    continue
+                cue = self._show.get_cue(cid)
+                if cue is None:
+                    continue
 
-            if rt.state == CueState.PRE_WAIT:
-                elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
-                if elapsed_ms >= cue.pre_wait_ms:
-                    self._enter_running(cue, rt, now)
+                if rt.state == CueState.PRE_WAIT:
+                    elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
+                    if elapsed_ms >= cue.pre_wait_ms:
+                        self._enter_running(cue, rt, now)
 
-            elif rt.state == CueState.RUNNING:
-                elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
-                if cue.follow_mode == FollowMode.AUTO_CONTINUE.value and not rt.follow_fired:
-                    rt.follow_fired = True
-                    self._trigger_follow_after(cue, now)
-                eff_dur_ms = effective_cue_duration_ms(cue)
-                if (
-                    isinstance(cue, (VideoCue, ImageCue, TextCue))
-                    and self._video is not None
-                    and not rt.fade_out_started
-                    and getattr(cue, "fade_out_ms", 0) > 0
-                    and eff_dur_ms > 0
-                ):
-                    fo_ms = min(int(cue.fade_out_ms), int(eff_dur_ms))
-                    if elapsed_ms >= max(0, eff_dur_ms - fo_ms):
-                        rt.fade_out_started = True
-                        self._video.start_fade(
-                            cue.id,
-                            target_opacity=0.0,
-                            duration_ms=fo_ms,
-                            curve=FadeCurve.S_CURVE.value,
-                            stop_when_done=True,
-                        )
-                is_looping_audio = isinstance(cue, AudioCue) and cue.loop_enabled
-                if eff_dur_ms > 0 and elapsed_ms >= eff_dur_ms and not is_looping_audio:
-                    if rt.joystick_off_seq:
-                        seq = rt.joystick_off_seq
-                        rt.joystick_off_seq = 0
-                        if self._joystick is not None and not rt.audition and seq == self._light_cue_seq:
-                            self._joystick.apply_cue_armed(False, cue_id=cue.id)
-                    if cue.post_wait_ms > 0:
-                        rt.state = CueState.POST_WAIT
-                        rt.phase_start_ns = now
-                        self._emit_state(cid)
-                    else:
+                elif rt.state == CueState.RUNNING:
+                    elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
+                    if cue.follow_mode == FollowMode.AUTO_CONTINUE.value and not rt.follow_fired:
+                        rt.follow_fired = True
+                        self._trigger_follow_after(cue, now)
+                    eff_dur_ms = effective_cue_duration_ms(cue)
+                    if (
+                        isinstance(cue, (VideoCue, ImageCue, TextCue))
+                        and self._video is not None
+                        and not rt.fade_out_started
+                        and getattr(cue, "fade_out_ms", 0) > 0
+                        and eff_dur_ms > 0
+                    ):
+                        fo_ms = min(int(cue.fade_out_ms), int(eff_dur_ms))
+                        if elapsed_ms >= max(0, eff_dur_ms - fo_ms):
+                            rt.fade_out_started = True
+                            self._video.start_fade(
+                                cue.id,
+                                target_opacity=0.0,
+                                duration_ms=fo_ms,
+                                curve=FadeCurve.S_CURVE.value,
+                                stop_when_done=True,
+                            )
+                    is_looping_audio = isinstance(cue, AudioCue) and cue.loop_enabled
+                    if eff_dur_ms > 0 and elapsed_ms >= eff_dur_ms and not is_looping_audio:
+                        if rt.joystick_off_seq:
+                            seq = rt.joystick_off_seq
+                            rt.joystick_off_seq = 0
+                            if self._joystick is not None and not rt.audition and seq == self._light_cue_seq:
+                                self._joystick.apply_cue_armed(False, cue_id=cue.id)
+                        if cue.post_wait_ms > 0:
+                            rt.state = CueState.POST_WAIT
+                            rt.phase_start_ns = now
+                            self._emit_state(cid)
+                        else:
+                            self._complete_cue(cue, rt, now)
+
+                elif rt.state == CueState.POST_WAIT:
+                    elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
+                    if elapsed_ms >= cue.post_wait_ms:
                         self._complete_cue(cue, rt, now)
-
-            elif rt.state == CueState.POST_WAIT:
-                elapsed_ms = (now - rt.phase_start_ns) / 1_000_000.0
-                if elapsed_ms >= cue.post_wait_ms:
-                    self._complete_cue(cue, rt, now)
 
     def _trigger_cue(self, cue: BaseCue, source: str, audition: bool, now_ns: int) -> str:
         self._panic_restore_cues.clear()
@@ -928,14 +961,18 @@ class CueEngine:
                         next_started = True
                         break
                 if not next_started and group.playlist_loop:
-                    for nxt_id in group.children:
-                        nxt = self._show.get_cue(nxt_id)
-                        if nxt and nxt.armed:
-                            self._playlist_parents[nxt.id] = group.id
-                            self.get_runtime(nxt.id).active_group_id = group.id
-                            self._trigger_cue(nxt, source="group", audition=self._audition_mode, now_ns=now_ns)
-                            next_started = True
-                            break
+                    self._playlist_sync_steps += 1
+                    if self._playlist_sync_steps > max(16, len(group.children) + 2):
+                        self._emit_notice(f"Playlist loop paused: '{group.name}' contains only 0 ms cues")
+                    else:
+                        for nxt_id in group.children:
+                            nxt = self._show.get_cue(nxt_id)
+                            if nxt and nxt.armed:
+                                self._playlist_parents[nxt.id] = group.id
+                                self.get_runtime(nxt.id).active_group_id = group.id
+                                self._trigger_cue(nxt, source="group", audition=self._audition_mode, now_ns=now_ns)
+                                next_started = True
+                                break
                 if not next_started:
                     g_rt = self.get_runtime(group.id)
                     if g_rt.state == CueState.RUNNING:

@@ -162,6 +162,7 @@ class _ActiveSpecialLx:
     phase: str  # "in" | "hold" | "out"
     phase_start_ns: int
     target_states: dict[str, dict[str, Any]]
+    start_factor: float = 0.0
 
 
 @dataclass
@@ -187,6 +188,7 @@ class ArtNetEngine:
         enable_socket: bool = True,
     ) -> None:
         self._profiles = profiles if profiles is not None else load_fixture_profiles()
+        self._base_profiles = copy.deepcopy(self._profiles)
         self._packet_sink = packet_sink
         self._enable_socket = enable_socket
         self._lock = threading.RLock()
@@ -216,6 +218,7 @@ class ArtNetEngine:
         self._panic_duration_ms: int = 1500
         self._panic_dimmer_scale: float = 1.0
         self._panic_saved_dimmers: dict[str, dict[str, Any]] = {}
+        self._panic_paused_cues: set[str] = set()
 
         # Network & thread lifecycle
         self._sock: socket.socket | None = None
@@ -248,6 +251,28 @@ class ArtNetEngine:
     def is_running(self) -> bool:
         """True while the 40Hz background thread is active."""
         return self._running
+
+    def reset_for_new_show(self, show: Show) -> None:
+        """Clear all runtime lighting state from the previous show before binding a new one."""
+        with self._lock:
+            self._active_cues.clear()
+            self._active_chases.clear()
+            self._active_specials.clear()
+            self._live_overrides.clear()
+            self._followspot_overrides.clear()
+            self._locate_channels.clear()
+            self._home_pan_16bit = None
+            self._home_tilt_16bit = None
+            self._panic_active = False
+            self._panic_dimmer_scale = 1.0
+            self._panic_saved_dimmers.clear()
+            self._panic_paused_cues.clear()
+            self._universes = {0: bytearray(512)}
+            self._last_sent_universes.clear()
+            self._sequences.clear()
+            self._last_heartbeat_ns.clear()
+            self._profiles = copy.deepcopy(self._base_profiles)
+            self.configure_from_show(show)
 
     def set_status_callback(self, cb: Callable[[bool, str | None], None] | None) -> None:
         """Register callback invoked when socket health changes."""
@@ -348,13 +373,15 @@ class ArtNetEngine:
         """Highlight selected fixtures at full white/center for stage calibration."""
         with self._lock:
             self._locate_channels = set(channel_nums)
+            if self._locate_channels and not self._panic_active:
+                self._panic_dimmer_scale = 1.0
 
     def set_live_override(self, channel_num: int, state: dict[str, Any]) -> None:
         """Apply immediate inspector values (slider/HSV/Stage Pad) over active cues."""
         with self._lock:
             self._panic_active = False
             self._panic_dimmer_scale = 1.0
-            self._live_overrides[str(channel_num)] = dict(state)
+            self._live_overrides[str(channel_num)] = copy.deepcopy(state)
 
     def get_live_override(self, channel_num: int) -> dict[str, Any]:
         """Return the current manual override dictionary for channel_num, if any."""
@@ -373,7 +400,7 @@ class ArtNetEngine:
             if not state:
                 self._followspot_overrides.pop(key, None)
             else:
-                self._followspot_overrides[key] = dict(state)
+                self._followspot_overrides[key] = copy.deepcopy(state)
 
     def get_followspot_override(self, channel_num: int) -> dict[str, Any]:
         """Return active followspot override dict for channel_num, if any."""
@@ -404,6 +431,11 @@ class ArtNetEngine:
             if cur is not None and cur.phase in ("in", "hold"):
                 self._start_special_fade_out_locked(cur, now, dur, curve)
                 return False
+            start_fac = 0.0
+            if cur is not None and cur.phase == "out":
+                f_cur = self._special_lx_factor(cur, now)
+                if f_cur > 0.0:
+                    start_fac = max(0.0, min(1.0, f_cur))
             self._ltp_order_counter += 1
             states = {str(k): copy.deepcopy(v) for k, v in (getattr(cue, "fixture_states", {}) or {}).items()}
             self._active_specials[cid] = _ActiveSpecialLx(
@@ -415,6 +447,7 @@ class ArtNetEngine:
                 phase="hold" if dur <= 0 else "in",
                 phase_start_ns=now,
                 target_states=states,
+                start_factor=start_fac,
             )
             return True
 
@@ -428,25 +461,38 @@ class ArtNetEngine:
             self._start_special_fade_out_locked(cur, now, cur.duration_ms, cur.fade_curve)
             return True
 
-    def update_special_lx_live(self, cue: Any) -> None:
+    def update_special_lx_live(self, cue: Any, now_ns: int | None = None) -> None:
         """Keep an already-active Special LX's name/duration/states synced when edited."""
+        now = time.monotonic_ns() if now_ns is None else now_ns
         with self._lock:
             cur = self._active_specials.get(str(cue.id))
             if cur is None:
                 return
+            cur_fac = self._special_lx_factor(cur, now)
             cur.name = str(getattr(cue, "name", cur.name) or cur.name)
-            cur.duration_ms = max(0, int(getattr(cue, "duration_ms", cur.duration_ms) or 0))
+            new_dur = max(0, int(getattr(cue, "duration_ms", cur.duration_ms) or 0))
+            if new_dur != cur.duration_ms and cur.phase in ("in", "out"):
+                cur.start_factor = max(0.0, min(1.0, cur_fac if cur_fac >= 0.0 else 0.0))
+                cur.phase_start_ns = now
+            cur.duration_ms = new_dur
             cur.fade_curve = str(getattr(cue, "fade_curve", cur.fade_curve) or cur.fade_curve)
             cur.target_states = {str(k): copy.deepcopy(v) for k, v in (getattr(cue, "fixture_states", {}) or {}).items()}
+            if cur.duration_ms <= 0:
+                if cur.phase == "in":
+                    cur.phase = "hold"
+                elif cur.phase == "out":
+                    self._active_specials.pop(cur.cue_id, None)
 
     def _start_special_fade_out_locked(
         self, sp: _ActiveSpecialLx, now_ns: int, dur_ms: int, curve: str
     ) -> None:
+        cur_fac = self._special_lx_factor(sp, now_ns)
         sp.duration_ms = max(0, int(dur_ms))
         sp.fade_curve = curve
         if sp.duration_ms <= 0:
             self._active_specials.pop(sp.cue_id, None)
             return
+        sp.start_factor = max(0.0, min(1.0, cur_fac if cur_fac >= 0.0 else 0.0))
         sp.phase = "out"
         sp.phase_start_ns = now_ns
 
@@ -471,16 +517,20 @@ class ArtNetEngine:
             return 1.0
         elapsed_ms = max(0.0, (now_ns - sp.phase_start_ns) / 1_000_000.0)
         if sp.duration_ms <= 0:
-            return 1.0 if sp.phase == "in" else 0.0
+            if sp.phase == "in":
+                sp.phase = "hold"
+                return 1.0
+            return -1.0  # sentinel: finished fade-out, remove after frame
         t = max(0.0, min(1.0, elapsed_ms / float(sp.duration_ms)))
         if sp.phase == "in":
             if t >= 1.0:
                 sp.phase = "hold"
                 return 1.0
-            return ease_value(0.0, 1.0, t, sp.fade_curve)
+            return ease_value(sp.start_factor, 1.0, t, sp.fade_curve)
+        # phase == "out"
         if t >= 1.0:
-            return -1.0
-        return ease_value(1.0, 0.0, t, sp.fade_curve)
+            return -1.0  # sentinel: finished fade-out, remove after frame
+        return ease_value(sp.start_factor, 0.0, t, sp.fade_curve)
 
     def get_fixture_current_pan_tilt(self, channel_num: int) -> tuple[int, int]:
         """Read current live 16-bit Pan/Tilt from the universe buffer (or Home default)."""
@@ -576,6 +626,7 @@ class ArtNetEngine:
             self._active_cues.clear()
             self._active_chases.clear()
             self._live_overrides.clear()
+            self._followspot_overrides.clear()
             self._locate_channels.clear()
             for uni, buf in self._universes.items():
                 for idx in range(512):
@@ -715,18 +766,20 @@ class ArtNetEngine:
         """Fade ONLY dimmer/intensity channels to 0 while holding Pan/Tilt/Color stationary."""
         now = time.monotonic_ns() if now_ns is None else now_ns
         with self._lock:
+            self._panic_paused_cues.clear()
             # Freeze all active cue fades so LTP attributes stay parked in place
-            for cue in self._active_cues.values():
+            for cid, cue in self._active_cues.items():
                 if not cue.paused:
                     cue.paused = True
                     cue.paused_elapsed_ns = max(0, now - cue.started_ns)
-            if duration_ms <= 0:
-                self.hard_blackout()
-                return
+                    self._panic_paused_cues.add(cid)
             self._panic_saved_dimmers = {
                 cid: {k: st.get("dimmer") for k, st in cue.target_states.items()}
                 for cid, cue in self._active_cues.items()
             }
+            if duration_ms <= 0:
+                self.hard_blackout()
+                return
             self._panic_active = True
             self._panic_start_ns = now
             self._panic_duration_ms = int(duration_ms)
@@ -741,17 +794,18 @@ class ArtNetEngine:
                 for k, dim in saved.items():
                     if k in cue.target_states and dim is not None:
                         cue.target_states[k]["dimmer"] = dim
-                cue.paused = False
+                if cid in self._panic_paused_cues:
+                    cue.paused = False
             self._panic_saved_dimmers.clear()
+            self._panic_paused_cues.clear()
 
     def hard_blackout(self) -> None:
-        """Instantaneous dimmer blackout while preserving last Pan/Tilt LTP positions."""
+        """Instantaneous dimmer blackout while preserving last Pan/Tilt LTP positions and overridden followspots."""
         with self._lock:
             self._panic_active = False
-            self._panic_dimmer_scale = 0.0
+            self._panic_dimmer_scale = 1.0
             self._locate_channels.clear()
             self._live_overrides.clear()
-            self._followspot_overrides.clear()
             for cue in self._active_cues.values():
                 for st in cue.target_states.values():
                     st["dimmer"] = 0
@@ -836,7 +890,7 @@ class ArtNetEngine:
                 elapsed_ms = (now - self._panic_start_ns) / 1_000_000.0
                 if elapsed_ms >= self._panic_duration_ms:
                     self._panic_active = False
-                    self._panic_dimmer_scale = 0.0
+                    self._panic_dimmer_scale = 1.0
                     for cue in self._active_cues.values():
                         for st in cue.target_states.values():
                             st["dimmer"] = 0
@@ -1033,6 +1087,63 @@ class ArtNetEngine:
                         final_v = int(round(final_v * dim_scale * master_dimmer))
 
                     buf[idx] = max(0, min(255, final_v))
+
+                # Paired 16-bit Pan/Tilt interpolation to prevent coarse/fine jitter
+                role_idx_map: dict[str, int] = {}
+                for ch_def in profile.get("channels", []):
+                    r_name = str(ch_def.get("role", "")).lower()
+                    off = int(ch_def.get("offset", 0))
+                    ci = fixture.dmx_address - 1 + off
+                    if 0 <= ci < 512 and r_name in ("pan_coarse", "pan_fine", "tilt_coarse", "tilt_fine"):
+                        role_idx_map[r_name] = ci
+                for axis_key, c_role, f_role, home_v in (
+                    ("pan_16bit", "pan_coarse", "pan_fine", self._home_pan_16bit),
+                    ("tilt_16bit", "tilt_coarse", "tilt_fine", self._home_tilt_16bit),
+                ):
+                    if c_role not in role_idx_map or f_role not in role_idx_map:
+                        continue
+                    ci = role_idx_map[c_role]
+                    fi = role_idx_map[f_role]
+                    def_16 = int(home_v) if home_v is not None else 32768
+                    val_16: int | None = None
+                    for cue in ordered_cues:
+                        st = cue.target_states.get(ch_key)
+                        if not st or axis_key not in st or st[axis_key] is None:
+                            continue
+                        sc = cue.start_channel_values.get((uni, ci), (def_16 >> 8) & 0xFF)
+                        sf = cue.start_channel_values.get((uni, fi), def_16 & 0xFF)
+                        start_16 = (int(sc) << 8) | int(sf)
+                        target_16 = max(0, min(65535, int(st[axis_key])))
+                        prog = self._cue_progress(cue, now)
+                        val_16 = int(round(ease_value(start_16, target_16, prog, cue.fade_curve)))
+                    for ch in sorted(self._active_chases.values(), key=lambda c: c.order_seq):
+                        st_a, st_b, prog, curve = self._eval_chase_pair(ch, now, ch_key)
+                        if st_a is None and st_b is None:
+                            continue
+                        va = st_a.get(axis_key) if st_a else None
+                        vb = st_b.get(axis_key) if st_b else None
+                        if va is None and vb is None:
+                            continue
+                        sv = def_16 if va is None else int(va)
+                        tv = sv if vb is None else int(vb)
+                        val_16 = int(round(ease_value(sv, tv, prog, curve)))
+                    if ch_key in self._live_overrides and self._live_overrides[ch_key].get(axis_key) is not None:
+                        val_16 = int(self._live_overrides[ch_key][axis_key])
+                    if ch_key in self._followspot_overrides and self._followspot_overrides[ch_key].get(axis_key) is not None:
+                        val_16 = int(self._followspot_overrides[ch_key][axis_key])
+                    if special_factors:
+                        for sp, fac in special_factors:
+                            st_sp = sp.target_states.get(ch_key)
+                            if st_sp and st_sp.get(axis_key) is not None:
+                                cur_16 = def_16 if val_16 is None else val_16
+                                sp_16 = max(0, min(65535, int(st_sp[axis_key])))
+                                val_16 = int(round(cur_16 + (sp_16 - cur_16) * fac))
+                    if fixture.channel_num in self._locate_channels:
+                        val_16 = 32768
+                    if val_16 is not None:
+                        c_b, f_b = split_16bit(val_16)
+                        buf[ci] = c_b
+                        buf[fi] = f_b
 
             for exp_id in expired_specials:
                 self._active_specials.pop(exp_id, None)

@@ -89,6 +89,35 @@
         { "input_type": "button", "input_code": "btn:1", "input_label": "Btn 1", "action": "", "param": "" },
         { "input_type": "button", "input_code": "btn:2", "input_label": "Btn 2", "action": "", "param": "" }
       ]
+    },
+    {
+      "id": "web_remote_custom",
+      "name": "Web Remote Custom Buttons",
+      "description": "Custom on-screen buttons (1–8+) shown in a grid card beside the Web Remote joystick pad.",
+      "auto_link_profile_ids": [],
+      "control_mode": "relative",
+      "pan_axis": 0,
+      "tilt_axis": 1,
+      "trigger_dimmer_axis": null,
+      "trigger_dimmer_invert": false,
+      "invert_pan": false,
+      "invert_tilt": false,
+      "deadzone": 0.1,
+      "travel_speed_pct": 35.0,
+      "fine_multiplier": 0.25,
+      "boost_multiplier": 2.0,
+      "response_curve": 2.2,
+      "smoothness": 0.65,
+      "mappings": [
+        { "input_type": "button", "input_code": "web:1", "input_label": "Btn 1", "action": "", "param": "", "color": "#2E3A4A" },
+        { "input_type": "button", "input_code": "web:2", "input_label": "Btn 2", "action": "", "param": "", "color": "#2E3A4A" },
+        { "input_type": "button", "input_code": "web:3", "input_label": "Btn 3", "action": "", "param": "", "color": "#2E3A4A" },
+        { "input_type": "button", "input_code": "web:4", "input_label": "Btn 4", "action": "", "param": "", "color": "#2E3A4A" },
+        { "input_type": "button", "input_code": "web:5", "input_label": "Btn 5", "action": "", "param": "", "color": "#2E3A4A" },
+        { "input_type": "button", "input_code": "web:6", "input_label": "Btn 6", "action": "", "param": "", "color": "#2E3A4A" },
+        { "input_type": "button", "input_code": "web:7", "input_label": "Btn 7", "action": "", "param": "", "color": "#2E3A4A" },
+        { "input_type": "button", "input_code": "web:8", "input_label": "Btn 8", "action": "", "param": "", "color": "#2E3A4A" }
+      ]
     }
   ]
 }

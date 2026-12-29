@@ -1026,6 +1026,7 @@ class VideoStageManager:
                 if cid.startswith("__panic_"):
                     continue
                 layer = self._layers.pop(cid)
+                layer.paused = False
                 layer.active_fade = _VideoFade(
                     start_ns=now,
                     duration_ms=int(duration_ms),
@@ -1044,6 +1045,10 @@ class VideoStageManager:
             self._master_opacity = 1.0
             for k in [key for key in self._layers.keys() if key.startswith("__panic_")]:
                 layer = self._layers.pop(k)
+                if layer.cue_id in self._layers:
+                    if layer.pipeline is not None and GST_AVAILABLE:
+                        layer.pipeline.set_state(Gst.State.NULL)
+                    continue
                 if layer.active_fade is not None:
                     layer.current_opacity = layer.active_fade.start_opacity
                     layer.active_fade = None
@@ -1769,7 +1774,7 @@ class StageOutputWindow(QOpenGLWidget):
             self._show,
             self._manager,
             include_audition=self._include_audition,
-            target_display_index=None,
+            target_display_index=self._display_index,
         )
         painter.end()
 

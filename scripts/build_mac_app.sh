@@ -17,11 +17,13 @@ if [ ! -d ".venv" ]; then
     ./scripts/setup_mac.sh
 fi
 
+find .venv -name '._*' -delete 2>/dev/null || true
 source .venv/bin/activate
 
 if ! python3 -c "import PyInstaller" >/dev/null 2>&1; then
     echo "Installing PyInstaller in .venv..."
     pip install pyinstaller
+    find .venv -name '._*' -delete 2>/dev/null || true
 fi
 
 # Build on a native APFS temp directory so exFAT AppleDouble (._*) files
@@ -59,6 +61,7 @@ EOF
 
 ADD_DATA_ARGS=(
     "--add-data" "$(pwd)/fixtures:fixtures"
+    "--add-data" "$(pwd)/core/osc_profiles.json:core"
 )
 ICON_ARGS=()
 if [ -f "$(pwd)/QCue pixel tears icon.icns" ]; then
@@ -108,6 +111,7 @@ pyinstaller \
     --hidden-import core.help_content \
     --hidden-import ui.help_dialog \
     --hidden-import ui.special_lx_panel \
+    --hidden-import ui.access_panel \
     --hidden-import OpenGL \
     --exclude-module PySide6.QtWebEngineCore \
     --exclude-module PySide6.QtWebEngineWidgets \
