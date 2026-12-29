@@ -559,6 +559,8 @@ class ShowSettings:
     double_esc_lights_mode: str = "ignore"  # "ignore" | "blackout"
     alt_go_key: str = ""
     alt_stop_key: str = ""
+    alt_prev_cue_key: str = ""
+    alt_next_cue_key: str = ""
     web_remote_pin_enabled: bool = False
     web_remote_users: list[dict[str, str]] = field(default_factory=list)
     show_locked: bool = False

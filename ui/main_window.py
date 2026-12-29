@@ -695,6 +695,53 @@ class ResizeMediaDialog(QDialog):
         return self.res_combo.currentData() or (1920, 1080)
 
 
+class _KeyCaptureEdit(QLineEdit):
+    """Single-key / combo capture box for Clicker / Alt GO & STOP bindings."""
+
+    def __init__(self, initial: str = "", parent=None) -> None:
+        super().__init__(initial, parent)
+        self.setClearButtonEnabled(True)
+        self.setPlaceholderText("Click here, then press a key…")
+        self.setToolTip(
+            "Click this box and press any key (or presenter clicker button) to bind it. "
+            "Use Backspace/Delete or the × button to clear."
+        )
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if key in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_unknown):
+            event.accept()
+            return
+        if key == Qt.Key_Escape:
+            self.clearFocus()
+            event.accept()
+            return
+        if key == Qt.Key_Tab or key == Qt.Key_Backtab:
+            super().keyPressEvent(event)
+            return
+        if key in (Qt.Key_Backspace, Qt.Key_Delete) and not (
+            event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+        ):
+            self.clear()
+            event.accept()
+            return
+        mods = event.modifiers()
+        parts: list[str] = []
+        if mods & Qt.ControlModifier:
+            parts.append("Ctrl")
+        if mods & Qt.AltModifier:
+            parts.append("Alt")
+        if mods & Qt.MetaModifier:
+            parts.append("Meta")
+        if mods & Qt.ShiftModifier:
+            parts.append("Shift")
+        base = QKeySequence(key).toString().strip()
+        if base:
+            parts.append(base)
+            self.setText("+".join(parts))
+        event.accept()
+
+
 class ShowSettingsDialog(QDialog):
     """Non-modal Show Settings dialog: General/Buses and Per-Cue-Type Defaults."""
 
@@ -760,12 +807,14 @@ class ShowSettingsDialog(QDialog):
         self.debounce_spin.setSuffix(" ms")
         self.debounce_spin.setToolTip("Prevents accidental double-taps of Spacebar/GO (set to 0 ms to disable)")
         self.debounce_spin.setValue(show.settings.go_debounce_ms)
-        self.alt_go_edit = QLineEdit(str(getattr(show.settings, "alt_go_key", "") or ""))
-        self.alt_go_edit.setPlaceholderText("e.g. PgDown, Right, F9")
-        self.alt_go_edit.setToolTip("Optional extra key for GO (great for presenter remote clickers)")
-        self.alt_stop_edit = QLineEdit(str(getattr(show.settings, "alt_stop_key", "") or ""))
-        self.alt_stop_edit.setPlaceholderText("e.g. PgUp, B, F10")
-        self.alt_stop_edit.setToolTip("Optional extra key for STOP / Panic (great for presenter remote clickers)")
+        self.alt_go_edit = _KeyCaptureEdit(str(getattr(show.settings, "alt_go_key", "") or ""))
+        self.alt_go_edit.setToolTip("Click and press any key for GO (great for presenter remote clickers). Use × or Backspace to clear.")
+        self.alt_stop_edit = _KeyCaptureEdit(str(getattr(show.settings, "alt_stop_key", "") or ""))
+        self.alt_stop_edit.setToolTip("Click and press any key for STOP / Panic (great for presenter remote clickers). Use × or Backspace to clear.")
+        self.alt_prev_edit = _KeyCaptureEdit(str(getattr(show.settings, "alt_prev_cue_key", "") or ""))
+        self.alt_prev_edit.setToolTip("Click and press any key to move selection/standby UP to the previous cue.")
+        self.alt_next_edit = _KeyCaptureEdit(str(getattr(show.settings, "alt_next_cue_key", "") or ""))
+        self.alt_next_edit.setToolTip("Click and press any key to move selection/standby DOWN to the next cue.")
 
         layout.addRow("Art-Net Interface IP:", self.ip_edit)
         layout.addRow("Art-Net Subnet Mask:", self.subnet_edit)
@@ -778,6 +827,8 @@ class ShowSettingsDialog(QDialog):
         layout.addRow("Trigger GO Safety (Debounce):", self.debounce_spin)
         layout.addRow("Clicker / Alt GO Key:", self.alt_go_edit)
         layout.addRow("Clicker / Alt STOP Key:", self.alt_stop_edit)
+        layout.addRow("Clicker / Alt Prev Cue Key:", self.alt_prev_edit)
+        layout.addRow("Clicker / Alt Next Cue Key:", self.alt_next_edit)
         layout.addRow("Cue Numbering:", self.auto_number_chk)
         tabs.addTab(gen_w, "General & Buses")
 
@@ -868,6 +919,8 @@ class ShowSettingsDialog(QDialog):
         self._show.settings.go_debounce_ms = self.debounce_spin.value()
         self._show.settings.alt_go_key = self.alt_go_edit.text().strip()
         self._show.settings.alt_stop_key = self.alt_stop_edit.text().strip()
+        self._show.settings.alt_prev_cue_key = self.alt_prev_edit.text().strip()
+        self._show.settings.alt_next_cue_key = self.alt_next_edit.text().strip()
         self._show.settings.default_fade_ms = self.def_fade_ms.value()
         self._show.settings.default_fade_curve = self.def_fade_curve.currentText()
         self._show.settings.default_fade_audio_db = float(self.def_fade_db.value())
@@ -2976,18 +3029,36 @@ class ShowCueMainWindow(QMainWindow):
                     def _norm_hk(raw: str) -> str:
                         s = raw.strip().lower().replace(" ", "")
                         s = s.replace("cmd+", "meta+").replace("command+", "meta+").replace("opt+", "alt+").replace("option+", "alt+")
-                        parts = [p for p in s.split("+") if p]
+                        aliases = {
+                            "pagedown": "pgdown",
+                            "pageup": "pgup",
+                            "arrowright": "right",
+                            "arrowleft": "left",
+                            "arrowup": "up",
+                            "arrowdown": "down",
+                            "escape": "esc",
+                            "enter": "return",
+                        }
+                        parts = [aliases.get(p, p) for p in s.split("+") if p]
                         mod_order = {"ctrl": 0, "alt": 1, "meta": 2, "shift": 3}
                         m = sorted((p for p in parts if p in mod_order), key=lambda p: mod_order[p])
                         k = [p for p in parts if p not in mod_order]
                         return "+".join(m + k)
                     alt_go = str(getattr(self.engine.show.settings, "alt_go_key", "") or "").strip()
                     alt_stop = str(getattr(self.engine.show.settings, "alt_stop_key", "") or "").strip()
+                    alt_prev = str(getattr(self.engine.show.settings, "alt_prev_cue_key", "") or "").strip()
+                    alt_next = str(getattr(self.engine.show.settings, "alt_next_cue_key", "") or "").strip()
                     if alt_go and _norm_hk(alt_go) == pressed_norm:
                         self._trigger_go()
                         return True
                     if alt_stop and _norm_hk(alt_stop) == pressed_norm:
-                        self._trigger_panic()
+                        self._on_escape_pressed()
+                        return True
+                    if alt_prev and _norm_hk(alt_prev) == pressed_norm:
+                        self._move_standby_cue(-1)
+                        return True
+                    if alt_next and _norm_hk(alt_next) == pressed_norm:
+                        self._move_standby_cue(1)
                         return True
                     matched = [
                         cue
@@ -3043,6 +3114,31 @@ class ShowCueMainWindow(QMainWindow):
             self.spacebar_led.setStyleSheet(
                 "background-color: #6B4C11; color: #E6ECE8; padding: 3px 8px; border-radius: 3px; font-weight: 700;"
             )
+
+    def _move_standby_cue(self, delta: int) -> None:
+        if self._editor_active:
+            return
+        count = self.cue_model.rowCount()
+        if count <= 0:
+            return
+        cur_row = -1
+        if self.engine.standby_cue_id:
+            cur_row = self.cue_model.row_for_cue(self.engine.standby_cue_id)
+        if cur_row < 0:
+            cur_row = self.cue_table.currentIndex().row()
+        if cur_row < 0:
+            target_row = 0 if delta >= 0 else count - 1
+        else:
+            target_row = max(0, min(count - 1, cur_row + delta))
+        cue = self.cue_model.cue_at(target_row)
+        if cue is None:
+            return
+        self.engine.standby_cue_id = cue.id
+        self.cue_table.selectRow(target_row)
+        idx = self.cue_model.index(target_row, 0)
+        if idx.isValid():
+            self.cue_table.scrollTo(idx)
+        self.cue_model.refresh_all()
 
     def _trigger_go(self) -> None:
         if self._editor_active:

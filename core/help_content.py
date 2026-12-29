@@ -69,6 +69,7 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
   <li><b>Pause [P]:</b> Pauses or resumes the selected cue.</li>
   <li><b>Load [L] / Preview [V]:</b> Load readies a cue without firing; Preview restarts the selected cue for quick rehearsal checks.</li>
   <li><b>Show Lock [Cmd+L / Ctrl+L]:</b> Locks editing controls (including <b>Special LX</b>, <b>Cards</b>, <b>Access</b>, <b>Auto-Number</b>, <b>Web Remote Port</b>, and <b>Show Settings</b>) during a live performance while keeping playback, card/special triggers, and transport active.</li>
+  <li><b>Clicker / Alt Key Bindings:</b> In <b>File → Show Settings…</b>, click the <b>GO</b>, <b>STOP</b>, <b>Prev Cue</b>, or <b>Next Cue</b> capture fields and press any key or presenter clicker button to bind it (clear with <b>×</b> or <b>Backspace</b>).</li>
   <li><b>Audition:</b> Runs cues locally without outputting live DMX to the rig.</li>
 </ul>
 """,
@@ -387,8 +388,9 @@ def get_help_topics(include_media: bool = True, app_name: str | None = None) -> 
 <h2>Local-Network Web Remote</h2>
 <p>Control your show from any phone, tablet, or laptop on the same LAN at <code>http://&lt;local-ip&gt;:{port}</code> (click the URL in the bottom status bar to copy it; edit the port right beside it).</p>
 <ul>
-  <li><b>Draggable, Collapsible Panels:</b> Grab the left <b>⠿</b> handle on any panel header (<b>Transport</b>, <b>Cue List</b>, <b>Cards</b>{', <b>Mapping</b>' if include_media else ''}, <b>Followspot / Joystick</b>) to reorder them. Both order and expanded/collapsed states save automatically across restarts.</li>
+  <li><b>Draggable, Collapsible Panels:</b> Grab the left <b>⠿</b> handle on any panel header (<b>Transport</b>, <b>Next Cue</b>, <b>Cue List</b>, <b>Cards</b>{', <b>Mapping</b>' if include_media else ''}, <b>Followspot / Joystick</b>) to reorder them. Both order and expanded/collapsed states save automatically across restarts.</li>
   <li><b>Transport Panel:</b> Big touch-friendly <b>GO [Space]</b>, <b>Pause [P]</b>, and <b>Stop [Esc]</b> buttons.</li>
+  <li><b>Next Cue Prompter:</b> Displays the selected/standby cue as a single-line auto-fitting <b>Q# Cue Name</b> matched to the cue's color. Tap <b>⛶ Full Screen</b> (or press <b>Esc</b> to exit) for a full-screen performer view.</li>
   <li><b>Cue List &amp; Cards:</b> Synced row colors, collapsible groups, live elapsed/remaining timers, per-cue <b>×</b> fade-out stop buttons, and scroll-position preservation across refreshes.</li>
   <li><b>Disconnect Guard:</b> If connection drops, an offline warning overlay blocks triggers so commands are never accidentally queued and replayed on reconnect.</li>
 </ul>

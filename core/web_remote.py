@@ -503,6 +503,107 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     gap: 14px;
     align-items: flex-start;
   }
+  .standby-box {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35em;
+    text-align: center;
+    min-height: 92px;
+    padding: 18px 16px;
+    border-radius: 10px;
+    background: #141921;
+    border: 2px solid #2e3846;
+    color: var(--text);
+    transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .standby-cue-num {
+    font-size: 1em;
+    font-weight: 800;
+    opacity: 0.85;
+    line-height: 1.12;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .standby-cue-name {
+    font-weight: 800;
+    line-height: 1.12;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .standby-empty {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  @media (orientation: landscape) and (max-height: 540px) {
+    .standby-box {
+      min-height: 52vh;
+    }
+  }
+  .standby-size-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .standby-size-bar input[type="range"] {
+    flex: 1 1 110px;
+    min-width: 72px;
+    max-width: 240px;
+    accent-color: #50C878;
+  }
+  .standby-size-btn {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid #364050;
+    background: #1e2530;
+    color: var(--text);
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .standby-size-btn:active { background: #2c3544; }
+  .standby-full-btn {
+    margin-left: auto;
+    border-color: #50C878;
+    color: #D7F5DF;
+    background: #183623;
+  }
+  section[data-panel="standby"].standby-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 950;
+    margin: 0;
+    border-radius: 0;
+    border: none;
+    background: #0d1117;
+    display: flex;
+    flex-direction: column;
+  }
+  section[data-panel="standby"].standby-fullscreen .section-header {
+    display: none;
+  }
+  section[data-panel="standby"].standby-fullscreen .section-body {
+    display: flex !important;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  section[data-panel="standby"].standby-fullscreen .standby-box {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
   .joy-pad-row {
     display: flex;
     flex-wrap: nowrap;
@@ -763,6 +864,26 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </section>
 
+    <!-- Next / Selected Cue Prompter -->
+    <section class="section" data-panel="standby">
+      <div class="section-header" id="standbyToggle">
+        <div class="section-title-group">
+          <span class="panel-drag-handle" title="Drag to reorder panel" aria-label="Drag to reorder Next Cue">⠿</span>
+          <span>Next Cue</span>
+        </div>
+        <span class="section-arrow" id="standbyArrow">▾</span>
+      </div>
+      <div class="section-body" id="standbyBody">
+        <div id="standbyBox" class="standby-box">
+          <div id="standbyCueNum" class="standby-cue-num" style="display:none;"></div>
+          <div id="standbyCueName" class="standby-cue-name standby-empty">No Cue Selected</div>
+        </div>
+        <div class="standby-size-bar">
+          <button type="button" id="standbyFullBtn" class="standby-size-btn standby-full-btn" title="Toggle full screen">⛶ Full Screen</button>
+        </div>
+      </div>
+    </section>
+
     <!-- Cue List (default open) -->
     <section class="section" data-panel="cuelist">
       <div class="section-header" id="cueToggle">
@@ -953,6 +1074,12 @@ function recordFailure(reason, forceImmediate = false) {
 
 const PANEL_META = {
   transport: { headerId: 'transportToggle', bodyId: 'transportBody', arrowId: 'transportArrow' },
+  standby: {
+    headerId: 'standbyToggle',
+    bodyId: 'standbyBody',
+    arrowId: 'standbyArrow',
+    onExpand: () => fitStandbyText(),
+  },
   cuelist: { headerId: 'cueToggle', bodyId: 'cueBody', arrowId: 'cueArrow' },
   cards: {
     headerId: 'cardsToggle',
@@ -976,10 +1103,10 @@ const PANEL_META = {
   },
   joystick: { headerId: 'joyToggle', bodyId: 'joyBody', arrowId: 'joyArrow' },
 };
-const VALID_PANELS = ['transport', 'cuelist', 'cards', 'mapping', 'joystick'];
+const VALID_PANELS = ['transport', 'standby', 'cuelist', 'cards', 'mapping', 'joystick'];
 let currentLayout = {
-  order: ['transport', 'cuelist', 'cards', 'mapping', 'joystick'],
-  expanded: { transport: true, cuelist: true, cards: false, mapping: false, joystick: false },
+  order: ['transport', 'standby', 'cuelist', 'cards', 'mapping', 'joystick'],
+  expanded: { transport: true, standby: true, cuelist: true, cards: false, mapping: false, joystick: false },
 };
 let appliedLayoutKey = '';
 
@@ -1355,7 +1482,123 @@ function render(state) {
   }
   if (mainEl) mainEl.scrollTop = savedScrollTop;
   syncMappingState(state.mapping);
+  renderStandbyCue(state);
   renderJoystick(state.joystick);
+}
+
+let lastStandbyTextKey = '';
+
+function fitStandbyText() {
+  const box = $('standbyBox');
+  if (!box || box.clientWidth <= 0 || box.clientHeight <= 0) return;
+  const maxW = Math.max(40, box.clientWidth - 28);
+  const maxH = Math.max(36, box.clientHeight - 24);
+  let lo = 12;
+  let hi = 240;
+  let best = lo;
+  // Temporarily allow unconstrained wrapping check inside box
+  const prevOverflow = box.style.overflow;
+  box.style.overflow = 'hidden';
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    box.style.fontSize = `${mid}px`;
+    if (box.scrollWidth <= box.clientWidth + 1 && box.scrollHeight <= box.clientHeight + 1 && maxW > 0 && maxH > 0) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  box.style.fontSize = `${best}px`;
+  box.style.overflow = prevOverflow;
+}
+
+function setStandbyFullscreen(on) {
+  const sec = document.querySelector('section[data-panel="standby"]');
+  const btn = $('standbyFullBtn');
+  if (!sec || !btn) return;
+  sec.classList.toggle('standby-fullscreen', !!on);
+  btn.textContent = on ? '✕ Exit Full' : '⛶ Full Screen';
+  try {
+    if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else if (!on && document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  } catch (_e) {}
+  requestAnimationFrame(() => fitStandbyText());
+}
+
+window.addEventListener('resize', () => fitStandbyText());
+if ($('standbyFullBtn')) {
+  $('standbyFullBtn').addEventListener('click', () => {
+    const sec = document.querySelector('section[data-panel="standby"]');
+    const isFull = !!(sec && sec.classList.contains('standby-fullscreen'));
+    setStandbyFullscreen(!isFull);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      const sec = document.querySelector('section[data-panel="standby"]');
+      if (sec && sec.classList.contains('standby-fullscreen')) setStandbyFullscreen(false);
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) {
+      const sec = document.querySelector('section[data-panel="standby"]');
+      if (sec && sec.classList.contains('standby-fullscreen')) {
+        sec.classList.remove('standby-fullscreen');
+        $('standbyFullBtn').textContent = '⛶ Full Screen';
+        requestAnimationFrame(() => fitStandbyText());
+      }
+    }
+  });
+}
+
+function renderStandbyCue(state) {
+  const box = $('standbyBox');
+  const numEl = $('standbyCueNum');
+  const nameEl = $('standbyCueName');
+  if (!box || !numEl || !nameEl) return;
+  const cues = Array.isArray(state && state.cues) ? state.cues : [];
+  const sid = state && state.standby_cue_id;
+  const cue = sid ? cues.find(c => c.id === sid) : null;
+  if (!cue) {
+    box.style.backgroundColor = '#141921';
+    box.style.borderColor = '#2e3846';
+    box.style.color = '';
+    numEl.style.display = 'none';
+    numEl.textContent = '';
+    nameEl.className = 'standby-cue-name standby-empty';
+    nameEl.textContent = 'No Cue Selected';
+    lastStandbyTextKey = '__empty__';
+    return;
+  }
+  const col = (cue.row_color || cue.color || '').trim();
+  if (col && col.startsWith('#')) {
+    box.style.backgroundColor = col;
+    box.style.borderColor = col;
+    box.style.color = isLightHex(col) ? '#111111' : '#FFFFFF';
+  } else {
+    box.style.backgroundColor = '#1c2430';
+    box.style.borderColor = '#50C878';
+    box.style.color = '#FFFFFF';
+  }
+  const cnum = String(cue.number || '').trim();
+  if (cnum) {
+    numEl.style.display = 'inline-block';
+    numEl.textContent = `Q${cnum}`;
+  } else {
+    numEl.style.display = 'none';
+    numEl.textContent = '';
+  }
+  const cname = cue.name || '(Untitled Cue)';
+  nameEl.className = 'standby-cue-name';
+  nameEl.textContent = cname;
+  const textKey = `${cnum}|${cname}`;
+  if (textKey !== lastStandbyTextKey) {
+    lastStandbyTextKey = textKey;
+    requestAnimationFrame(() => fitStandbyText());
+  }
 }
 
 let selectedJoySlotId = '';
@@ -2358,8 +2601,8 @@ class WebRemoteServer:
         self._sessions: dict[str, dict[str, str]] = {}
         self._access_log: deque[dict[str, str]] = deque(maxlen=250)
         self._layout: dict[str, Any] = {
-            "order": ["transport", "cuelist", "cards", "mapping", "joystick"],
-            "expanded": {"transport": True, "cuelist": True, "cards": False, "mapping": False, "joystick": False},
+            "order": ["transport", "standby", "cuelist", "cards", "mapping", "joystick"],
+            "expanded": {"transport": True, "standby": True, "cuelist": True, "cards": False, "mapping": False, "joystick": False},
         }
 
     def set_access_log_callback(self, cb: Any) -> None:
@@ -2407,8 +2650,8 @@ class WebRemoteServer:
         return None
 
     def _sanitize_layout(self, raw: Any) -> dict[str, Any]:
-        valid = ("transport", "cuelist", "cards", "mapping", "joystick")
-        default_exp = {"transport": True, "cuelist": True, "cards": False, "mapping": False, "joystick": False}
+        valid = ("transport", "standby", "cuelist", "cards", "mapping", "joystick")
+        default_exp = {"transport": True, "standby": True, "cuelist": True, "cards": False, "mapping": False, "joystick": False}
         if not isinstance(raw, dict):
             return {"order": list(valid), "expanded": dict(default_exp)}
         raw_order = raw.get("order") or []
